@@ -1,9 +1,11 @@
 import type {
+  ActivePowerUpSlot,
   ActivePowerUpState,
   CollectibleKind,
   IdleEmoteId,
   LaneIndex,
   ObstacleKind,
+  PowerUpStackState,
   PowerUpType,
   SurpriseBoxReward,
 } from './types';
@@ -606,6 +608,204 @@ export function resolveUnshieldedObstacleHit(state: AuntiePursuitState): 'surge'
   // Pull her right back from behind the camera so she visibly charges into frame!
   state.z = Math.min(state.z, 6.1);
   return 'surge';
+}
+
+export const MAX_ACTIVE_POWERUPS = 3;
+export const POWERUP_URGENCY_RATIO = 0.2;
+
+export function createInitialPowerUpStack(): PowerUpStackState {
+  return {
+    slots: [],
+    nextSequence: 1,
+  };
+}
+
+function sortPowerUpSlots(slots: ActivePowerUpSlot[]): ActivePowerUpSlot[] {
+  return slots.sort((a, b) => {
+    const diff = a.remaining - b.remaining;
+    if (Math.abs(diff) > 1e-6) return diff;
+    return a.sequence - b.sequence;
+  });
+}
+
+export function activatePowerUpInStack(
+  stack: PowerUpStackState,
+  type: PowerUpType,
+  durationOverride?: number,
+  maxSlots = MAX_ACTIVE_POWERUPS,
+): PowerUpStackState {
+  const duration = Math.max(0.01, durationOverride ?? POWERUP_DURATIONS[type] ?? 6.0);
+  const cap = Math.max(1, Math.floor(maxSlots));
+  const nextSeq = stack.nextSequence;
+  const existingIdx = stack.slots.findIndex((slot) => slot.type === type);
+
+  let nextSlots = stack.slots.map((slot) => ({ ...slot }));
+  if (existingIdx >= 0) {
+    // Refresh matching active slot back to full upgraded duration without consuming an extra slot
+    nextSlots[existingIdx] = {
+      type,
+      remaining: duration,
+      duration,
+      sequence: nextSeq,
+    };
+  } else {
+    if (nextSlots.length >= cap) {
+      // Deterministic eviction: remove the soonest-expiring slot (lowest remaining, tie-broken by oldest sequence)
+      let evictIdx = 0;
+      for (let i = 1; i < nextSlots.length; i++) {
+        const cur = nextSlots[i];
+        const best = nextSlots[evictIdx];
+        if (
+          cur.remaining < best.remaining - 1e-6 ||
+          (Math.abs(cur.remaining - best.remaining) <= 1e-6 && cur.sequence < best.sequence)
+        ) {
+          evictIdx = i;
+        }
+      }
+      nextSlots.splice(evictIdx, 1);
+    }
+    nextSlots.push({
+      type,
+      remaining: duration,
+      duration,
+      sequence: nextSeq,
+    });
+  }
+
+  return {
+    slots: sortPowerUpSlots(nextSlots).slice(0, cap),
+    nextSequence: nextSeq + 1,
+  };
+}
+
+export function consumePowerUpInStack(
+  stack: PowerUpStackState,
+  type: PowerUpType,
+): PowerUpStackState {
+  return {
+    slots: stack.slots.filter((slot) => slot.type !== type).map((slot) => ({ ...slot })),
+    nextSequence: stack.nextSequence,
+  };
+}
+
+export function tickPowerUpStack(
+  stack: PowerUpStackState,
+  dt: number,
+): {
+  next: PowerUpStackState;
+  expiredTypes: PowerUpType[];
+} {
+  const step = Math.max(0, dt);
+  const expiredTypes: PowerUpType[] = [];
+  const nextSlots: ActivePowerUpSlot[] = [];
+
+  for (const slot of stack.slots) {
+    if (slot.remaining <= 0) {
+      expiredTypes.push(slot.type);
+      continue;
+    }
+    const nextRemaining = slot.remaining - step;
+    if (nextRemaining <= 0) {
+      expiredTypes.push(slot.type);
+    } else {
+      nextSlots.push({
+        type: slot.type,
+        duration: slot.duration,
+        remaining: nextRemaining,
+        sequence: slot.sequence,
+      });
+    }
+  }
+
+  return {
+    next: {
+      slots: sortPowerUpSlots(nextSlots),
+      nextSequence: stack.nextSequence,
+    },
+    expiredTypes,
+  };
+}
+
+export function hasActivePowerUp(
+  stack: PowerUpStackState,
+  type: PowerUpType,
+): boolean {
+  return stack.slots.some((slot) => slot.type === type && slot.remaining > 0);
+}
+
+export function getPrimaryActivePowerUp(stack: PowerUpStackState): ActivePowerUpState {
+  if (stack.slots.length > 0) {
+    const soonest = stack.slots[0];
+    return {
+      type: soonest.type,
+      remaining: soonest.remaining,
+      duration: soonest.duration,
+    };
+  }
+  return { type: null, remaining: 0, duration: 0 };
+}
+
+export function computePowerUpProgress(remaining: number, duration: number): number {
+  if (duration <= 0 || remaining <= 0) return 0;
+  return Math.max(0, Math.min(1, remaining / duration));
+}
+
+export function getDrainBarColorChannels(progress: number): { r: number; g: number; b: number } {
+  const p = Math.max(0, Math.min(1, progress));
+  // Smooth Green (1.0: #22c55e) -> Amber/Yellow (0.5: #eab308) -> Red (0.0: #ef4444)
+  if (p >= 0.5) {
+    const t = (p - 0.5) * 2;
+    return {
+      r: Math.round(234 + (34 - 234) * t),
+      g: Math.round(179 + (197 - 179) * t),
+      b: Math.round(8 + (94 - 8) * t),
+    };
+  }
+  const t = p * 2;
+  return {
+    r: Math.round(239 + (234 - 239) * t),
+    g: Math.round(68 + (179 - 68) * t),
+    b: Math.round(68 + (8 - 68) * t),
+  };
+}
+
+export function interpolateDrainBarColor(progress: number): string {
+  const { r, g, b } = getDrainBarColorChannels(progress);
+  return `rgb(${r}, ${g}, ${b})`;
+}
+
+export interface HudDrainBarModel {
+  type: PowerUpType;
+  remaining: number;
+  duration: number;
+  progress: number;
+  barColor: string;
+  isUrgent: boolean;
+  sequence: number;
+}
+
+export function buildHudDrainBars(
+  slots: readonly ActivePowerUpSlot[],
+  maxVisible = MAX_ACTIVE_POWERUPS,
+): HudDrainBarModel[] {
+  const active = slots
+    .filter((slot) => slot.remaining > 0 && slot.duration > 0)
+    .map((slot) => ({ ...slot }));
+  sortPowerUpSlots(active);
+
+  const safeCap = Math.max(1, Math.floor(maxVisible));
+  return active.slice(0, safeCap).map((slot) => {
+    const progress = computePowerUpProgress(slot.remaining, slot.duration);
+    return {
+      type: slot.type,
+      remaining: slot.remaining,
+      duration: slot.duration,
+      progress,
+      barColor: interpolateDrainBarColor(progress),
+      isUrgent: progress <= POWERUP_URGENCY_RATIO,
+      sequence: slot.sequence,
+    };
+  });
 }
 
 export function activatePowerUp(

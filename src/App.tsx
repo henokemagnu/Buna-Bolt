@@ -94,6 +94,7 @@ const INITIAL_STATS: RunStats = {
   slidesCount: 0,
   speed: 14,
   activePowerUp: { type: null, remaining: 0, duration: 0 },
+  activePowerUps: [],
   hasShield: false,
   funnyQuip: null,
 };
@@ -1001,9 +1002,8 @@ function BunaBoltApp() {
         (gameState === 'paused' && resumeCountdown !== null)) && (
         <HudOverlay
           stats={runStats}
-          muted={muted}
           missionToast={activeMissionToast}
-          isPaused={gameState === 'paused'}
+          isPaused={gameState === 'paused' || gameState === 'collision'}
           siniPunchSeq={siniPunchSeq}
           onSiniTargetMeasure={handleSiniTargetMeasure}
           onPause={() => {
@@ -1011,7 +1011,6 @@ function BunaBoltApp() {
               worldRef.current?.pauseRun();
             }
           }}
-          onToggleMute={handleToggleMute}
         />
       )}
 

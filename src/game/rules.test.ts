@@ -2,16 +2,21 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import {
   activatePowerUp,
+  activatePowerUpInStack,
   AUNTIE_CLOSE_Z,
   AUNTIE_MIRROR_DELAY_SEC,
   AUNTIE_OUTPACED_Z,
+  buildHudDrainBars,
   calculateFinalScore,
   canCollectItem,
   clampLane,
   classifyBajajCrashScenario,
   computeBridgeSiniSpacing,
+  computePowerUpProgress,
   computeSiniIdlePose,
+  consumePowerUpInStack,
   createInitialAuntiePursuit,
+  createInitialPowerUpStack,
   createInitialRunnerPhysics,
   DODGE_DURATION,
   DODGE_SETTLE_DURATION,
@@ -21,17 +26,23 @@ import {
   FLIRTY_EMOTES,
   generateTrackPattern,
   getDifficultyTierForRunTime,
+  getDrainBarColorChannels,
   getObstacleSpacingForSpeed,
+  getPrimaryActivePowerUp,
   getRekebotSpawnIntervalMeters,
   getSpeedForRunTime,
+  hasActivePowerUp,
   IDLE_EMOTE_THRESHOLD_SEC,
+  interpolateDrainBarColor,
   isPatternPassable,
   LAND_RECOVERY_DURATION,
   LANE_POSITIONS,
+  MAX_ACTIVE_POWERUPS,
   pickNextFlirtyEmote,
   pickNextIdleEmote,
   POWERUP_AIR_Y,
   POWERUP_GROUND_Y,
+  POWERUP_URGENCY_RATIO,
   getPowerUpSpawnY,
   queueAuntieMirroredAction,
   REKEBOT_AIR_Y,
@@ -53,6 +64,7 @@ import {
   stepSiniMagnetMotion,
   STUMBLE_DURATION,
   tickPowerUp,
+  tickPowerUpStack,
   triggerJump,
   triggerSlide,
   triggerStumble,
@@ -64,6 +76,7 @@ import {
   SURPRISE_BOX_LOOT_TABLE,
   rollSurpriseBoxReward,
 } from './rules';
+import { LANGUAGE_OPTIONS, TRANSLATIONS } from './i18n';
 import {
   getActiveMissionSet,
   getMissionsForSet,
@@ -935,3 +948,126 @@ test('purchaseSurpriseBox service deducts 300 Sini and deposits reward', () => {
   assert.equal(rollRekebot.updatedProfile.totalSini, 700);
   assert.equal(rollRekebot.updatedProfile.totalRekebots, 8);
 });
+
+test('concurrent 3-slot power-up stack runs all 3 buffs, refreshes matching slots, and evicts soonest-expiring on a 4th distinct buff', () => {
+  assert.equal(MAX_ACTIVE_POWERUPS, 3);
+
+  let stack = createInitialPowerUpStack();
+  assert.equal(stack.slots.length, 0);
+
+  // (a) Activate all 3 distinct power-up types simultaneously
+  stack = activatePowerUpInStack(stack, 'buna_magnet', 8.0);
+  stack = activatePowerUpInStack(stack, 'jebena_boost', 5.5);
+  stack = activatePowerUpInStack(stack, 'teff_shield', 10.0);
+
+  assert.equal(stack.slots.length, 3);
+  assert.equal(hasActivePowerUp(stack, 'buna_magnet'), true);
+  assert.equal(hasActivePowerUp(stack, 'jebena_boost'), true);
+  assert.equal(hasActivePowerUp(stack, 'teff_shield'), true);
+  // Soonest-expiring slot (jebena_boost 5.5s) leads primary compat snapshot
+  assert.equal(stack.slots[0].type, 'jebena_boost');
+  assert.equal(getPrimaryActivePowerUp(stack).type, 'jebena_boost');
+
+  // Tick 3.0s independently across all 3 slots
+  let ticked = tickPowerUpStack(stack, 3.0);
+  stack = ticked.next;
+  assert.equal(ticked.expiredTypes.length, 0);
+  assert.equal(stack.slots[0].type, 'jebena_boost');
+  assert.equal(stack.slots[0].remaining, 2.5);
+  assert.equal(stack.slots[1].type, 'buna_magnet');
+  assert.equal(stack.slots[1].remaining, 5.0);
+  assert.equal(stack.slots[2].type, 'teff_shield');
+  assert.equal(stack.slots[2].remaining, 7.0);
+
+  // (b) Picking up a matching slot resets it back to full upgraded duration without exceeding 3
+  stack = activatePowerUpInStack(stack, 'jebena_boost', 5.5);
+  assert.equal(stack.slots.length, 3);
+  assert.equal(stack.slots.find((s) => s.type === 'jebena_boost')?.remaining, 5.5);
+
+  // (c) Deterministic eviction of soonest-expiring slot when a 4th distinct power-up is picked up while 3 are active
+  // Currently remaining: buna_magnet (5.0s), jebena_boost (5.5s), teff_shield (7.0s) -> buna_magnet is soonest!
+  const fourthType = 'extra_boost' as unknown as import('./types').PowerUpType;
+  const evictedStack = activatePowerUpInStack(stack, fourthType, 9.0, 3);
+  assert.equal(evictedStack.slots.length, 3);
+  assert.equal(hasActivePowerUp(evictedStack, 'buna_magnet'), false);
+  assert.equal(hasActivePowerUp(evictedStack, 'jebena_boost'), true);
+  assert.equal(hasActivePowerUp(evictedStack, 'teff_shield'), true);
+  assert.equal(hasActivePowerUp(evictedStack, fourthType), true);
+
+  // Consuming Gasha Shield removes only teff_shield while keeping magnet & nitro active
+  stack = consumePowerUpInStack(stack, 'teff_shield');
+  assert.equal(stack.slots.length, 2);
+  assert.equal(hasActivePowerUp(stack, 'teff_shield'), false);
+  assert.equal(hasActivePowerUp(stack, 'buna_magnet'), true);
+  assert.equal(hasActivePowerUp(stack, 'jebena_boost'), true);
+
+  // Independent expiration drains each remaining slot cleanly
+  ticked = tickPowerUpStack(stack, 5.1);
+  assert.deepEqual(ticked.expiredTypes, ['buna_magnet']);
+  stack = ticked.next;
+  assert.equal(stack.slots.length, 1);
+  assert.equal(stack.slots[0].type, 'jebena_boost');
+
+  ticked = tickPowerUpStack(stack, 0.5);
+  assert.deepEqual(ticked.expiredTypes, ['jebena_boost']);
+  assert.equal(ticked.next.slots.length, 0);
+  assert.equal(getPrimaryActivePowerUp(ticked.next).type, null);
+});
+
+test('HUD drain bars calculate right-to-left progress, map green->amber->red colors, and flag final 20% urgency with no countdown text', () => {
+  // (d) Right-to-left normalized progress calculation
+  assert.equal(computePowerUpProgress(8, 8), 1);
+  assert.equal(computePowerUpProgress(4, 8), 0.5);
+  assert.equal(computePowerUpProgress(1, 10), 0.1);
+  assert.equal(computePowerUpProgress(-1, 8), 0);
+  assert.equal(computePowerUpProgress(12, 8), 1);
+
+  // (e) Green (1.0) -> Amber/Yellow (0.5) -> Red (0.0) RGB mapping
+  const fullRgb = getDrainBarColorChannels(1.0);
+  assert.deepEqual(fullRgb, { r: 34, g: 197, b: 94 });
+  assert.equal(interpolateDrainBarColor(1.0), 'rgb(34, 197, 94)');
+
+  const midRgb = getDrainBarColorChannels(0.5);
+  assert.deepEqual(midRgb, { r: 234, g: 179, b: 8 });
+  assert.equal(interpolateDrainBarColor(0.5), 'rgb(234, 179, 8)');
+
+  const lowRgb = getDrainBarColorChannels(0.0);
+  assert.deepEqual(lowRgb, { r: 239, g: 68, b: 68 });
+  assert.equal(interpolateDrainBarColor(0.0), 'rgb(239, 68, 68)');
+
+  // View-model sorting & final 20% visual urgency flag (no countdownLabel/seconds fields)
+  const bars = buildHudDrainBars([
+    { type: 'buna_magnet', remaining: 6.4, duration: 8.0, sequence: 1 },
+    { type: 'jebena_boost', remaining: 1.0, duration: 5.5, sequence: 2 },
+    { type: 'teff_shield', remaining: 5.0, duration: 10.0, sequence: 3 },
+  ]);
+
+  assert.equal(bars.length, 3);
+  assert.equal(bars[0].type, 'jebena_boost');
+  assert.equal(bars[0].isUrgent, true);
+  assert.ok(bars[0].progress <= POWERUP_URGENCY_RATIO);
+  assert.equal('countdownLabel' in bars[0], false);
+
+  assert.equal(bars[1].type, 'teff_shield');
+  assert.equal(bars[1].progress, 0.5);
+  assert.equal(bars[1].barColor, 'rgb(234, 179, 8)');
+  assert.equal(bars[1].isUrgent, false);
+
+  assert.equal(bars[2].type, 'buna_magnet');
+  assert.equal(bars[2].progress, 0.8);
+  assert.equal(bars[2].isUrgent, false);
+});
+
+test('multi-language HUD labels cover en, am, ar (RTL), and all configured locales cleanly', () => {
+  const rtlCodes = LANGUAGE_OPTIONS.filter((opt) => opt.dir === 'rtl').map((opt) => opt.code);
+  assert.deepEqual(rtlCodes, ['ar']);
+
+  for (const opt of LANGUAGE_OPTIONS) {
+    const dict = TRANSLATIONS[opt.code];
+    assert.ok(dict.score.trim().length > 0);
+    assert.ok(dict.powerUpMagnet.trim().length > 0);
+    assert.ok(dict.powerUpNitro.trim().length > 0);
+    assert.ok(dict.powerUpShield.trim().length > 0);
+  }
+});
+

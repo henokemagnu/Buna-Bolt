@@ -24,6 +24,7 @@ import {
 import {
   getActiveMissionSet,
   getMultiplierForCompletedMissions,
+  MISSION_BATCH_SIZE,
 } from '../game/missions';
 import { formatText, LANGUAGE_OPTIONS } from '../game/i18n';
 import { audioManager, type MusicSlotStatus } from '../game/audio';
@@ -47,6 +48,7 @@ import {
   type SurpriseBoxReward,
 } from '../game/types';
 import {
+  MissionSetSvgIcon,
   PowerUpSvgIcon,
   RekebotSvgIcon,
   SiniSvgIcon,
@@ -313,6 +315,7 @@ export function MissionsModal({ profile, onClose }: MissionsModalProps) {
   const { t, languageMeta } = useLanguage();
   const mult = getMultiplierForCompletedMissions(profile.completedMissionIds);
   const completedCount = profile.completedMissionIds.length;
+  const completedSetsCount = Math.floor(completedCount / MISSION_BATCH_SIZE);
   const activeSet = getActiveMissionSet(profile.completedMissionIds);
 
   return (
@@ -330,8 +333,7 @@ export function MissionsModal({ profile, onClose }: MissionsModalProps) {
             <div>
               <h2 className="font-laser uppercase text-2xl text-[#fde047] leading-tight">{t.missionsTitle}</h2>
               <p data-testid="missions-subtitle" className="text-xs text-[#fde68a]/80">
-                {t.multiplierLevel}: <strong className="text-[#4ade80]">x{mult}</strong> · {t.setLabel}{' '}
-                {activeSet.setNumber}
+                {t.multiplierLevel}: <strong className="text-[#4ade80]">x{mult}</strong>
               </p>
             </div>
           </div>
@@ -411,9 +413,13 @@ export function MissionsModal({ profile, onClose }: MissionsModalProps) {
           data-testid="missions-footer"
           className="pt-3 mt-3 border-t border-[#78350f] flex items-center justify-center text-xs text-[#fde68a]"
         >
-          <span>
-            {t.setLabel} {activeSet.setNumber}: {activeSet.setCompletedCount}/{activeSet.missions.length} · {t.completedLabel}:{' '}
-            {completedCount}
+          <span
+            data-testid="missions-sets-completed"
+            aria-label={`${t.setLabel}: ${completedSetsCount}`}
+            className="inline-flex items-center gap-1.5 font-extrabold tabular-nums text-[#fde047] text-sm"
+          >
+            <MissionSetSvgIcon className="w-5 h-5 shrink-0" />
+            {completedSetsCount}
           </span>
         </div>
       </div>
@@ -879,6 +885,10 @@ type PurchasePromptTarget =
       nextLevel: number;
       currentDuration: number;
       nextDuration: number;
+    }
+  | {
+      kind: 'surprise_box';
+      name: string;
     };
 
 interface PurchasePromptState {
@@ -1077,7 +1087,22 @@ export function MeModal({
   }, [activeTab, purchasePrompt, promptClosing]);
 
   const handleOpenBox = () => {
-    if (profile.totalSini < SURPRISE_BOX_COST_SINI || boxState === 'opening') return;
+    if (boxState === 'opening') return;
+    if (profile.totalSini < SURPRISE_BOX_COST_SINI) {
+      audioManager.playMenuClick();
+      openPrompt({
+        mode: 'insufficient',
+        currency: 'sini',
+        cost: SURPRISE_BOX_COST_SINI,
+        currentBalance: profile.totalSini,
+        missing: Math.max(0, SURPRISE_BOX_COST_SINI - profile.totalSini),
+        target: {
+          kind: 'surprise_box',
+          name: t.tabSurpriseBox,
+        },
+      });
+      return;
+    }
     audioManager.playMenuClick();
     setBoxState('opening');
     setLastReward(null);
@@ -1305,11 +1330,6 @@ export function MeModal({
                   <p className="text-[11px] text-[#fde68a]/80 leading-snug line-clamp-2">
                     {char.tagline}
                   </p>
-                  {!unlocked && !canAffordRunner && (
-                    <p className="text-[11px] font-semibold text-[#fca5a5] mt-0.5 tabular-nums">
-                      {formatText(t.needMoreSini, { count: missingSini })}
-                    </p>
-                  )}
                 </div>
               </div>
 
@@ -1605,12 +1625,11 @@ export function MeModal({
                 <button
                   type="button"
                   data-testid="open-another-box-btn"
-                  disabled={profile.totalSini < SURPRISE_BOX_COST_SINI}
                   onClick={handleOpenBox}
-                  className={`flex-1 py-2.5 px-3 rounded-xl text-xs font-bold flex items-center justify-center gap-1.5 ${
+                  className={`flex-1 py-2.5 px-3 rounded-xl text-xs font-bold flex items-center justify-center gap-1.5 cursor-pointer transition-colors ${
                     profile.totalSini >= SURPRISE_BOX_COST_SINI
-                      ? 'bg-[#15803d] hover:bg-[#16a34a] border border-[#4ade80]/60 text-white cursor-pointer shadow-md'
-                      : 'bg-[#292524] border border-[#57534e]/60 text-[#a8a29e] opacity-75 cursor-not-allowed'
+                      ? 'bg-[#15803d] hover:bg-[#16a34a] border border-[#4ade80]/60 text-white shadow-md'
+                      : 'bg-[#292524] hover:bg-[#3a3432] border border-[#78350f]/80 text-[#fde68a]/85'
                   }`}
                 >
                   <Gift className="w-3.5 h-3.5" />
@@ -1621,21 +1640,18 @@ export function MeModal({
               <button
                 type="button"
                 data-testid="open-surprise-box-btn"
-                disabled={profile.totalSini < SURPRISE_BOX_COST_SINI || boxState === 'opening'}
+                disabled={boxState === 'opening'}
                 onClick={handleOpenBox}
                 className={`w-full py-3 px-4 rounded-xl text-sm font-extrabold flex items-center justify-center gap-2 transition-all ${
-                  profile.totalSini >= SURPRISE_BOX_COST_SINI && boxState !== 'opening'
-                    ? 'bg-gradient-to-r from-[#d97706] via-[#f59e0b] to-[#fbbf24] hover:from-[#b45309] hover:to-[#f59e0b] text-[#231208] shadow-[0_0_20px_rgba(245,158,11,0.5)] cursor-pointer'
-                    : 'bg-[#292524] border border-[#57534e]/60 text-[#a8a29e] opacity-80 cursor-not-allowed'
+                  boxState === 'opening'
+                    ? 'bg-[#292524] border border-[#57534e]/60 text-[#a8a29e] opacity-80 cursor-not-allowed'
+                    : profile.totalSini >= SURPRISE_BOX_COST_SINI
+                      ? 'bg-gradient-to-r from-[#d97706] via-[#f59e0b] to-[#fbbf24] hover:from-[#b45309] hover:to-[#f59e0b] text-[#231208] shadow-[0_0_20px_rgba(245,158,11,0.5)] cursor-pointer'
+                      : 'bg-[#292524] hover:bg-[#3a3432] border border-[#78350f]/80 text-[#fde68a]/85 cursor-pointer'
                 }`}
               >
                 <Gift className="w-4 h-4 shrink-0" />
                 <span>{boxState === 'opening' ? t.opening : t.openSurpriseBox}</span>
-                {profile.totalSini < SURPRISE_BOX_COST_SINI && (
-                  <span className="text-[11px] text-[#fca5a5] font-normal ml-1">
-                    ({formatText(t.needMoreSini, { count: SURPRISE_BOX_COST_SINI - profile.totalSini })})
-                  </span>
-                )}
               </button>
             )}
           </div>
@@ -1665,7 +1681,7 @@ export function MeModal({
           audioManager.playMenuClick();
           if (purchasePrompt.target.kind === 'character') {
             onSelectRunner(purchasePrompt.target.runnerId);
-          } else {
+          } else if (purchasePrompt.target.kind === 'powerup') {
             onUpgradePowerUp(purchasePrompt.target.type);
           }
           closePrompt();
@@ -1730,8 +1746,10 @@ export function MeModal({
                         <rect x="0" y="18" width="28" height="10" fill={toHexColor(purchasePrompt.target.pantsColor)} />
                         <rect x="0" y="13" width="28" height="5" fill={toHexColor(purchasePrompt.target.accentColor)} />
                       </svg>
-                    ) : (
+                    ) : purchasePrompt.target.kind === 'powerup' ? (
                       <PowerUpSvgIcon type={purchasePrompt.target.type} className="w-9 h-9" />
+                    ) : (
+                      <Gift className="w-9 h-9 text-[#fde047]" />
                     )
                   ) : isRekebot ? (
                     <RekebotSvgIcon className="w-9 h-9" />
@@ -1758,12 +1776,14 @@ export function MeModal({
                             tag: purchasePrompt.target.amharicTag,
                             cost: purchasePrompt.cost,
                           })
-                        : formatText(t.upgradePrompt, {
-                            name: purchasePrompt.target.name,
-                            level: purchasePrompt.target.nextLevel,
-                            cost: purchasePrompt.cost,
-                            currency: currencyLabel,
-                          })}
+                        : purchasePrompt.target.kind === 'powerup'
+                          ? formatText(t.upgradePrompt, {
+                              name: purchasePrompt.target.name,
+                              level: purchasePrompt.target.nextLevel,
+                              cost: purchasePrompt.cost,
+                              currency: currencyLabel,
+                            })
+                          : purchasePrompt.target.name}
                     </p>
                     {purchasePrompt.target.kind === 'powerup' && (
                       <div className="flex items-center justify-center gap-1.5 text-[11px] font-bold tabular-nums">
@@ -1794,19 +1814,11 @@ export function MeModal({
                   <>
                     <p className="text-xs font-semibold text-[#fef3c7] leading-snug">
                       {formatText(t.notEnoughCurrencyBody, {
-                        missing: purchasePrompt.missing,
                         currency: missingCurrencyLabel,
                         item: itemLabel,
                       })}
                     </p>
-                    <div className="flex items-center justify-center gap-2 text-[11px] font-bold tabular-nums pt-1 border-t border-[#78350f]/50">
-                      <span className="text-[#fca5a5]">
-                        {formatText(t.needMoreCurrency, {
-                          count: purchasePrompt.missing,
-                          currency: missingCurrencyLabel,
-                        })}
-                      </span>
-                      <span className="text-[#fde68a]/40">·</span>
+                    <div className="flex items-center justify-center text-[11px] font-bold tabular-nums pt-1 border-t border-[#78350f]/50">
                       <span className="inline-flex items-center gap-1 text-[#fde68a]/85">
                         {isRekebot ? (
                           <RekebotSvgIcon className="w-3.5 h-3.5 shrink-0" />

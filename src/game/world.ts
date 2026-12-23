@@ -25,7 +25,7 @@ import {
   type RunnerRig,
 } from './models';
 import {
-  activatePowerUp,
+  activatePowerUpInStack,
   AUNTIE_DODGE_DURATION,
   AUNTIE_DODGE_SETTLE_DURATION,
   AUNTIE_LAND_RECOVERY_DURATION,
@@ -35,7 +35,9 @@ import {
   canCollectItem,
   classifyBajajCrashScenario,
   computeSiniIdlePose,
+  consumePowerUpInStack,
   createInitialAuntiePursuit,
+  createInitialPowerUpStack,
   createInitialRunnerPhysics,
   DODGE_DURATION,
   DODGE_SETTLE_DURATION,
@@ -45,8 +47,10 @@ import {
   generateTrackPattern,
   getObstacleSpacingForSpeed,
   getPowerUpDuration,
+  getPrimaryActivePowerUp,
   getRekebotSpawnIntervalMeters,
   getSpeedForRunTime,
+  hasActivePowerUp,
   IDLE_EMOTE_THRESHOLD_SEC,
   LAND_RECOVERY_DURATION,
   LANE_POSITIONS,
@@ -66,7 +70,7 @@ import {
   stepSiniMagnetMotion,
   STUMBLE_DURATION,
   STUMBLE_JITTER_DURATION,
-  tickPowerUp,
+  tickPowerUpStack,
   triggerJump,
   triggerSlide,
   triggerStumble,
@@ -1041,8 +1045,7 @@ export function mountBunaWorld(
     jebena_boost: 0,
     teff_shield: 0,
   };
-  let activePowerUp = activatePowerUp('buna_magnet', 0);
-  activePowerUp = { type: null, remaining: 0, duration: 0 };
+  let powerUpStack = createInitialPowerUpStack();
 
   let nextSpawnZ = -42; // Safe distance ahead of start!
   let nextRekebotDistanceMeters = getRekebotSpawnIntervalMeters(baseMultiplier);
@@ -1261,7 +1264,8 @@ export function mountBunaWorld(
 
   function buildSnapshot(): RunStats {
     const distInt = Math.floor(distanceMeters);
-    const speed = getSpeedForRunTime(runElapsedSeconds) * (activePowerUp.type === 'jebena_boost' ? 1.42 : 1);
+    const hasNitro = hasActivePowerUp(powerUpStack, 'jebena_boost');
+    const speed = getSpeedForRunTime(runElapsedSeconds) * (hasNitro ? 1.42 : 1);
     return {
       distance: distInt,
       multiplierLevel: baseMultiplier,
@@ -1272,8 +1276,9 @@ export function mountBunaWorld(
       jumpsCount,
       slidesCount,
       speed,
-      activePowerUp: { ...activePowerUp },
-      hasShield: activePowerUp.type === 'teff_shield',
+      activePowerUp: getPrimaryActivePowerUp(powerUpStack),
+      activePowerUps: powerUpStack.slots.map((slot) => ({ ...slot })),
+      hasShield: hasActivePowerUp(powerUpStack, 'teff_shield'),
       funnyQuip: null,
     };
   }
@@ -1301,7 +1306,7 @@ export function mountBunaWorld(
     powerupsCollected = 0;
     jumpsCount = 0;
     slidesCount = 0;
-    activePowerUp = { type: null, remaining: 0, duration: 0 };
+    powerUpStack = createInitialPowerUpStack();
     nextSpawnZ = -26;
     nextRekebotDistanceMeters = getRekebotSpawnIntervalMeters(baseMultiplier);
     idleElapsed = 0;
@@ -1362,7 +1367,7 @@ export function mountBunaWorld(
     coinsCollected = 0;
     rekebotsCollected = 0;
     powerupsCollected = 0;
-    activePowerUp = { type: null, remaining: 0, duration: 0 };
+    powerUpStack = createInitialPowerUpStack();
     nextRekebotDistanceMeters = getRekebotSpawnIntervalMeters(baseMultiplier);
     idleElapsed = 0;
     currentEmote = null;
@@ -1783,15 +1788,16 @@ export function mountBunaWorld(
       if (hitstopTimer > 0) {
         hitstopTimer -= dt;
       } else {
-        const hadPowerup = activePowerUp.type;
-        activePowerUp = tickPowerUp(activePowerUp, dt);
-        if (hadPowerup && !activePowerUp.type) {
+        const tickedPowerUps = tickPowerUpStack(powerUpStack, dt);
+        powerUpStack = tickedPowerUps.next;
+        if (tickedPowerUps.expiredTypes.length > 0) {
           audioManager.playPowerupExpire();
           callbacks.onHudUpdate(buildSnapshot());
         }
 
+        const hasNitro = hasActivePowerUp(powerUpStack, 'jebena_boost');
         runElapsedSeconds += dt;
-        const speedBoost = activePowerUp.type === 'jebena_boost' ? 1.42 : 1.0;
+        const speedBoost = hasNitro ? 1.42 : 1.0;
         const speed = getSpeedForRunTime(runElapsedSeconds) * speedBoost;
         const moveDist = speed * dt;
         distanceMeters += moveDist;
@@ -1857,8 +1863,8 @@ export function mountBunaWorld(
           runnerY: physics.y,
           collisionElapsed: 0,
           introProgress: introTimer > 0 ? 1 - introTimer / 0.42 : 0,
-          hasShield: activePowerUp.type === 'teff_shield',
-          hasNitro: activePowerUp.type === 'jebena_boost',
+          hasShield: hasActivePowerUp(powerUpStack, 'teff_shield'),
+          hasNitro: hasActivePowerUp(powerUpStack, 'jebena_boost'),
           jumpElapsed: physics.jumpElapsed,
           jumpAirDuration: physics.jumpAirDuration,
           vy: physics.vy,
@@ -1980,8 +1986,8 @@ export function mountBunaWorld(
             if (hit) {
               if (obs.kind === 'bajaj_parked') {
                 const bajajOutcome = resolveBajajHitOutcome(
-                  activePowerUp.type === 'jebena_boost',
-                  activePowerUp.type === 'teff_shield',
+                  hasActivePowerUp(powerUpStack, 'jebena_boost'),
+                  hasActivePowerUp(powerUpStack, 'teff_shield'),
                 );
                 if (bajajOutcome === 'phase_through') {
                   // Translucent Jebena Nitro ghosts straight through parked Bajajs intact!
@@ -1991,7 +1997,7 @@ export function mountBunaWorld(
                   // Gasha / Teff Shield blocks one Bajaj crash cleanly while keeping the Bajaj visible
                   obs.smashed = true;
                   obs.mesh.visible = true;
-                  activePowerUp = { type: null, remaining: 0, duration: 0 };
+                  powerUpStack = consumePowerUpInStack(powerUpStack, 'teff_shield');
                   hitstopTimer = 0.055;
                   trauma = 0.72;
                   emitParticles(physics.x, 1.1, 0, 0x38bdf8, 20);
@@ -2029,18 +2035,18 @@ export function mountBunaWorld(
                   callbacks.onHudUpdate(buildSnapshot());
                   break;
                 }
-              } else if (activePowerUp.type === 'jebena_boost') {
+              } else if (hasActivePowerUp(powerUpStack, 'jebena_boost')) {
                 // Smash obstacle cleanly during Jebena Nitro!
                 obs.smashed = true;
                 obs.mesh.visible = false;
                 trauma = 0.45;
                 emitParticles(obs.mesh.position.x, 1.0, obs.z, 0xf97316, 16);
                 audioManager.playShieldBounce();
-              } else if (activePowerUp.type === 'teff_shield') {
+              } else if (hasActivePowerUp(powerUpStack, 'teff_shield')) {
                 // Absorb 1 collision with Gasha Shield cleanly while keeping the obstacle visible
                 obs.smashed = true;
                 obs.mesh.visible = true;
-                activePowerUp = { type: null, remaining: 0, duration: 0 };
+                powerUpStack = consumePowerUpInStack(powerUpStack, 'teff_shield');
                 hitstopTimer = 0.05;
                 trauma = 0.65;
                 emitParticles(physics.x, 1.1, 0, 0x38bdf8, 18);
@@ -2131,7 +2137,7 @@ export function mountBunaWorld(
             const distToChest = Math.hypot(dxToChest, dyToChest, dzToChest);
 
             if (
-              activePowerUp.type === 'buna_magnet' &&
+              hasActivePowerUp(powerUpStack, 'buna_magnet') &&
               (col.siniState === 'magnet_pull' || distToChest <= SINI_MAGNET_RADIUS)
             ) {
               if (col.siniState !== 'magnet_pull') {
@@ -2241,9 +2247,10 @@ export function mountBunaWorld(
           col.z += moveDist;
 
           // Buna Magnet pulls high Rekebots only when jumping toward runner
+          const magnetActive = hasActivePowerUp(powerUpStack, 'buna_magnet');
           if (
             !col.collected &&
-            activePowerUp.type === 'buna_magnet' &&
+            magnetActive &&
             col.kind === 'rekebot' &&
             (physics.isJumping || physics.y > 0.3) &&
             Math.abs(col.z) < 11
@@ -2269,7 +2276,7 @@ export function mountBunaWorld(
             }
           }
           if (
-            activePowerUp.type !== 'buna_magnet' ||
+            !magnetActive ||
             col.kind === 'powerup' ||
             (col.kind === 'rekebot' && !physics.isJumping && physics.y <= 0.3)
           ) {
@@ -2312,7 +2319,7 @@ export function mountBunaWorld(
                 powerupsCollected += 1;
                 const pType = col.powerUpType ?? 'buna_magnet';
                 const duration = getPowerUpDuration(pType, powerUpLevels[pType] ?? 0);
-                activePowerUp = activatePowerUp(pType, duration);
+                powerUpStack = activatePowerUpInStack(powerUpStack, pType, duration);
                 audioManager.playPowerupStart();
                 emitParticles(col.mesh.position.x, col.mesh.position.y, col.z, 0x38bdf8, 14);
               }
@@ -2328,7 +2335,7 @@ export function mountBunaWorld(
       }
 
       // Smooth damped chase camera with dynamic speed FOV & trauma shake (dirty-checked projection)
-      const targetFov = activePowerUp.type === 'jebena_boost' ? 68 : 60;
+      const targetFov = hasActivePowerUp(powerUpStack, 'jebena_boost') ? 68 : 60;
       if (Math.abs(targetFov - camera.fov) > 0.01) {
         camera.fov += (targetFov - camera.fov) * (1 - Math.exp(-6 * dt));
         if (Math.abs(targetFov - camera.fov) <= 0.01) {

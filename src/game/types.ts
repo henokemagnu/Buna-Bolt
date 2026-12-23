@@ -64,6 +64,18 @@ export interface ActivePowerUpState {
   duration: number;
 }
 
+export interface ActivePowerUpSlot {
+  type: PowerUpType;
+  remaining: number;
+  duration: number;
+  sequence: number;
+}
+
+export interface PowerUpStackState {
+  slots: ActivePowerUpSlot[];
+  nextSequence: number;
+}
+
 export type ObstacleKind =
   | 'market_cart' // Low barrier: jump over
   | 'woven_arch' // Overhead festival banner: slide under
@@ -93,6 +105,7 @@ export interface RunStats {
   slidesCount: number;
   speed: number;
   activePowerUp: ActivePowerUpState;
+  activePowerUps?: ActivePowerUpSlot[];
   hasShield: boolean;
   funnyQuip: string | null;
 }

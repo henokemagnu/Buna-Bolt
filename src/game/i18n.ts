@@ -51,6 +51,9 @@ export interface Translations {
   muteAudio: string;
   unmuteAudio: string;
   pauseGame: string;
+  powerUpMagnet: string;
+  powerUpNitro: string;
+  powerUpShield: string;
 
   // Pause
   paused: string;
@@ -181,6 +184,9 @@ export const TRANSLATIONS: Record<LanguageCode, Translations> = {
     muteAudio: 'Mute Audio',
     unmuteAudio: 'Unmute Audio',
     pauseGame: 'Pause Game',
+    powerUpMagnet: 'Buna Magnet',
+    powerUpNitro: 'Jebena Nitro',
+    powerUpShield: 'Gasha Shield',
     paused: 'PAUSED',
     pausedSub: 'Your buna stays hot while we wait.',
     resumeRun: 'Resume Run',
@@ -261,7 +267,7 @@ export const TRANSLATIONS: Record<LanguageCode, Translations> = {
     upgradePrompt: 'Upgrade {name} to Level {level} (+5s) for {cost} {currency}?',
     remainingCurrencyBalance: 'Remaining balance after purchase: {balance} {currency}',
     notEnoughCurrencyTitle: 'Not Enough {currency}',
-    notEnoughCurrencyBody: 'You need {missing} more {currency} to get {item}. Visit the shop to top up!',
+    notEnoughCurrencyBody: 'You don\'t have enough {currency} to get {item}. Visit the shop to top up!',
     needMoreCurrency: 'Need {count} more {currency}',
   },
   am: {
@@ -289,6 +295,9 @@ export const TRANSLATIONS: Record<LanguageCode, Translations> = {
     muteAudio: 'ድምጽ ዝጋ',
     unmuteAudio: 'ድምጽ ክፈት',
     pauseGame: 'ጨዋታ አቁም',
+    powerUpMagnet: 'ቡና ማግኔት',
+    powerUpNitro: 'ጀበና ናይትሮ',
+    powerUpShield: 'የተፍ ጋሻ',
     paused: 'ቆሟል',
     pausedSub: 'ቡናህ ትኩስ ሆኖ እየጠበቀህ ነው።',
     resumeRun: 'ሩጫውን ቀጥል',
@@ -369,7 +378,7 @@ export const TRANSLATIONS: Record<LanguageCode, Translations> = {
     upgradePrompt: '{name}ን ወደ ደረጃ {level} (+5s) በ{cost} {currency} ማሻሻል ይፈልጋሉ?',
     remainingCurrencyBalance: 'ከግዢ በኋላ የሚቀረው፡ {balance} {currency}',
     notEnoughCurrencyTitle: 'በቂ {currency} የለም',
-    notEnoughCurrencyBody: '{item}ን ለማግኘት ተጨማሪ {missing} {currency} ያስፈልግዎታል። ለመሙላት ወደ ሱቅ ይሂዱ!',
+    notEnoughCurrencyBody: '{item}ን ለማግኘት በቂ {currency} የለዎትም። ለመሙላት ወደ ሱቅ ይሂዱ!',
     needMoreCurrency: 'ተጨማሪ {count} {currency} ያስፈልጋል',
   },
   es: {
@@ -397,6 +406,9 @@ export const TRANSLATIONS: Record<LanguageCode, Translations> = {
     muteAudio: 'Silenciar audio',
     unmuteAudio: 'Activar audio',
     pauseGame: 'Pausar juego',
+    powerUpMagnet: 'Imán de Buna',
+    powerUpNitro: 'Nitro Jebena',
+    powerUpShield: 'Escudo Gasha',
     paused: 'PAUSA',
     pausedSub: 'Tu buna sigue caliente mientras esperamos.',
     resumeRun: 'Continuar',
@@ -477,7 +489,7 @@ export const TRANSLATIONS: Record<LanguageCode, Translations> = {
     upgradePrompt: '¿Mejorar {name} a nivel {level} (+5s) por {cost} {currency}?',
     remainingCurrencyBalance: 'Saldo restante tras la compra: {balance} {currency}',
     notEnoughCurrencyTitle: '{currency} insuficiente',
-    notEnoughCurrencyBody: 'Necesitas {missing} {currency} más para conseguir {item}. ¡Visita la tienda para recargar!',
+    notEnoughCurrencyBody: 'No tienes suficiente {currency} para conseguir {item}. ¡Visita la tienda para recargar!',
     needMoreCurrency: 'Necesitas {count} {currency} más',
   },
   fr: {
@@ -505,6 +517,9 @@ export const TRANSLATIONS: Record<LanguageCode, Translations> = {
     muteAudio: 'Couper le son',
     unmuteAudio: 'Activer le son',
     pauseGame: 'Mettre en pause',
+    powerUpMagnet: 'Aimant Buna',
+    powerUpNitro: 'Nitro Jebena',
+    powerUpShield: 'Bouclier Gasha',
     paused: 'PAUSE',
     pausedSub: 'Votre buna reste chaud pendant qu’on vous attend.',
     resumeRun: 'Reprendre',
@@ -585,7 +600,7 @@ export const TRANSLATIONS: Record<LanguageCode, Translations> = {
     upgradePrompt: 'Améliorer {name} au niveau {level} (+5s) pour {cost} {currency} ?',
     remainingCurrencyBalance: 'Solde restant après achat : {balance} {currency}',
     notEnoughCurrencyTitle: '{currency} insuffisant',
-    notEnoughCurrencyBody: 'Il vous manque {missing} {currency} pour obtenir {item}. Visitez la boutique pour recharger !',
+    notEnoughCurrencyBody: 'Vous n\'avez pas assez de {currency} pour obtenir {item}. Visitez la boutique pour recharger !',
     needMoreCurrency: 'Il manque {count} {currency}',
   },
   de: {
@@ -613,6 +628,9 @@ export const TRANSLATIONS: Record<LanguageCode, Translations> = {
     muteAudio: 'Stummschalten',
     unmuteAudio: 'Ton aktivieren',
     pauseGame: 'Spiel pausieren',
+    powerUpMagnet: 'Buna-Magnet',
+    powerUpNitro: 'Jebena-Nitro',
+    powerUpShield: 'Gasha-Schild',
     paused: 'PAUSE',
     pausedSub: 'Dein Buna bleibt heiß, während wir warten.',
     resumeRun: 'Weiterlaufen',
@@ -693,7 +711,7 @@ export const TRANSLATIONS: Record<LanguageCode, Translations> = {
     upgradePrompt: '{name} auf Stufe {level} (+5s) für {cost} {currency} verbessern?',
     remainingCurrencyBalance: 'Restguthaben danach: {balance} {currency}',
     notEnoughCurrencyTitle: 'Nicht genug {currency}',
-    notEnoughCurrencyBody: 'Dir fehlen noch {missing} {currency} für {item}. Besuche den Shop zum Aufladen!',
+    notEnoughCurrencyBody: 'Du hast nicht genug {currency} für {item}. Besuche den Shop zum Aufladen!',
     needMoreCurrency: 'Noch {count} {currency} nötig',
   },
   ru: {
@@ -721,6 +739,9 @@ export const TRANSLATIONS: Record<LanguageCode, Translations> = {
     muteAudio: 'Выключить звук',
     unmuteAudio: 'Включить звук',
     pauseGame: 'Пауза',
+    powerUpMagnet: 'Магнит Буна',
+    powerUpNitro: 'Джебена-Нитро',
+    powerUpShield: 'Щит Гаша',
     paused: 'ПАУЗА',
     pausedSub: 'Ваш кофе буна остаётся горячим, пока мы ждём.',
     resumeRun: 'Продолжить',
@@ -801,7 +822,7 @@ export const TRANSLATIONS: Record<LanguageCode, Translations> = {
     upgradePrompt: 'Улучшить {name} до ур. {level} (+5s) за {cost} {currency}?',
     remainingCurrencyBalance: 'Остаток после покупки: {balance} {currency}',
     notEnoughCurrencyTitle: 'Недостаточно {currency}',
-    notEnoughCurrencyBody: 'Не хватает ещё {missing} {currency}, чтобы получить {item}. Загляните в магазин!',
+    notEnoughCurrencyBody: 'Недостаточно {currency}, чтобы получить {item}. Загляните в магазин!',
     needMoreCurrency: 'Нужно ещё {count} {currency}',
   },
   zh: {
@@ -829,6 +850,9 @@ export const TRANSLATIONS: Record<LanguageCode, Translations> = {
     muteAudio: '静音',
     unmuteAudio: '取消静音',
     pauseGame: '暂停游戏',
+    powerUpMagnet: '布纳磁铁',
+    powerUpNitro: '咖啡壶氮气',
+    powerUpShield: '加沙护盾',
     paused: '已暂停',
     pausedSub: '我们等你的时候，布纳咖啡一直热着。',
     resumeRun: '继续奔跑',
@@ -909,7 +933,7 @@ export const TRANSLATIONS: Record<LanguageCode, Translations> = {
     upgradePrompt: '花费 {cost} {currency} 将 {name} 升至 {level} 级 (+5s)？',
     remainingCurrencyBalance: '购买后剩余：{balance} {currency}',
     notEnoughCurrencyTitle: '{currency}不足',
-    notEnoughCurrencyBody: '还差 {missing} {currency} 即可获得 {item}。前往商店补充吧！',
+    notEnoughCurrencyBody: '你的{currency}不足，无法获得{item}。前往商店补充吧！',
     needMoreCurrency: '还差 {count} {currency}',
   },
   ar: {
@@ -937,6 +961,9 @@ export const TRANSLATIONS: Record<LanguageCode, Translations> = {
     muteAudio: 'كتم الصوت',
     unmuteAudio: 'تشغيل الصوت',
     pauseGame: 'إيقاف مؤقت',
+    powerUpMagnet: 'مغناطيس البونا',
+    powerUpNitro: 'نيترو الجبنة',
+    powerUpShield: 'درع جاشا',
     paused: 'متوقف',
     pausedSub: 'قهوتك البونا تبقى ساخنة بينما ننتظر.',
     resumeRun: 'متابعة الركض',
@@ -1017,7 +1044,7 @@ export const TRANSLATIONS: Record<LanguageCode, Translations> = {
     upgradePrompt: 'ترقية {name} إلى المستوى {level} (+5s) مقابل {cost} {currency}؟',
     remainingCurrencyBalance: 'الرصيد المتبقي بعد الشراء: {balance} {currency}',
     notEnoughCurrencyTitle: 'لا يوجد {currency} كافٍ',
-    notEnoughCurrencyBody: 'تحتاج {missing} {currency} إضافية للحصول على {item}. زر المتجر للشحن!',
+    notEnoughCurrencyBody: 'ليس لديك {currency} كافٍ للحصول على {item}. زر المتجر للشحن!',
     needMoreCurrency: 'تحتاج {count} {currency} إضافي',
   },
 };

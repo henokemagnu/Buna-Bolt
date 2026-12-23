@@ -140,6 +140,42 @@ export function PowerUpSvgIcon({
   );
 }
 
+export function MissionSetSvgIcon({ className = 'w-5 h-5' }: { className?: string }) {
+  return (
+    <svg viewBox="0 0 24 24" className={className} aria-hidden="true">
+      {/* Back stacked set card */}
+      <rect
+        x="6.5"
+        y="3"
+        width="13.5"
+        height="16"
+        rx="2.4"
+        fill="#92400e"
+        stroke="#fcd34d"
+        strokeWidth="1.3"
+      />
+      {/* Front mission set card */}
+      <rect
+        x="3.5"
+        y="6"
+        width="13.5"
+        height="15.5"
+        rx="2.4"
+        fill="#261409"
+        stroke="#facc15"
+        strokeWidth="1.6"
+      />
+      {/* Three mission lines representing a 3-mission set */}
+      <circle cx="6.8" cy="10.2" r="1" fill="#4ade80" />
+      <line x1="9" y1="10.2" x2="14.4" y2="10.2" stroke="#fde68a" strokeWidth="1.5" strokeLinecap="round" />
+      <circle cx="6.8" cy="13.8" r="1" fill="#4ade80" />
+      <line x1="9" y1="13.8" x2="14.4" y2="13.8" stroke="#fde68a" strokeWidth="1.5" strokeLinecap="round" />
+      <circle cx="6.8" cy="17.4" r="1" fill="#4ade80" />
+      <line x1="9" y1="17.4" x2="14.4" y2="17.4" stroke="#fde68a" strokeWidth="1.5" strokeLinecap="round" />
+    </svg>
+  );
+}
+
 export function TelegramSvgIcon({ className = 'w-4 h-4' }: { className?: string }) {
   return (
     <svg viewBox="0 0 24 24" className={className} aria-hidden="true">
@@ -151,4 +187,5 @@ export function TelegramSvgIcon({ className = 'w-4 h-4' }: { className?: string 
     </svg>
   );
 }
+
 
