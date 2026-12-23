@@ -43,6 +43,19 @@ export interface WorldTextures {
   bajajRimMap: THREE.CanvasTexture;
   shoeTreadMap: THREE.CanvasTexture;
   shoeTreadBump: THREE.CanvasTexture;
+  wovenArchMaps: [
+    THREE.CanvasTexture,
+    THREE.CanvasTexture,
+    THREE.CanvasTexture,
+    THREE.CanvasTexture,
+  ];
+  wovenArchMedallionMaps: [
+    THREE.CanvasTexture,
+    THREE.CanvasTexture,
+    THREE.CanvasTexture,
+    THREE.CanvasTexture,
+  ];
+  wovenArchCoilBump: THREE.CanvasTexture;
 }
 
 export function createWorldTextures(maxAnisotropy: number, textureScale = 1): WorldTextures {
@@ -1572,6 +1585,289 @@ export function createWorldTextures(maxAnisotropy: number, textureScale = 1): Wo
   shoeTreadBump.wrapS = THREE.RepeatWrapping;
   shoeTreadBump.wrapT = THREE.RepeatWrapping;
 
+  // 14. Procedural Ethiopian Woven Arch Textures (4 watermark-free variants + shared coil bump + radial medallions)
+  const drawSefedDisc = (
+    ctx: CanvasRenderingContext2D,
+    cx: number,
+    cy: number,
+    r: number,
+    rings: readonly string[],
+    rayColorA: string,
+    rayColorB: string,
+    rays: number,
+    rimColor: string,
+  ) => {
+    ctx.save();
+    ctx.beginPath();
+    ctx.arc(cx, cy, r, 0, Math.PI * 2);
+    ctx.clip();
+
+    // Base coil gradient fill
+    ctx.fillStyle = rings[0];
+    ctx.fillRect(cx - r, cy - r, r * 2, r * 2);
+
+    // Concentric woven grass bands
+    const bandCount = Math.max(6, Math.round(r / 8));
+    for (let b = bandCount; b >= 1; b--) {
+      const br = (b / bandCount) * r;
+      ctx.beginPath();
+      ctx.arc(cx, cy, br, 0, Math.PI * 2);
+      ctx.fillStyle = rings[b % rings.length];
+      ctx.fill();
+    }
+
+    // Radiating geometric star / triangular woven petals
+    const step = (Math.PI * 2) / rays;
+    for (let i = 0; i < rays; i++) {
+      const a = i * step;
+      const midA = a + step * 0.5;
+      ctx.beginPath();
+      ctx.moveTo(cx + Math.cos(a) * (r * 0.16), cy + Math.sin(a) * (r * 0.16));
+      ctx.lineTo(cx + Math.cos(midA) * (r * 0.94), cy + Math.sin(midA) * (r * 0.94));
+      ctx.lineTo(cx + Math.cos(a + step) * (r * 0.16), cy + Math.sin(a + step) * (r * 0.16));
+      ctx.closePath();
+      ctx.fillStyle = i % 2 === 0 ? rayColorA : rayColorB;
+      ctx.globalAlpha = 0.88;
+      ctx.fill();
+    }
+    ctx.globalAlpha = 1;
+
+    // Stepped zig-zag ring accent
+    ctx.strokeStyle = rimColor;
+    ctx.lineWidth = Math.max(1.5, r * 0.045);
+    ctx.beginPath();
+    const zigSteps = rays * 2;
+    for (let i = 0; i <= zigSteps; i++) {
+      const a = (i / zigSteps) * Math.PI * 2;
+      const zr = i % 2 === 0 ? r * 0.62 : r * 0.48;
+      const x = cx + Math.cos(a) * zr;
+      const y = cy + Math.sin(a) * zr;
+      if (i === 0) ctx.moveTo(x, y);
+      else ctx.lineTo(x, y);
+    }
+    ctx.closePath();
+    ctx.stroke();
+
+    // Inner natural straw eye
+    ctx.beginPath();
+    ctx.arc(cx, cy, r * 0.16, 0, Math.PI * 2);
+    ctx.fillStyle = '#f5e6c4';
+    ctx.fill();
+
+    // Fine concentric grass coil grooves + stitch ticks
+    for (let cr = r * 0.08; cr < r; cr += Math.max(4, r * 0.085)) {
+      ctx.strokeStyle = 'rgba(28, 14, 6, 0.24)';
+      ctx.lineWidth = 1.1;
+      ctx.beginPath();
+      ctx.arc(cx, cy, cr, 0, Math.PI * 2);
+      ctx.stroke();
+    }
+
+    ctx.restore();
+
+    // Outer braided rim
+    ctx.beginPath();
+    ctx.arc(cx, cy, r - 1.5, 0, Math.PI * 2);
+    ctx.strokeStyle = rimColor;
+    ctx.lineWidth = Math.max(3, r * 0.065);
+    ctx.stroke();
+  };
+
+  const drawArchCoilOverlay = (ctx: CanvasRenderingContext2D, w: number, h: number, spacing: number, alpha: number) => {
+    ctx.save();
+    ctx.strokeStyle = `rgba(30, 15, 6, ${alpha})`;
+    ctx.lineWidth = 1.3;
+    const cx = w * 0.5;
+    const cy = h * 0.52;
+    for (let r = spacing; r < Math.max(w, h) * 0.95; r += spacing) {
+      ctx.beginPath();
+      ctx.ellipse(cx, cy, r * 0.95, r * 1.15, 0, 0, Math.PI * 2);
+      ctx.stroke();
+    }
+    // Subtle vertical woven reed stitch lines
+    ctx.strokeStyle = `rgba(255, 240, 200, ${alpha * 0.4})`;
+    ctx.lineWidth = 1;
+    for (let i = 0; i < 64; i++) {
+      const a = (i / 64) * Math.PI * 2;
+      ctx.beginPath();
+      ctx.moveTo(cx + Math.cos(a) * 18, cy + Math.sin(a) * 20);
+      ctx.lineTo(cx + Math.cos(a) * w * 0.72, cy + Math.sin(a) * h * 0.78);
+      ctx.stroke();
+    }
+    ctx.restore();
+  };
+
+  // Shared linear concentric coil bump map
+  const { canvas: coilBumpCanvas, ctx: cbCtx } = makeCanvas(512, 512);
+  cbCtx.fillStyle = '#555555';
+  cbCtx.fillRect(0, 0, 512, 512);
+  for (let r = 8; r < 420; r += 10) {
+    cbCtx.beginPath();
+    cbCtx.arc(256, 256, r, 0, Math.PI * 2);
+    cbCtx.strokeStyle = '#d8d8d8';
+    cbCtx.lineWidth = 5;
+    cbCtx.stroke();
+    cbCtx.beginPath();
+    cbCtx.arc(256, 256, r + 4, 0, Math.PI * 2);
+    cbCtx.strokeStyle = '#262626';
+    cbCtx.lineWidth = 2;
+    cbCtx.stroke();
+  }
+  // Radial grass stitch ticks over coils
+  for (let i = 0; i < 90; i++) {
+    const a = (i / 90) * Math.PI * 2;
+    cbCtx.beginPath();
+    cbCtx.moveTo(256 + Math.cos(a) * 14, 256 + Math.sin(a) * 14);
+    cbCtx.lineTo(256 + Math.cos(a) * 370, 256 + Math.sin(a) * 370);
+    cbCtx.strokeStyle = 'rgba(20, 20, 20, 0.25)';
+    cbCtx.lineWidth = 1.6;
+    cbCtx.stroke();
+  }
+  const wovenArchCoilBump = tuneTex(new THREE.CanvasTexture(coilBumpCanvas), false);
+  wovenArchCoilBump.wrapS = THREE.ClampToEdgeWrapping;
+  wovenArchCoilBump.wrapT = THREE.ClampToEdgeWrapping;
+
+  // Variant 0: Colorful Sefed Basket Collage (inspired by images 1 & 2)
+  const { canvas: wa0Canvas, ctx: wa0 } = makeCanvas(512, 512);
+  wa0.fillStyle = '#1d100a';
+  wa0.fillRect(0, 0, 512, 512);
+  const collageDiscs: Array<[number, number, number, readonly string[], string, string, number, string]> = [
+    [95, 110, 96, ['#15803d', '#facc15', '#b91c1c', '#fef3c7'], '#b91c1c', '#facc15', 8, '#15803d'],
+    [418, 125, 92, ['#0284c7', '#fef3c7', '#b91c1c', '#f59e0b'], '#0284c7', '#f59e0b', 10, '#7f1d1d'],
+    [258, 92, 86, ['#7e22ce', '#facc15', '#10b981', '#1e293b'], '#f472b6', '#facc15', 9, '#b91c1c'],
+    [82, 300, 108, ['#b91c1c', '#1c1917', '#fef3c7', '#0284c7'], '#15803d', '#fef3c7', 12, '#eab308'],
+    [426, 315, 104, ['#eab308', '#15803d', '#dc2626', '#1e1b4b'], '#dc2626', '#0ea5e9', 10, '#fef08a'],
+    [256, 265, 118, ['#1e293b', '#facc15', '#0ea5e9', '#fef3c7', '#dc2626'], '#dc2626', '#16a34a', 10, '#fef3c7'],
+    [138, 448, 98, ['#f59e0b', '#7c2d12', '#fef3c7', '#16a34a'], '#15803d', '#eab308', 8, '#b91c1c'],
+    [372, 446, 98, ['#0e7490', '#f43f5e', '#fde047', '#f8fafc'], '#eab308', '#0284c7', 12, '#991b1b'],
+  ];
+  collageDiscs.forEach(([x, y, r, rings, a, b, rays, rim]) => {
+    drawSefedDisc(wa0, x, y, r, rings, a, b, rays, rim);
+  });
+  // Top hero overlapping crown basket
+  drawSefedDisc(wa0, 256, 256, 86, ['#991b1b', '#facc15', '#fef3c7', '#15803d'], '#15803d', '#facc15', 8, '#fef3c7');
+  const wovenArchMap0 = tuneTex(new THREE.CanvasTexture(wa0Canvas), true);
+
+  // Variant 1: Crimson & Gold Sunburst Coils (inspired by image 3)
+  const { canvas: wa1Canvas, ctx: wa1 } = makeCanvas(512, 512);
+  wa1.fillStyle = '#991b1b';
+  wa1.fillRect(0, 0, 512, 512);
+  const v1Rings = ['#b91c1c', '#d97706', '#7c2d12', '#991b1b', '#facc15', '#fef3c7'];
+  for (let b = 22; b >= 1; b--) {
+    wa1.beginPath();
+    wa1.ellipse(256, 268, b * 14.5, b * 17.5, 0, 0, Math.PI * 2);
+    wa1.fillStyle = v1Rings[b % v1Rings.length];
+    wa1.fill();
+  }
+  // 8 bold radiating cream & amber star points
+  for (let i = 0; i < 8; i++) {
+    const a = (i / 8) * Math.PI * 2;
+    const hw = 0.24;
+    wa1.beginPath();
+    wa1.moveTo(256 + Math.cos(a - hw) * 58, 268 + Math.sin(a - hw) * 68);
+    wa1.lineTo(256 + Math.cos(a) * 238, 268 + Math.sin(a) * 265);
+    wa1.lineTo(256 + Math.cos(a + hw) * 58, 268 + Math.sin(a + hw) * 68);
+    wa1.closePath();
+    wa1.fillStyle = i % 2 === 0 ? '#fdf6e3' : '#854d0e';
+    wa1.fill();
+    wa1.strokeStyle = '#eab308';
+    wa1.lineWidth = 4;
+    wa1.stroke();
+  }
+  drawSefedDisc(wa1, 256, 268, 72, ['#7c2d12', '#d97706', '#fef3c7', '#b91c1c'], '#facc15', '#fdf6e3', 8, '#facc15');
+  drawArchCoilOverlay(wa1, 512, 512, 11, 0.3);
+  const wovenArchMap1 = tuneTex(new THREE.CanvasTexture(wa1Canvas), true);
+
+  // Variant 2: Turquoise & Plum Sunburst Coils (inspired by image 5)
+  const { canvas: wa2Canvas, ctx: wa2 } = makeCanvas(512, 512);
+  wa2.fillStyle = '#0e7490';
+  wa2.fillRect(0, 0, 512, 512);
+  const v2Rings = ['#0284c7', '#be123c', '#eab308', '#581c4f', '#38bdf8', '#d97706'];
+  for (let b = 22; b >= 1; b--) {
+    wa2.beginPath();
+    wa2.ellipse(256, 272, b * 14.5, b * 17.5, 0, 0, Math.PI * 2);
+    wa2.fillStyle = v2Rings[b % v2Rings.length];
+    wa2.fill();
+  }
+  // Luminous cream sunburst teeth radiating from center
+  for (let i = 0; i < 12; i++) {
+    const a = (i / 12) * Math.PI * 2;
+    wa2.beginPath();
+    wa2.moveTo(256 + Math.cos(a - 0.14) * 72, 272 + Math.sin(a - 0.14) * 80);
+    wa2.lineTo(256 + Math.cos(a) * (i % 2 === 0 ? 195 : 148), 272 + Math.sin(a) * (i % 2 === 0 ? 225 : 168));
+    wa2.lineTo(256 + Math.cos(a + 0.14) * 72, 272 + Math.sin(a + 0.14) * 80);
+    wa2.closePath();
+    wa2.fillStyle = i % 2 === 0 ? '#f8eed3' : '#eab308';
+    wa2.fill();
+  }
+  drawSefedDisc(wa2, 256, 272, 86, ['#f5e7c1', '#ebd6a0', '#d8bc7e', '#f9f1db'], '#f8eed3', '#d8bc7e', 12, '#eab308');
+  drawArchCoilOverlay(wa2, 512, 512, 11, 0.28);
+  const wovenArchMap2 = tuneTex(new THREE.CanvasTexture(wa2Canvas), true);
+
+  // Variant 3: Earthy Straw, Espresso & Burnt Orange (inspired by image 4)
+  const { canvas: wa3Canvas, ctx: wa3 } = makeCanvas(512, 512);
+  wa3.fillStyle = '#3b1f14';
+  wa3.fillRect(0, 0, 512, 512);
+  // Checkerboard terracotta/charcoal/ivory border bands
+  for (let row = 0; row < 18; row++) {
+    for (let col = 0; col < 18; col++) {
+      const dist = Math.hypot((col - 8.5) / 8.5, (row - 8.5) / 8.5);
+      if (dist > 0.68) {
+        const mod = (row + col) % 4;
+        wa3.fillStyle = mod === 0 ? '#d96b27' : mod === 1 ? '#3c4146' : mod === 2 ? '#f3e5c3' : '#3b1f14';
+        wa3.fillRect(col * 29, row * 29, 28, 28);
+      }
+    }
+  }
+  // Bold dark espresso oval collar frame
+  wa3.beginPath();
+  wa3.ellipse(256, 266, 178, 212, 0, 0, Math.PI * 2);
+  wa3.fillStyle = '#3b1f14';
+  wa3.fill();
+  // Warm golden natural-straw concentric center
+  const strawRings = ['#e8cf9b', '#dcbf83', '#f0dbb0', '#cfa96c'];
+  for (let b = 14; b >= 1; b--) {
+    wa3.beginPath();
+    wa3.ellipse(256, 266, b * 11.2, b * 13.4, 0, 0, Math.PI * 2);
+    wa3.fillStyle = strawRings[b % strawRings.length];
+    wa3.fill();
+  }
+  drawArchCoilOverlay(wa3, 512, 512, 11, 0.34);
+  const wovenArchMap3 = tuneTex(new THREE.CanvasTexture(wa3Canvas), true);
+
+  // 4 matching centered radial sefed basket medallion textures for the 3D relief discs
+  const makeMedallionTex = (
+    rings: readonly string[],
+    rayA: string,
+    rayB: string,
+    rays: number,
+    rim: string,
+  ): THREE.CanvasTexture => {
+    const { canvas, ctx } = makeCanvas(256, 256);
+    ctx.fillStyle = rim;
+    ctx.fillRect(0, 0, 256, 256);
+    drawSefedDisc(ctx, 128, 128, 124, rings, rayA, rayB, rays, rim);
+    return tuneTex(new THREE.CanvasTexture(canvas), true);
+  };
+  const wovenArchMedallionMaps: [
+    THREE.CanvasTexture,
+    THREE.CanvasTexture,
+    THREE.CanvasTexture,
+    THREE.CanvasTexture,
+  ] = [
+    makeMedallionTex(['#15803d', '#facc15', '#dc2626', '#0284c7', '#fef3c7'], '#dc2626', '#facc15', 10, '#14532d'),
+    makeMedallionTex(['#991b1b', '#eab308', '#fdf6e3', '#7c2d12'], '#fdf6e3', '#eab308', 8, '#7c2d12'),
+    makeMedallionTex(['#0284c7', '#be123c', '#eab308', '#581c4f', '#f8eed3'], '#f8eed3', '#0ea5e9', 12, '#581c4f'),
+    makeMedallionTex(['#e8cf9b', '#d96b27', '#3b1f14', '#f3e5c3'], '#d96b27', '#3b1f14', 8, '#3b1f14'),
+  ];
+
+  const wovenArchMaps: [
+    THREE.CanvasTexture,
+    THREE.CanvasTexture,
+    THREE.CanvasTexture,
+    THREE.CanvasTexture,
+  ] = [wovenArchMap0, wovenArchMap1, wovenArchMap2, wovenArchMap3];
+
   return {
     roadMap,
     roadBump,
@@ -1615,5 +1911,8 @@ export function createWorldTextures(maxAnisotropy: number, textureScale = 1): Wo
     bajajRimMap,
     shoeTreadMap,
     shoeTreadBump,
+    wovenArchMaps,
+    wovenArchMedallionMaps,
+    wovenArchCoilBump,
   };
 }

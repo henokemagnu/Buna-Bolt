@@ -926,14 +926,33 @@ export function mountBunaWorld(
   const rekebotMeshPool: THREE.Group[] = [];
   const powerUpPools = new Map<PowerUpType, THREE.Group[]>();
 
+  let wovenArchVariantCursor = 0;
+
   function acquireObstacleMesh(kind: ObstacleKind): THREE.Group {
     const pool = obstaclePools.get(kind);
     const reused = pool?.pop();
     if (reused) {
       reused.visible = true;
+      if (kind === 'woven_arch') {
+        const applyVariant = reused.userData.applyArchVariant as ((idx: number) => void) | undefined;
+        if (applyVariant) {
+          applyVariant(wovenArchVariantCursor);
+        }
+        wovenArchVariantCursor = (wovenArchVariantCursor + 1) % 4;
+      }
       return reused;
     }
-    const created = createObstacleMesh(kind, textures);
+    const variant = kind === 'woven_arch' ? wovenArchVariantCursor : 0;
+    if (kind === 'woven_arch') {
+      wovenArchVariantCursor = (wovenArchVariantCursor + 1) % 4;
+    }
+    const created = createObstacleMesh(kind, textures, variant);
+    if (kind === 'woven_arch') {
+      const applyVariant = created.userData.applyArchVariant as ((idx: number) => void) | undefined;
+      if (applyVariant) {
+        applyVariant(variant);
+      }
+    }
     scene.add(created);
     return created;
   }

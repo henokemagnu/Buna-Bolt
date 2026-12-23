@@ -3496,9 +3496,208 @@ export function createPowerUpMesh(type: PowerUpType, textures?: WorldTextures): 
 
 // --- Obstacles (Distinct Readable Silhouettes) ---
 
+interface WovenArchVariantMaterials {
+  panelFace: THREE.MeshStandardMaterial;
+  panelEdge: THREE.MeshStandardMaterial;
+  rimMolding: THREE.MeshStandardMaterial;
+  heroMedallionFace: THREE.MeshStandardMaterial;
+  heroMedallionRim: THREE.MeshStandardMaterial;
+}
+
+interface WovenArchSharedCache {
+  panelGeo: THREE.ExtrudeGeometry;
+  outerRimGeo: THREE.ExtrudeGeometry;
+  pierGeo: THREE.CylinderGeometry;
+  plinthGeo: THREE.BoxGeometry;
+  plinthCapGeo: THREE.BoxGeometry;
+  collarGeo: THREE.CylinderGeometry;
+  lintelGeo: THREE.BoxGeometry;
+  lintelStripGeo: THREE.BoxGeometry;
+  finialBaseGeo: THREE.CylinderGeometry;
+  finialOrbGeo: THREE.SphereGeometry;
+  medallionPuckGeo: THREE.CylinderGeometry;
+  medallionFaceGeo: THREE.CircleGeometry;
+  medallionRimGeo: THREE.TorusGeometry;
+  pierShadowGeo: THREE.CircleGeometry;
+  bridgeShadowGeo: THREE.PlaneGeometry;
+  woodMat: THREE.MeshStandardMaterial;
+  plinthMat: THREE.MeshStandardMaterial;
+  brassMat: THREE.MeshStandardMaterial;
+  lintelMat: THREE.MeshStandardMaterial;
+  variants: [
+    WovenArchVariantMaterials,
+    WovenArchVariantMaterials,
+    WovenArchVariantMaterials,
+    WovenArchVariantMaterials,
+  ];
+}
+
+const wovenArchCacheMap = new WeakMap<WorldTextures, WovenArchSharedCache>();
+
+function normalizePlanarUVs(geo: THREE.BufferGeometry) {
+  geo.computeBoundingBox();
+  const bb = geo.boundingBox;
+  if (!bb) return;
+  const width = Math.max(0.0001, bb.max.x - bb.min.x);
+  const height = Math.max(0.0001, bb.max.y - bb.min.y);
+  const pos = geo.attributes.position;
+  const uv = geo.attributes.uv;
+  if (!pos || !uv) return;
+  for (let i = 0; i < pos.count; i++) {
+    const u = (pos.getX(i) - bb.min.x) / width;
+    const v = (pos.getY(i) - bb.min.y) / height;
+    uv.setXY(i, u, v);
+  }
+  uv.needsUpdate = true;
+}
+
+function getWovenArchCache(textures: WorldTextures): WovenArchSharedCache {
+  const existing = wovenArchCacheMap.get(textures);
+  if (existing) return existing;
+
+  // Inner clear opening = 2.20m wide (-1.10..+1.10) x 1.45m high (0..1.45)
+  // Extruded rounded-top panel starts atop lintel at y = 1.54m and arches up to y = 3.18m
+  const panelHalfW = 1.14;
+  const panelBaseY = 1.54;
+  const archSpringY = 2.04;
+  const panelShape = new THREE.Shape();
+  panelShape.moveTo(-panelHalfW, panelBaseY);
+  panelShape.lineTo(panelHalfW, panelBaseY);
+  panelShape.lineTo(panelHalfW, archSpringY);
+  panelShape.absarc(0, archSpringY, panelHalfW, 0, Math.PI, false);
+  panelShape.closePath();
+
+  const panelGeo = new THREE.ExtrudeGeometry(panelShape, {
+    depth: 0.34,
+    bevelEnabled: true,
+    bevelThickness: 0.04,
+    bevelSize: 0.025,
+    bevelSegments: 2,
+    curveSegments: 20,
+  });
+  panelGeo.translate(0, 0, -0.17);
+  normalizePlanarUVs(panelGeo);
+  panelGeo.computeVertexNormals();
+
+  // Raised braided outer arch rim molding surrounding shoulders & crown
+  const outerR = 1.24;
+  const innerR = 1.11;
+  const rimShape = new THREE.Shape();
+  rimShape.moveTo(-outerR, panelBaseY - 0.02);
+  rimShape.lineTo(-innerR, panelBaseY - 0.02);
+  rimShape.lineTo(-innerR, archSpringY);
+  rimShape.absarc(0, archSpringY, innerR, Math.PI, 0, true);
+  rimShape.lineTo(innerR, panelBaseY - 0.02);
+  rimShape.lineTo(outerR, panelBaseY - 0.02);
+  rimShape.lineTo(outerR, archSpringY);
+  rimShape.absarc(0, archSpringY, outerR, 0, Math.PI, false);
+  rimShape.closePath();
+
+  const outerRimGeo = new THREE.ExtrudeGeometry(rimShape, {
+    depth: 0.44,
+    bevelEnabled: true,
+    bevelThickness: 0.025,
+    bevelSize: 0.02,
+    bevelSegments: 2,
+    curveSegments: 20,
+  });
+  outerRimGeo.translate(0, 0, -0.22);
+  outerRimGeo.computeVertexNormals();
+
+  // 3D conical relief sefed basket medallion (reused across front & back faces)
+  const medallionPuckGeo = new THREE.CylinderGeometry(0.84, 1.0, 0.065, 22);
+  medallionPuckGeo.rotateX(Math.PI / 2);
+  const medallionFaceGeo = new THREE.CircleGeometry(0.85, 22);
+  const medallionRimGeo = new THREE.TorusGeometry(0.95, 0.048, 8, 24);
+
+  const edgePalette = [0x1c100a, 0x7c2d12, 0x4a1d3f, 0x3b1f14] as const;
+  const rimColors = [0xd99b26, 0xeab308, 0x0e7490, 0xc86428] as const;
+  const medRimColors = [0x14532d, 0x7c2d12, 0x581c4f, 0x3b1f14] as const;
+
+  const makeVariant = (idx: 0 | 1 | 2 | 3): WovenArchVariantMaterials => ({
+    panelFace: new THREE.MeshStandardMaterial({
+      color: 0xffffff,
+      map: textures.wovenArchMaps[idx],
+      bumpMap: textures.wovenArchCoilBump,
+      bumpScale: 0.045,
+      roughness: 0.88,
+      metalness: 0.02,
+    }),
+    panelEdge: new THREE.MeshStandardMaterial({
+      color: edgePalette[idx],
+      roughness: 0.92,
+      metalness: 0.02,
+    }),
+    rimMolding: new THREE.MeshStandardMaterial({
+      color: rimColors[idx],
+      bumpMap: textures.wovenArchCoilBump,
+      bumpScale: 0.035,
+      roughness: 0.86,
+      metalness: 0.06,
+    }),
+    heroMedallionFace: new THREE.MeshStandardMaterial({
+      color: 0xffffff,
+      map: textures.wovenArchMedallionMaps[idx],
+      bumpMap: textures.wovenArchCoilBump,
+      bumpScale: 0.05,
+      roughness: 0.84,
+      metalness: 0.03,
+    }),
+    heroMedallionRim: new THREE.MeshStandardMaterial({
+      color: medRimColors[idx],
+      roughness: 0.88,
+      metalness: 0.04,
+    }),
+  });
+
+  const cache: WovenArchSharedCache = {
+    panelGeo,
+    outerRimGeo,
+    pierGeo: new THREE.CylinderGeometry(0.072, 0.082, 1.48, 8),
+    plinthGeo: new THREE.BoxGeometry(0.24, 0.14, 0.44),
+    plinthCapGeo: new THREE.BoxGeometry(0.2, 0.06, 0.36),
+    collarGeo: new THREE.CylinderGeometry(0.095, 0.105, 0.07, 8),
+    lintelGeo: new THREE.BoxGeometry(2.5, 0.14, 0.5),
+    lintelStripGeo: new THREE.BoxGeometry(2.52, 0.036, 0.52),
+    finialBaseGeo: new THREE.CylinderGeometry(0.09, 0.12, 0.08, 12),
+    finialOrbGeo: new THREE.SphereGeometry(0.072, 12, 10),
+    medallionPuckGeo,
+    medallionFaceGeo,
+    medallionRimGeo,
+    pierShadowGeo: new THREE.CircleGeometry(0.32, 14),
+    bridgeShadowGeo: new THREE.PlaneGeometry(2.35, 0.86),
+    woodMat: new THREE.MeshStandardMaterial({
+      color: 0x5c3317,
+      roughness: 0.64,
+      metalness: 0.04,
+    }),
+    plinthMat: new THREE.MeshStandardMaterial({
+      color: 0x3a2417,
+      roughness: 0.78,
+      metalness: 0.06,
+    }),
+    brassMat: new THREE.MeshStandardMaterial({
+      color: 0xd99b26,
+      roughness: 0.38,
+      metalness: 0.72,
+    }),
+    lintelMat: new THREE.MeshStandardMaterial({
+      color: 0xffffff,
+      map: textures.tibebMap,
+      roughness: 0.76,
+      metalness: 0.04,
+    }),
+    variants: [makeVariant(0), makeVariant(1), makeVariant(2), makeVariant(3)],
+  };
+
+  wovenArchCacheMap.set(textures, cache);
+  return cache;
+}
+
 export function createObstacleMesh(
   kind: ObstacleKind,
   textures: WorldTextures,
+  archVariant = 0,
 ): THREE.Group {
   const group = new THREE.Group();
 
@@ -3546,35 +3745,138 @@ export function createObstacleMesh(
     shadow.position.y = 0.02;
     group.add(shadow);
   } else if (kind === 'woven_arch') {
-    // High slideable banner arch (bottom clearance = 1.25m)
-    const poleMat = new THREE.MeshStandardMaterial({ color: 0x7c4a21, roughness: 0.75 });
-    const bannerMat = new THREE.MeshStandardMaterial({
-      color: 0xffffff,
-      map: textures.tibebMap,
-      roughness: 0.7,
+    // Sculptural 3D Ethiopian sefed woven arch gate (2.20m clear width x 1.45m clear slide height)
+    const cache = getWovenArchCache(textures);
+    const initialVariant = cache.variants[((archVariant % 4) + 4) % 4];
+
+    // Extruded beveled rounded-top arch panel (front/back faces + woven edge)
+    const panel = new THREE.Mesh(cache.panelGeo, [
+      initialVariant.panelFace,
+      initialVariant.panelEdge,
+    ]);
+    panel.castShadow = true;
+    panel.receiveShadow = true;
+    group.add(panel);
+
+    // Thick raised braided outer arch rim molding
+    const outerRim = new THREE.Mesh(cache.outerRimGeo, initialVariant.rimMolding);
+    outerRim.castShadow = true;
+    outerRim.receiveShadow = true;
+    group.add(outerRim);
+
+    // Underside slide-line lintel beam (exact bottom clearance at y = 1.45m)
+    const lintel = new THREE.Mesh(cache.lintelGeo, cache.lintelMat);
+    lintel.position.y = 1.52;
+    lintel.castShadow = true;
+    group.add(lintel);
+
+    const lowerBrassStrip = new THREE.Mesh(cache.lintelStripGeo, cache.brassMat);
+    lowerBrassStrip.position.y = 1.468;
+    group.add(lowerBrassStrip);
+
+    // Carved mahogany side piers + stepped grounded plinths + brass collars (inner edge = ±1.10m)
+    ([-1.18, 1.18] as const).forEach((px) => {
+      const pier = new THREE.Mesh(cache.pierGeo, cache.woodMat);
+      pier.position.set(px, 0.74, 0);
+      pier.castShadow = true;
+      group.add(pier);
+
+      const plinth = new THREE.Mesh(cache.plinthGeo, cache.plinthMat);
+      plinth.position.set(px, 0.07, 0);
+      plinth.castShadow = true;
+      group.add(plinth);
+
+      const plinthCap = new THREE.Mesh(cache.plinthCapGeo, cache.woodMat);
+      plinthCap.position.set(px, 0.17, 0);
+      group.add(plinthCap);
+
+      const brassCollar = new THREE.Mesh(cache.collarGeo, cache.brassMat);
+      brassCollar.position.set(px, 1.42, 0);
+      group.add(brassCollar);
+
+      const pShadow = new THREE.Mesh(cache.pierShadowGeo, shadowMat);
+      pShadow.rotation.x = -Math.PI / 2;
+      pShadow.position.set(px, 0.018, 0);
+      group.add(pShadow);
     });
-    const signMat = new THREE.MeshStandardMaterial({ color: 0x15803d, roughness: 0.5 });
 
-    [-0.95, 0.95].forEach((px) => {
-      const pole = new THREE.Mesh(new THREE.CylinderGeometry(0.08, 0.1, 2.45, 10), poleMat);
-      pole.position.set(px, 1.22, 0);
-      pole.castShadow = true;
-      group.add(pole);
+    // Subtle bridge shadow beneath opening to ground the portal visually
+    const bridgeShadowMat = new THREE.MeshBasicMaterial({
+      map: textures.contactShadowMap,
+      transparent: true,
+      depthWrite: false,
+      opacity: 0.24,
+    });
+    const bridgeShadow = new THREE.Mesh(cache.bridgeShadowGeo, bridgeShadowMat);
+    bridgeShadow.rotation.x = -Math.PI / 2;
+    bridgeShadow.position.y = 0.015;
+    group.add(bridgeShadow);
+
+    // Traditional brass crown finial perched on apex
+    const finialBase = new THREE.Mesh(cache.finialBaseGeo, cache.woodMat);
+    finialBase.position.y = 3.29;
+    group.add(finialBase);
+    const finialOrb = new THREE.Mesh(cache.finialOrbGeo, cache.brassMat);
+    finialOrb.position.y = 3.39;
+    group.add(finialOrb);
+
+    // 3D relief sefed woven basket medallions mounted symmetrically on front (+Z) & back (-Z)
+    const medPucks: THREE.Mesh[] = [];
+    const medFaces: THREE.Mesh[] = [];
+    const medRims: THREE.Mesh[] = [];
+    const medallionSpecs: ReadonlyArray<{ x: number; y: number; r: number; depthOffset: number }> = [
+      { x: 0, y: 2.28, r: 0.44, depthOffset: 0.036 },
+      { x: -0.7, y: 1.98, r: 0.26, depthOffset: 0.03 },
+      { x: 0.7, y: 1.98, r: 0.26, depthOffset: 0.03 },
+      { x: -0.46, y: 2.68, r: 0.2, depthOffset: 0.026 },
+      { x: 0.46, y: 2.68, r: 0.2, depthOffset: 0.026 },
+    ];
+
+    ([1, -1] as const).forEach((dir) => {
+      const baseZ = dir * 0.205;
+      medallionSpecs.forEach((spec, sIdx) => {
+        const medGroup = new THREE.Group();
+        medGroup.position.set(spec.x, spec.y, baseZ + dir * spec.depthOffset);
+        medGroup.scale.set(spec.r, spec.r, spec.r * 1.45);
+        if (dir === -1) medGroup.rotation.y = Math.PI;
+
+        const puck = new THREE.Mesh(cache.medallionPuckGeo, initialVariant.heroMedallionRim);
+        medGroup.add(puck);
+        medPucks.push(puck);
+
+        const faceMat =
+          sIdx === 0
+            ? initialVariant.heroMedallionFace
+            : cache.variants[(archVariant + sIdx) % 4].heroMedallionFace;
+        const face = new THREE.Mesh(cache.medallionFaceGeo, faceMat);
+        face.position.z = 0.035;
+        medGroup.add(face);
+        medFaces.push(face);
+
+        const rim = new THREE.Mesh(cache.medallionRimGeo, initialVariant.rimMolding);
+        rim.position.z = 0.008;
+        medGroup.add(rim);
+        medRims.push(rim);
+
+        group.add(medGroup);
+      });
     });
 
-    const crossbar = new THREE.Mesh(new THREE.BoxGeometry(2.1, 0.16, 0.18), poleMat);
-    crossbar.position.y = 2.38;
-    crossbar.castShadow = true;
-    group.add(crossbar);
-
-    const banner = new THREE.Mesh(new THREE.BoxGeometry(1.85, 1.0, 0.14), bannerMat);
-    banner.position.y = 1.78;
-    banner.castShadow = true;
-    group.add(banner);
-
-    const trim = new THREE.Mesh(new THREE.BoxGeometry(1.88, 0.14, 0.18), signMat);
-    trim.position.y = 1.28;
-    group.add(trim);
+    // Zero-GC variant swap hook invoked when world loop pulls an arch from the pool
+    group.userData.applyArchVariant = (nextIdx: number) => {
+      const safeIdx = ((Math.floor(nextIdx) % 4) + 4) % 4;
+      const v = cache.variants[safeIdx];
+      panel.material = [v.panelFace, v.panelEdge];
+      outerRim.material = v.rimMolding;
+      for (let i = 0; i < medPucks.length; i++) {
+        medPucks[i].material = v.heroMedallionRim;
+        medRims[i].material = v.rimMolding;
+        const sIdx = i % medallionSpecs.length;
+        // Variant 0 (collage) mixes colorful accent medallions across the flanking reliefs
+        const faceVariantIdx = safeIdx === 0 ? (safeIdx + sIdx) % 4 : safeIdx;
+        medFaces[i].material = cache.variants[faceVariantIdx].heroMedallionFace;
+      }
+    };
   } else if (kind === 'stacked_burlap') {
     // Tall obstacle (switch lane)
     const palletMat = new THREE.MeshStandardMaterial({ color: 0x78350f, roughness: 0.85 });
