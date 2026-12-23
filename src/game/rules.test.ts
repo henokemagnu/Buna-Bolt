@@ -40,9 +40,11 @@ import {
   shiftLane,
   SINI_BRIDGE_MAX_SPACING,
   SINI_BRIDGE_MIN_SPACING,
+  SINI_BRIDGE_SPAWN_CHANCE,
   SINI_MAGNET_UNLATCH_DURATION,
   SINI_MAX_STREAK,
   SINI_MIN_STREAK,
+  SINI_PRIMARY_SPAWN_CHANCE,
   SINI_ROW_SPACING,
   SINI_SPIN_SPEED_RAD,
   SLIDE_DURATION,
@@ -751,9 +753,11 @@ test('track patterns reduce Sini spawn by 50%, keeping straight 3-5 streaks and 
     }
   }
 
-  // Average Sini per chunk should reflect +10% increase (~2.0 to 3.4 vs ~2.4 previously)
+  // Average Sini per chunk should reflect +10% increase over 33% (~2.9 avg)
+  assert.ok(Math.abs(SINI_PRIMARY_SPAWN_CHANCE - 0.363) < 1e-6);
+  assert.ok(Math.abs(SINI_BRIDGE_SPAWN_CHANCE - 0.363) < 1e-6);
   const avgPerChunk = totalSinis / sampleCount;
-  assert.ok(avgPerChunk >= 2.0 && avgPerChunk <= 3.4, `Unexpected avg Sini/chunk: ${avgPerChunk}`);
+  assert.ok(avgPerChunk >= 2.2 && avgPerChunk <= 3.6, `Unexpected avg Sini/chunk: ${avgPerChunk}`);
   assert.equal(sawGapBridge, true);
   assert.equal(sawZeroSiniChunk, true);
   assert.ok(observedBridgeSteps.size >= 6, 'Bridge spacing should vary randomly across 1m-3m');

@@ -1988,9 +1988,9 @@ export function mountBunaWorld(
                   obs.smashed = true;
                   emitParticles(physics.x, Math.max(0.8, physics.y + 0.6), 0, 0xf97316, 5);
                 } else if (bajajOutcome === 'shield_block') {
-                  // Gasha / Teff Shield blocks one Bajaj crash cleanly
+                  // Gasha / Teff Shield blocks one Bajaj crash cleanly while keeping the Bajaj visible
                   obs.smashed = true;
-                  obs.mesh.visible = false;
+                  obs.mesh.visible = true;
                   activePowerUp = { type: null, remaining: 0, duration: 0 };
                   hitstopTimer = 0.055;
                   trauma = 0.72;
@@ -2037,9 +2037,9 @@ export function mountBunaWorld(
                 emitParticles(obs.mesh.position.x, 1.0, obs.z, 0xf97316, 16);
                 audioManager.playShieldBounce();
               } else if (activePowerUp.type === 'teff_shield') {
-                // Absorb 1 collision with Gasha Shield cleanly (Auntie stays outpaced!)
+                // Absorb 1 collision with Gasha Shield cleanly while keeping the obstacle visible
                 obs.smashed = true;
-                obs.mesh.visible = false;
+                obs.mesh.visible = true;
                 activePowerUp = { type: null, remaining: 0, duration: 0 };
                 hitstopTimer = 0.05;
                 trauma = 0.65;
@@ -2052,6 +2052,7 @@ export function mountBunaWorld(
                   // Stumble without shield while Auntie was outpaced -> keep obstacle visible,
                   // apply runner-local 2-3 frame hit-stop jitter + camera shake while world keeps flowing!
                   obs.smashed = true;
+                  obs.mesh.visible = true;
                   const side: -1 | 1 = obs.mesh.position.x >= physics.x ? 1 : -1;
                   triggerStumble(physics, side);
                   trauma = 0.68;
@@ -2376,12 +2377,9 @@ export function mountBunaWorld(
             obs.mesh.position.z = obs.z;
             continue;
           }
+          obs.mesh.visible = true;
           obs.z += dragDist;
           obs.mesh.position.z = obs.z;
-          const trailingZ = obs.z + (obs.kind === 'bajaj_parked' ? 2.0 : 0.85);
-          if (trailingZ > 0.25 && obs.z < 5.5) {
-            obs.mesh.visible = false;
-          }
         }
         if (dragSpeed > 1.8 && Math.random() < 0.45) {
           emitParticles(physics.x, 0.2, 0, 0xd6bfa3, 2);
