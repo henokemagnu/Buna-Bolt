@@ -1,0 +1,477 @@
+import fs from 'node:fs';
+import path from 'node:path';
+import { isValidMissionId } from '../src/game/missions.ts';
+import { calculateFinalScore } from '../src/game/rules.ts';
+import type { LeaderboardEntry, PlayerProfile, RunnerId } from '../src/game/types.ts';
+
+const VALID_RUNNERS: RunnerId[] = ['abebe', 'selam', 'dawit'];
+const STORE_PATH = path.resolve('.data/buna-bolt-store.json');
+
+export interface ShopOrder {
+  orderId: string;
+  uid: string;
+  packageId: string;
+  currency: 'XTR';
+  starsAmount: number;
+  grantType: 'sini' | 'rekebot';
+  grantAmount: number;
+  status: 'pending' | 'paid' | 'failed';
+  invoiceUrl?: string;
+  telegramChargeId?: string;
+  createdAtMs: number;
+  paidAtMs?: number;
+}
+
+export interface BunaBoltUserRecord {
+  uid: string;
+  telegramId: string;
+  displayName: string;
+  username: string | null;
+  photoUrl: string | null;
+  createdAt: string;
+}
+
+interface StoreData {
+  users?: Record<string, BunaBoltUserRecord>;
+  profiles: Record<string, PlayerProfile>;
+  leaderboard: Record<string, LeaderboardEntry & { updatedAtMs: number }>;
+  shopOrders?: Record<string, ShopOrder>;
+  processedChargeIds?: Record<string, string>;
+}
+
+const globalStore = globalThis as typeof globalThis & {
+  __bunaBoltStore?: StoreData;
+  __bunaBoltStoreLoaded?: boolean;
+};
+
+function sanitizeDisplayName(raw: unknown, maxLen: number): string {
+  const cleaned = typeof raw === 'string' ? raw.trim().replace(/\s+/g, ' ') : '';
+  return (cleaned.length > 0 ? cleaned : 'Addis Runner').slice(0, maxLen);
+}
+
+function toInt(val: unknown, fallback = 0): number {
+  const num = Number(val);
+  if (!Number.isFinite(num)) return fallback;
+  return Math.max(0, Math.floor(num));
+}
+
+export function createServerDefaultProfile(uid: string, displayName: string): PlayerProfile {
+  return {
+    uid,
+    displayName: sanitizeDisplayName(displayName, 40),
+    totalSini: 0,
+    totalRekebots: 0,
+    bestScore: 0,
+    bestDistance: 0,
+    runsCompleted: 0,
+    selectedRunner: 'abebe',
+    unlockedRunners: ['abebe'],
+    completedMissionIds: [],
+    powerUpLevels: {
+      buna_magnet: 0,
+      jebena_boost: 0,
+      teff_shield: 0,
+    },
+    missionStats: {
+      totalDistance: 0,
+      totalSini: 0,
+      totalRekebots: 0,
+      totalPowerups: 0,
+      totalSlides: 0,
+      totalJumps: 0,
+      bestRunScore: 0,
+    },
+  };
+}
+
+export function sanitizeServerProfile(
+  uid: string,
+  displayNameFallback: string,
+  input: Partial<PlayerProfile> | null | undefined,
+): PlayerProfile {
+  const base = createServerDefaultProfile(uid, displayNameFallback);
+  if (!input || typeof input !== 'object') return base;
+
+  const runnersRaw = Array.isArray(input.unlockedRunners) ? input.unlockedRunners : ['abebe'];
+  const unlockedRunners = Array.from(
+    new Set(runnersRaw.filter((r): r is RunnerId => VALID_RUNNERS.includes(r as RunnerId))),
+  );
+  if (!unlockedRunners.includes('abebe')) unlockedRunners.unshift('abebe');
+
+  const selectedRunner = unlockedRunners.includes(input.selectedRunner as RunnerId)
+    ? (input.selectedRunner as RunnerId)
+    : 'abebe';
+
+  const missionsRaw = Array.isArray(input.completedMissionIds) ? input.completedMissionIds : [];
+  const completedMissionIds = Array.from(
+    new Set(missionsRaw.filter((id): id is string => typeof id === 'string' && isValidMissionId(id))),
+  ).slice(0, 5000);
+
+  const ms = input.missionStats && typeof input.missionStats === 'object' ? input.missionStats : base.missionStats;
+
+  return {
+    uid,
+    displayName: sanitizeDisplayName(input.displayName ?? displayNameFallback, 40),
+    totalSini: toInt(input.totalSini, 0),
+    totalRekebots: toInt(input.totalRekebots, 0),
+    bestScore: toInt(input.bestScore, 0),
+    bestDistance: toInt(input.bestDistance, 0),
+    runsCompleted: toInt(input.runsCompleted, 0),
+    selectedRunner,
+    unlockedRunners: unlockedRunners.slice(0, 10),
+    completedMissionIds,
+    powerUpLevels: {
+      buna_magnet: Math.max(0, Math.min(5, toInt(input.powerUpLevels?.buna_magnet, 0))),
+      jebena_boost: Math.max(0, Math.min(5, toInt(input.powerUpLevels?.jebena_boost, 0))),
+      teff_shield: Math.max(0, Math.min(5, toInt(input.powerUpLevels?.teff_shield, 0))),
+    },
+    missionStats: {
+      totalDistance: toInt(ms.totalDistance, 0),
+      totalSini: toInt(ms.totalSini, 0),
+      totalRekebots: toInt(ms.totalRekebots, 0),
+      totalPowerups: toInt(ms.totalPowerups, 0),
+      totalSlides: toInt(ms.totalSlides, 0),
+      totalJumps: toInt(ms.totalJumps, 0),
+      bestRunScore: toInt(ms.bestRunScore, 0),
+    },
+  };
+}
+
+function getStore(): StoreData {
+  if (!globalStore.__bunaBoltStoreLoaded) {
+    globalStore.__bunaBoltStoreLoaded = true;
+    try {
+      if (fs.existsSync(STORE_PATH)) {
+        const raw = fs.readFileSync(STORE_PATH, 'utf8');
+        const parsed = JSON.parse(raw) as Partial<StoreData>;
+        globalStore.__bunaBoltStore = {
+          users: parsed.users && typeof parsed.users === 'object' ? parsed.users : {},
+          profiles: parsed.profiles && typeof parsed.profiles === 'object' ? parsed.profiles : {},
+          leaderboard: parsed.leaderboard && typeof parsed.leaderboard === 'object' ? parsed.leaderboard : {},
+          shopOrders: parsed.shopOrders && typeof parsed.shopOrders === 'object' ? parsed.shopOrders : {},
+          processedChargeIds:
+            parsed.processedChargeIds && typeof parsed.processedChargeIds === 'object'
+              ? parsed.processedChargeIds
+              : {},
+        };
+      } else {
+        globalStore.__bunaBoltStore = {
+          users: {},
+          profiles: {},
+          leaderboard: {},
+          shopOrders: {},
+          processedChargeIds: {},
+        };
+      }
+    } catch {
+      globalStore.__bunaBoltStore = {
+        users: {},
+        profiles: {},
+        leaderboard: {},
+        shopOrders: {},
+        processedChargeIds: {},
+      };
+    }
+  }
+  const store = (globalStore.__bunaBoltStore ??= {
+    users: {},
+    profiles: {},
+    leaderboard: {},
+    shopOrders: {},
+    processedChargeIds: {},
+  });
+  store.users ??= {};
+  store.shopOrders ??= {};
+  store.processedChargeIds ??= {};
+  return store;
+}
+
+function persistStore(): void {
+  const store = getStore();
+  try {
+    fs.mkdirSync(path.dirname(STORE_PATH), { recursive: true });
+    const tmp = `${STORE_PATH}.tmp`;
+    fs.writeFileSync(tmp, JSON.stringify(store), { encoding: 'utf8', mode: 0o600 });
+    fs.renameSync(tmp, STORE_PATH);
+  } catch {
+    // Non-fatal in read-only or ephemeral test environments
+  }
+}
+
+export function findServerUserByTelegramId(telegramId: string): BunaBoltUserRecord | null {
+  const cleanId = String(telegramId).trim();
+  if (!cleanId) return null;
+  const store = getStore();
+  const existing = store.users?.[cleanId];
+  return existing ? { ...existing } : null;
+}
+
+export function createServerUserAccount(input: {
+  telegramId: string;
+  displayName: string;
+  username: string | null;
+  photoUrl: string | null;
+}): BunaBoltUserRecord {
+  const cleanId = String(input.telegramId).trim();
+  if (!/^[a-zA-Z0-9_-]{1,100}$/.test(cleanId)) {
+    throw new Error('Invalid Telegram user identifier');
+  }
+  const trimmedName = typeof input.displayName === 'string'
+    ? input.displayName.trim().replace(/\s+/g, ' ').slice(0, 40)
+    : '';
+  if (!trimmedName) {
+    throw new Error('Display name cannot be empty.');
+  }
+
+  const store = getStore();
+  store.users ??= {};
+  const existing = store.users[cleanId];
+  if (existing) {
+    return { ...existing };
+  }
+
+  const uid = `tg_${cleanId}`;
+  const record: BunaBoltUserRecord = {
+    uid,
+    telegramId: cleanId,
+    displayName: trimmedName,
+    username: input.username ?? null,
+    photoUrl: input.photoUrl ?? null,
+    createdAt: new Date().toISOString(),
+  };
+  store.users[cleanId] = record;
+
+  if (!store.profiles[uid]) {
+    store.profiles[uid] = createServerDefaultProfile(uid, trimmedName);
+  }
+  persistStore();
+  return { ...record };
+}
+
+export function deleteServerUserByTelegramId(telegramId: string): void {
+  const cleanId = String(telegramId).trim();
+  if (!cleanId) return;
+  const store = getStore();
+  if (store.users?.[cleanId]) {
+    delete store.users[cleanId];
+    persistStore();
+  }
+}
+
+export function getOrInitServerProfile(uid: string, displayName: string): PlayerProfile {
+  const store = getStore();
+  const existing = store.profiles[uid];
+  if (existing) {
+    return sanitizeServerProfile(uid, displayName, existing);
+  }
+  const fresh = createServerDefaultProfile(uid, displayName);
+  store.profiles[uid] = fresh;
+  persistStore();
+  return fresh;
+}
+
+export function saveServerProfile(
+  uid: string,
+  displayNameFallback: string,
+  incoming: Partial<PlayerProfile>,
+): PlayerProfile {
+  const store = getStore();
+  const clean = sanitizeServerProfile(uid, displayNameFallback, incoming);
+  store.profiles[uid] = clean;
+  persistStore();
+  return clean;
+}
+
+export function resetServerProfileAndScore(uid: string, displayName: string): PlayerProfile {
+  const store = getStore();
+  const fresh = createServerDefaultProfile(uid, displayName);
+  store.profiles[uid] = fresh;
+  delete store.leaderboard[uid];
+  persistStore();
+  return fresh;
+}
+
+export function submitServerLeaderboardRun(
+  uid: string,
+  runnerName: string,
+  payload: {
+    distance?: unknown;
+    multiplier?: unknown;
+    sini?: unknown;
+    powerups?: unknown;
+    rekebots?: unknown;
+    characterId?: unknown;
+  },
+): { submitted: boolean; isNewBest: boolean; entry: LeaderboardEntry } {
+  const store = getStore();
+  const distance = toInt(payload.distance, 0);
+  const multiplier = Math.max(1, Math.min(10000, toInt(payload.multiplier, 1)));
+  const sini = toInt(payload.sini, 0);
+  const powerups = toInt(payload.powerups, 0);
+  const rekebots = toInt(payload.rekebots, 0);
+  const characterId: RunnerId = VALID_RUNNERS.includes(payload.characterId as RunnerId)
+    ? (payload.characterId as RunnerId)
+    : 'abebe';
+
+  // Enforce exact confirmed scoring formula server-side
+  const score = calculateFinalScore(distance, multiplier, sini, powerups);
+  const cleanName = sanitizeDisplayName(runnerName, 32);
+  const existing = store.leaderboard[uid];
+
+  if (existing && score < existing.score) {
+    return { submitted: false, isNewBest: false, entry: existing };
+  }
+
+  const nextEntry: LeaderboardEntry & { updatedAtMs: number } = {
+    userId: uid,
+    runnerName: cleanName,
+    score,
+    distance,
+    multiplier,
+    sini,
+    powerups,
+    rekebots,
+    characterId,
+    updatedAtMs: Date.now(),
+  };
+  store.leaderboard[uid] = nextEntry;
+  persistStore();
+
+  return {
+    submitted: true,
+    isNewBest: !existing || score > existing.score,
+    entry: nextEntry,
+  };
+}
+
+export function mergeLeaderboardEntries(
+  primary: LeaderboardEntry[],
+  secondary: LeaderboardEntry[],
+  limitCount = 25,
+): LeaderboardEntry[] {
+  const byUser = new Map<string, LeaderboardEntry>();
+  for (const entry of [...secondary, ...primary]) {
+    const prev = byUser.get(entry.userId);
+    if (!prev || entry.score > prev.score) {
+      byUser.set(entry.userId, entry);
+    }
+  }
+  return Array.from(byUser.values())
+    .sort((a, b) => b.score - a.score)
+    .slice(0, limitCount);
+}
+
+export function listServerLeaderboard(limitCount = 25): LeaderboardEntry[] {
+  const store = getStore();
+  return Object.values(store.leaderboard)
+    .sort((a, b) => b.score - a.score)
+    .slice(0, limitCount);
+}
+
+export function createShopOrder(params: {
+  orderId: string;
+  uid: string;
+  packageId: string;
+  starsAmount: number;
+  grantType: 'sini' | 'rekebot';
+  grantAmount: number;
+  invoiceUrl?: string;
+}): ShopOrder {
+  const store = getStore();
+  const order: ShopOrder = {
+    orderId: params.orderId,
+    uid: params.uid,
+    packageId: params.packageId,
+    currency: 'XTR',
+    starsAmount: toInt(params.starsAmount, 0),
+    grantType: params.grantType,
+    grantAmount: toInt(params.grantAmount, 0),
+    status: 'pending',
+    invoiceUrl: params.invoiceUrl,
+    createdAtMs: Date.now(),
+  };
+  store.shopOrders![order.orderId] = order;
+  persistStore();
+  return order;
+}
+
+export function setShopOrderInvoiceUrl(orderId: string, invoiceUrl: string): ShopOrder | null {
+  const store = getStore();
+  const order = store.shopOrders![orderId];
+  if (!order) return null;
+  order.invoiceUrl = invoiceUrl;
+  persistStore();
+  return order;
+}
+
+export function markShopOrderFailed(orderId: string): void {
+  const store = getStore();
+  const order = store.shopOrders![orderId];
+  if (!order || order.status === 'paid') return;
+  order.status = 'failed';
+  persistStore();
+}
+
+export function getShopOrder(orderId: string): ShopOrder | null {
+  const store = getStore();
+  return store.shopOrders![orderId] ?? null;
+}
+
+/**
+ * Idempotently fulfills a paid Telegram Stars order and credits the buyer's server profile.
+ * Replays using the same telegramChargeId or already-paid orderId never double-credit.
+ */
+export function fulfillShopOrder(params: {
+  orderId: string;
+  telegramChargeId: string;
+  currency: string;
+  totalAmount: number;
+}): { ok: boolean; alreadyProcessed?: boolean; order?: ShopOrder; profile?: PlayerProfile; reason?: string } {
+  const store = getStore();
+  const chargeId = params.telegramChargeId.trim();
+  if (!chargeId) {
+    return { ok: false, reason: 'Missing telegram_payment_charge_id' };
+  }
+
+  const existingOrderId = store.processedChargeIds![chargeId];
+  if (existingOrderId) {
+    const existingOrder = store.shopOrders![existingOrderId];
+    const existingProfile = existingOrder ? store.profiles[existingOrder.uid] : undefined;
+    return { ok: true, alreadyProcessed: true, order: existingOrder, profile: existingProfile };
+  }
+
+  const order = store.shopOrders![params.orderId];
+  if (!order) {
+    return { ok: false, reason: 'Order not found' };
+  }
+  if (order.status === 'paid') {
+    return {
+      ok: true,
+      alreadyProcessed: true,
+      order,
+      profile: store.profiles[order.uid],
+    };
+  }
+  if (params.currency !== 'XTR' || params.totalAmount !== order.starsAmount) {
+    return { ok: false, reason: 'Payment currency or amount mismatch' };
+  }
+
+  const currentProfile = getOrInitServerProfile(order.uid, 'Telegram Runner');
+  const updatedProfile: PlayerProfile =
+    order.grantType === 'sini'
+      ? { ...currentProfile, totalSini: currentProfile.totalSini + order.grantAmount }
+      : { ...currentProfile, totalRekebots: currentProfile.totalRekebots + order.grantAmount };
+
+  store.profiles[order.uid] = sanitizeServerProfile(
+    order.uid,
+    currentProfile.displayName,
+    updatedProfile,
+  );
+  order.status = 'paid';
+  order.telegramChargeId = chargeId;
+  order.paidAtMs = Date.now();
+  store.processedChargeIds![chargeId] = order.orderId;
+  persistStore();
+
+  return { ok: true, order, profile: store.profiles[order.uid] };
+}

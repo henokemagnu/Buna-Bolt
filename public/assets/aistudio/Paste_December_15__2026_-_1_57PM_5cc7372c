@@ -1,0 +1,684 @@
+# BUNA BOLT
+## Complete Game Synopsis & Development Specification
+**Document Type:** Game Design Document (GDD) / AI Development Brief  
+**Project Name:** Buna Bolt  
+**Genre:** 3D Endless Runner  
+**Primary Inspiration:** Subway Surfers  
+**Target Platforms:** Android, iOS, and PC  
+**Development Approach:** Build a complete, playable, polished endless-runner game with an original Ethiopian identity.
+
+---
+
+# 1. GAME OVERVIEW
+
+Buna Bolt is a fast-paced, 3D endless-runner game inspired by the gameplay structure and accessibility of Subway Surfers. It combines familiar endless-running mechanics with Ethiopian culture, humor, environments, characters, and visual identity.
+
+The central gameplay revolves around controlling a character running through an endless environment, avoiding obstacles, collecting currency, gathering special collectibles, and attempting to achieve increasingly higher scores.
+
+Although the gameplay takes inspiration from Subway Surfers, Buna Bolt must establish its own personality. Its Ethiopian atmosphere, cultural references, environmental storytelling, character interactions, animations, sound effects, and humorous moments should distinguish it from other endless runners.
+
+The game should feel energetic, entertaining, responsive, and occasionally mischievous. It should reward players for improving their reflexes while keeping the experience approachable for newcomers.
+
+The overall experience should combine three important elements:
+
+- **Familiar gameplay:** Easy-to-understand endless-running mechanics.
+- **Cultural identity:** Ethiopian-inspired environments, characters, objects, architecture, and details.
+- **Personality:** Funny character animations, playful interactions, occasional teasing, and memorable moments.
+
+Buna Bolt should not feel like a generic endless runner with Ethiopian decorations added afterward. Ethiopian identity should be integrated naturally into the entire game.
+
+# 2. CORE GAMEPLAY
+
+## 2.1 Endless Running System
+
+The game uses a continuous forward-running system.
+
+The controlled character automatically runs forward without requiring the player to hold a movement button. The player concentrates on navigating the environment, avoiding obstacles, changing lanes, jumping, and sliding.
+
+The gameplay should follow the recognizable three-lane endless-runner structure used by Subway Surfers.
+
+The player can:
+
+- Move between the left, middle, and right lanes.
+- Jump over obstacles.
+- Slide underneath obstacles.
+- Collect currency and special collectibles.
+- Avoid collisions.
+- Continue running as long as possible.
+
+The environment continuously generates new sections ahead of the player, creating the illusion of an endless route.
+
+The game should maintain a consistent forward-running camera perspective, keeping the player character visible and the upcoming environment sufficiently readable.
+
+## 2.2 Increasing Difficulty
+
+Difficulty should increase progressively according to the distance traveled.
+
+The longer the player survives, the faster the character runs. As running speed increases, obstacles should also appear slightly more frequently.
+
+This creates a natural difficulty curve:
+
+- At the beginning, the game is relatively relaxed.
+- As the distance increases, the player must react more quickly.
+- Obstacles gradually become more frequent.
+- The increasing speed makes previously manageable situations more challenging.
+
+Difficulty must increase progressively rather than suddenly introducing overwhelming obstacle patterns.
+
+The player should always have a reasonable opportunity to react to upcoming obstacles.
+
+## 2.3 Collision and Failure
+
+Colliding with an obstacle ends the current run.
+
+The failure sequence should be entertaining rather than completely static or abrupt.
+
+When the character collides with an obstacle, the character should perform a physical reaction appropriate to the collision. The character can be dragged along the floor as part of the failure animation before returning to the appropriate post-run interface.
+
+The collision animation should communicate the impact clearly while maintaining the humorous personality of the game.
+
+The failure sequence should not interfere with the accuracy of the final score or collected rewards.
+
+# 3. PLAYER CONTROLS
+
+Buna Bolt must support both desktop and mobile input methods.
+
+## 3.1 PC Controls
+
+Use keyboard controls:
+
+- **Left Arrow:** Move one lane to the left.
+- **Right Arrow:** Move one lane to the right.
+- **Up Arrow:** Jump.
+- **Down Arrow:** Slide.
+- **Spacebar:** Jump.
+
+The keyboard should respond immediately and consistently. Movement should feel responsive, with smooth transitions between lanes rather than instantaneous teleportation.
+
+The spacebar and up arrow should both trigger jumping.
+
+## 3.2 Mobile Controls
+
+Mobile devices should use touchscreen gestures.
+
+- **Swipe Left:** Move one lane to the left.
+- **Swipe Right:** Move one lane to the right.
+- **Swipe Up:** Jump.
+- **Swipe Down:** Slide.
+- **Double Tap:** Activate the designated secondary touch action.
+
+Touch gestures should be recognized reliably without requiring exaggerated swiping movements.
+
+The controls should remain responsive even when the character is moving at high speeds.
+
+# 4. SCORING SYSTEM
+
+The scoring system should reward both distance and successful collection activities.
+
+The confirmed scoring formula is:
+
+**Final Score = (Distance × Multiplier Level) + (Coins Collected × Power-ups Collected)**
+
+The calculation should use the actual values accumulated during the run.
+
+The following variables must be tracked independently:
+
+**Distance:** The total distance traveled during the current run.
+
+**Multiplier Level:** The active score multiplier level.
+
+**Coins Collected:** The number of currency collectibles obtained during the run.
+
+**Power-ups Collected:** The number of power-ups collected during the run.
+
+The game should calculate the final score using these values when the run ends.
+
+All calculations must be consistent and should not produce discrepancies between the in-game HUD and the final results screen.
+
+# 5. COLLECTIBLES AND CURRENCY
+
+## 5.1 Ethiopian Currency — ሲኒ
+
+The primary collectible currency is called **ሲኒ**.
+
+Players collect ሲኒ throughout their runs by moving into the appropriate lanes and navigating through collectible arrangements.
+
+The currency should be visually recognizable and easy to distinguish from environmental objects and obstacles.
+
+The collected amount should update immediately whenever the player picks up additional ሲኒ.
+
+The game should maintain the distinction between currency collected during a run and the player's accumulated currency balance.
+
+## 5.2 Rekebots
+
+Rekebots are another collectible element in Buna Bolt.
+
+They should be recognizable as distinct collectibles rather than being visually confused with ordinary currency.
+
+The game should track the number of Rekebots collected during a run and display that information in the HUD.
+
+Their collection should provide clear visual and audio feedback.
+
+Their appearance, collection animation, and role should remain consistent throughout the game.
+
+# 6. POWER-UP SYSTEM
+
+Power-ups are temporary gameplay advantages.
+
+They should have individual activation and expiration behavior.
+
+A power-up must have a defined active duration. When its duration expires, its effect should stop automatically, and the character should return to normal gameplay.
+
+The HUD should indicate which power-up is currently active.
+
+The active power-up indicator should update when a new power-up becomes active and disappear or return to its inactive state when the effect expires.
+
+Power-up behavior must be managed independently of the normal collectible system.
+
+The implementation should avoid allowing expired power-ups to continue affecting gameplay.
+
+# 7. ENVIRONMENT AND WORLD DESIGN
+
+## 7.1 Ethiopian Identity
+
+The world of Buna Bolt should communicate a recognizable Ethiopian atmosphere.
+
+Environmental design should incorporate Ethiopian architectural details, street elements, cultural objects, and everyday surroundings.
+
+The environment should feel lived-in rather than artificially constructed.
+
+Environmental details should complement gameplay without making obstacles difficult to recognize.
+
+The visual direction should balance colorful, stylized 3D graphics with readable gameplay geometry.
+
+## 7.2 Environmental Objects
+
+The environment should include different types of objects and scenery.
+
+Some objects are purely decorative, while others participate in gameplay.
+
+Parked vehicles, for example, should remain stationary. They should not randomly move around the environment or behave like moving traffic obstacles.
+
+Environmental objects must have clearly defined gameplay roles.
+
+Decorative objects should not accidentally trigger collisions.
+
+## 7.3 Traditional Ethiopian Details
+
+Cultural elements should be incorporated naturally.
+
+Particular attention should be given to traditional Ethiopian household and social details.
+
+One important environmental reference is an auntie sitting on a traditional Ethiopian chair.
+
+This detail should be represented authentically rather than replaced with a generic modern chair.
+
+Traditional seating, surrounding objects, and environmental arrangements should contribute to the atmosphere.
+
+Doors and architectural structures should also follow the previously established visual direction, including wide-open doors where specified.
+
+# 8. CHARACTER DESIGN AND BEHAVIOR
+
+Characters are an important part of Buna Bolt's identity.
+
+They should have expressive animations and recognizable personalities.
+
+The player character must remain visually readable during fast gameplay.
+
+## 8.1 Idle Behavior
+
+Characters should not remain completely motionless when the player is inactive.
+
+If the character remains idle for more than 10 seconds, the character should begin performing random funny emotes.
+
+These emotes should be selected from an animation pool.
+
+Examples of possible emote categories include:
+
+- Funny body movements.
+- Playful gestures.
+- Comedic reactions.
+- Small celebratory movements.
+
+The animations should occur naturally and should not interrupt gameplay or affect the character's movement state.
+
+The system should avoid repeatedly selecting the same emote in rapid succession whenever possible.
+
+## 8.2 Character Appearance
+
+Character appearance should follow the previously established visual direction.
+
+The characters should fit the stylized 3D world while retaining their individual personalities.
+
+Their animations should communicate movement, reactions, and emotions clearly.
+
+## 8.3 Character Spawning
+
+When a character appears in an appropriate character-introduction context, the character should perform a quick celebration animation.
+
+The appearance should feel lively and deliberate rather than simply making the character pop into existence.
+
+The animation should be short enough not to interrupt the player's interaction with the game.
+
+# 9. ANIMATION SYSTEM
+
+Animations should be smooth, responsive, and appropriately timed.
+
+The game should use distinct animation states for:
+
+- Running.
+- Jumping.
+- Sliding.
+- Lane transitions.
+- Collision reactions.
+- Falling or dragging.
+- Idle behavior.
+- Random emotes.
+- Character introductions.
+- Celebrations.
+
+Animation transitions should be coordinated with gameplay states.
+
+For example, jumping should not accidentally trigger while the character is still performing an unrelated idle animation.
+
+The character should return smoothly to the normal running animation after temporary actions are completed.
+
+## 9.1 Character Feedback
+
+Character animations should provide immediate feedback to player actions.
+
+A successful jump should look physically convincing.
+
+A slide should have an appropriate body posture.
+
+Lane changes should communicate directional movement.
+
+Collisions should feel impactful.
+
+The character should never appear to glide unnaturally or switch animation states without proper transitions.
+
+# 10. SOUND DESIGN
+
+Sound effects should contribute significantly to the game's personality.
+
+The game should have distinct audio feedback for important gameplay events.
+
+Examples include:
+
+- Collecting ሲኒ.
+- Collecting Rekebots.
+- Activating a power-up.
+- Power-up expiration.
+- Jumping.
+- Sliding.
+- Collision.
+- Character reactions.
+- Menu interactions.
+- Character introductions.
+
+Sound effects should be short and appropriately synchronized with their corresponding animations.
+
+## 10.1 Spatial Audio
+
+Environmental audio should use spatial positioning where appropriate.
+
+Certain sound effects should appear to originate from specific directions rather than sounding as though everything comes directly from the center of the screen.
+
+Some spatial audio events should move very slowly between the left and right sides.
+
+The maximum horizontal spatial movement should be approximately 15 degrees.
+
+This should be subtle, not exaggerated.
+
+## 10.2 Sound Duration
+
+Certain short sound effects should remain extremely brief, with durations below one second.
+
+The game should avoid unnecessary long sound effects that interfere with the flow of gameplay.
+
+## 10.3 Background Music
+
+Background music will be supplied separately by the developer.
+
+Do not invent, compose, or automatically select replacement background music.
+
+The implementation should provide a suitable audio integration system so the developer can insert the original Buna Bolt soundtrack.
+
+# 11. HUMOR AND PLAYER INTERACTION
+
+Humor is one of the defining characteristics of Buna Bolt.
+
+The game should occasionally tease players through playful interactions and unexpected comedic moments.
+
+The teasing should feel intentional and entertaining, not insulting or frustrating.
+
+Character emotes, environmental details, animations, and certain gameplay reactions can contribute to this personality.
+
+The game should create memorable moments that encourage players to laugh, retry, and continue playing.
+
+Humor should be integrated into the experience without compromising gameplay responsiveness.
+
+# 12. OBSTACLES AND ENVIRONMENTAL CHALLENGES
+
+Obstacles should be distributed throughout the endless-running environment.
+
+Their frequency should gradually increase as the player travels farther.
+
+Obstacle arrangements should encourage lane switching, jumping, and sliding.
+
+Obstacle placement should remain fair and readable.
+
+The game should avoid generating impossible obstacle combinations that leave the player without a valid movement option.
+
+Environmental objects that are not intended to be obstacles should remain non-collidable.
+
+The obstacle-generation system should maintain variation so that successive runs do not feel identical.
+
+# 13. MISSIONS AND PROGRESSION
+
+Buna Bolt should feature a mission system.
+
+Missions provide players with additional objectives beyond simply achieving the highest possible distance.
+
+The mission structure should support different types of gameplay goals.
+
+Mission progress should be tracked accurately and updated when the player performs the relevant actions.
+
+The system should support multiple active or available missions according to the established mission design.
+
+Mission completion should provide appropriate feedback.
+
+The game should clearly communicate the objective, progress, and completion status.
+
+# 14. COMPETITIVE FEATURES
+
+Buna Bolt should incorporate competitive features.
+
+The competitive system should encourage players to improve their performance and compare their achievements.
+
+It should support the previously selected competitive features rather than introducing unrelated competitive mechanics.
+
+Competitive information should be presented clearly and should remain separate from the core running controls.
+
+Where online functionality is required, the implementation should use an appropriate backend rather than pretending that local data represents real online competition.
+
+The game should be designed so that competitive features can be expanded without rewriting the main gameplay system.
+
+# 15. MAIN MENU
+
+The main menu should establish the identity of Buna Bolt immediately.
+
+It should be visually engaging and consistent with the game's world and character design.
+
+The main menu should provide access to the primary game sections.
+
+Its composition and visual treatment should follow the previously selected design direction.
+
+The interface should be easy to navigate and should not overwhelm the player with unnecessary information.
+
+Menu transitions should feel smooth and polished.
+
+The menu should also accommodate the game's progression and competitive features.
+
+# 16. IN-GAME HUD
+
+The HUD should provide all essential gameplay information without obstructing the player's view.
+
+The confirmed HUD elements are:
+
+**Score:** Displays the current score.
+
+**Currency:** Displays the amount of ሲኒ collected.
+
+**Pause Button:** Allows the player to pause the current run.
+
+**Rekebots:** Displays the number of Rekebots collected.
+
+**Active Power-up Indicator:** Shows the currently active power-up.
+
+All HUD elements should update immediately when their associated gameplay values change.
+
+The interface should use clear typography, recognizable icons, and consistent visual hierarchy.
+
+The HUD should be adapted to both mobile and desktop screen sizes.
+
+On mobile, interactive elements must be sufficiently large and positioned so that they do not interfere with swipe gestures.
+
+On PC, the interface should remain comfortably readable without occupying excessive screen space.
+
+# 17. PAUSE AND GAME FLOW
+
+The game should support a pause system.
+
+When the player pauses:
+
+- Character movement stops.
+- Environmental movement stops.
+- Obstacle generation stops.
+- Gameplay timers stop.
+- Active gameplay interactions are suspended.
+
+The game should resume from the exact state in which it was paused.
+
+Pausing must not reset the current run or cause the character to lose previously collected items.
+
+The game should also handle transitions between the main menu, active gameplay, pause state, and post-run results.
+
+# 18. PERFORMANCE AND TECHNICAL REQUIREMENTS
+
+Buna Bolt should be developed with performance and maintainability in mind.
+
+The game should support both desktop and mobile platforms.
+
+The implementation should use a modular architecture that separates gameplay systems.
+
+Recommended system separation:
+
+1. Player Controller.
+2. Lane Movement System.
+3. Jump and Slide System.
+4. Camera Controller.
+5. Endless Environment Generator.
+6. Obstacle Generator.
+7. Collision Detection.
+8. Collectible Manager.
+9. Currency Manager.
+10. Power-up Manager.
+11. Scoring System.
+12. Mission Manager.
+13. Character Animation Controller.
+14. Audio Manager.
+15. HUD Controller.
+16. Main Menu Controller.
+17. Pause Manager.
+18. Competitive Features Manager.
+
+Each system should have a clear responsibility.
+
+For example, the scoring system should not directly control character animations, and the character controller should not be responsible for managing the main menu.
+
+The systems should communicate through well-defined interfaces or events.
+
+## 18.1 Endless Environment Generation
+
+The environment should be generated in reusable sections.
+
+As the character progresses forward, new sections should be created ahead of the player.
+
+Previously visited sections should be reused or removed to prevent unnecessary memory consumption.
+
+The player should never reach the end of the generated environment.
+
+The generation system should maintain a sufficient distance between the character and newly generated obstacles.
+
+## 18.2 Input Reliability
+
+Input handling should be separated from character animation logic.
+
+This ensures that keyboard and touchscreen controls can operate the same underlying gameplay actions.
+
+The game should prevent accidental repeated inputs from causing unintended movement.
+
+## 18.3 Game State Management
+
+The game should have clearly defined states:
+
+- Main Menu.
+- Gameplay.
+- Paused.
+- Collision.
+- Game Over.
+- Results.
+
+State transitions should be controlled centrally.
+
+For example, the player should not be able to continue moving after the game enters the Game Over state.
+
+## 18.4 Responsive Design
+
+The game should adapt to different aspect ratios and resolutions.
+
+The 3D camera should preserve gameplay visibility.
+
+The HUD should scale appropriately.
+
+Mobile and desktop controls should not interfere with one another.
+
+Performance should remain stable as running speed and environmental complexity increase.
+
+# 19. VISUAL DIRECTION
+
+Buna Bolt should use a stylized 3D visual direction.
+
+The game should prioritize:
+
+- Colorful and recognizable environments.
+- Expressive character models.
+- Smooth animations.
+- Distinct obstacle silhouettes.
+- Readable collectible designs.
+- Consistent lighting.
+- Clear visual hierarchy.
+- A recognizable Ethiopian atmosphere.
+
+The game should feel polished without sacrificing the playful and humorous nature of its design.
+
+The visual language should remain consistent across the main menu, gameplay, character animations, HUD, and results screens.
+
+# 20. GOOGLE AI STUDIO IMPLEMENTATION INSTRUCTIONS
+
+You are developing Buna Bolt, a complete 3D endless-runner game.
+
+Treat this document as the primary game design specification.
+
+Your objective is to implement a functional game, not merely produce a visual mockup or a collection of disconnected interface elements.
+
+Prioritize a playable and technically sound core gameplay experience.
+
+The following implementation principles are mandatory:
+
+**1. Preserve the established design.**
+
+Do not arbitrarily redesign confirmed mechanics, controls, scoring formulas, character behavior, or environmental details.
+
+**2. Prioritize functionality.**
+
+Every visible gameplay button and interactive element must perform its intended action.
+
+**3. Maintain modularity.**
+
+Keep gameplay, UI, audio, animation, environment generation, and progression systems logically separated.
+
+**4. Avoid fake functionality.**
+
+Do not display competitive rankings, mission completion, currency balances, or power-up states that are not backed by actual game logic.
+
+**5. Maintain consistency.**
+
+The HUD, character animations, collision system, scoring system, and environment generator must all operate using the same underlying gameplay state.
+
+**6. Optimize for multiple platforms.**
+
+Support keyboard controls on PC and touchscreen gestures on mobile.
+
+**7. Respect the Ethiopian identity.**
+
+Do not replace culturally significant environmental elements with generic assets when the specified cultural details are available.
+
+**8. Preserve the game's humor.**
+
+Random idle emotes, comedic collision reactions, and playful player interactions are part of the game's identity.
+
+**9. Do not introduce unnecessary features.**
+
+If a feature has not been specified, do not invent complicated systems that could change the established gameplay direction.
+
+**10. Build incrementally.**
+
+Implement the core running system first, followed by obstacles, collectibles, scoring, animations, UI, and progression systems. Test each system before integrating the next.
+
+# 21. DEVELOPMENT PRIORITIES
+
+The recommended implementation order is:
+
+**Phase 1 — Core Gameplay**
+- Create the 3D game environment.
+- Implement automatic forward running.
+- Implement three-lane movement.
+- Implement jumping and sliding.
+- Implement PC and mobile controls.
+- Implement collision detection.
+
+**Phase 2 — Endless Generation**
+- Generate reusable environment sections.
+- Introduce obstacle spawning.
+- Implement progressive running speed.
+- Increase obstacle frequency with distance.
+- Ensure fair obstacle arrangements.
+
+**Phase 3 — Collectibles and Scoring**
+- Implement ሲኒ collection.
+- Implement Rekebots collection.
+- Implement power-ups and expiration.
+- Implement the scoring formula.
+- Connect all gameplay values to the HUD.
+
+**Phase 4 — Character and Animation**
+- Implement running, jumping, sliding, and collision animations.
+- Implement random idle emotes after 10 seconds.
+- Implement character introduction celebrations.
+- Implement the humorous failure sequence.
+
+**Phase 5 — Interface**
+- Implement the main menu.
+- Implement the in-game HUD.
+- Implement pause functionality.
+- Implement game-over and results screens.
+
+**Phase 6 — Progression and Competition**
+- Implement missions.
+- Implement the selected competitive features.
+- Connect progression and performance data.
+
+**Phase 7 — Polish and Optimization**
+- Integrate the original background music.
+- Add sound effects and spatial audio.
+- Refine visual effects and animations.
+- Optimize mobile and desktop performance.
+- Test complete gameplay sessions.
+
+# 22. FINAL CREATIVE DIRECTION
+
+Buna Bolt should be an endless runner that feels familiar in its mechanics but distinctive in its execution.
+
+The game should capture the immediate accessibility of Subway Surfers while developing its own identity through Ethiopian culture, expressive characters, recognizable environments, humorous animations, and playful gameplay details.
+
+Players should immediately understand how to play, but the progressively increasing speed should challenge them to improve with every run.
+
+The game should reward distance, collection, and skill while maintaining an entertaining atmosphere.
+
+Every interaction should feel intentional. Every animation should have personality. Every environmental detail should contribute to the world.
+
+Most importantly, Buna Bolt should feel like its own game.
+
+**The objective is not to recreate Subway Surfers with a different name. It is to build an original Ethiopian endless-runner experience using a proven and familiar gameplay foundation.**

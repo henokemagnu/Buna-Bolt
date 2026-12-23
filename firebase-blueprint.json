@@ -1,0 +1,172 @@
+{
+  "entities": {
+    "UserProfile": {
+      "title": "UserProfile",
+      "description": "Authenticated player profile storing accumulated ሲኒ balance, Rekebots, mission progress, personal bests, and unlocked runners.",
+      "type": "object",
+      "properties": {
+        "uid": {
+          "type": "string",
+          "description": "Firebase Auth UID of the player.",
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "displayName": {
+          "type": "string",
+          "description": "Player runner display name.",
+          "minLength": 1,
+          "maxLength": 40
+        },
+        "totalSini": {
+          "type": "integer",
+          "description": "Accumulated ሲኒ currency balance."
+        },
+        "totalRekebots": {
+          "type": "integer",
+          "description": "Total Rekebots collected across runs."
+        },
+        "bestScore": {
+          "type": "integer",
+          "description": "Highest run score achieved."
+        },
+        "bestDistance": {
+          "type": "integer",
+          "description": "Longest distance in meters achieved."
+        },
+        "runsCompleted": {
+          "type": "integer",
+          "description": "Total completed runs."
+        },
+        "selectedRunner": {
+          "type": "string",
+          "description": "Currently selected runner character ID.",
+          "enum": ["abebe", "selam", "dawit"],
+          "maxLength": 20
+        },
+        "unlockedRunners": {
+          "type": "array",
+          "description": "List of unlocked runner IDs (max 10)."
+        },
+        "completedMissionIds": {
+          "type": "array",
+          "description": "List of completed mission IDs (max 30)."
+        },
+        "missionStats": {
+          "type": "object",
+          "description": "Cumulative mission tracking counters."
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server timestamp of profile creation."
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server timestamp of last profile update."
+        }
+      },
+      "required": [
+        "uid",
+        "displayName",
+        "totalSini",
+        "totalRekebots",
+        "bestScore",
+        "bestDistance",
+        "runsCompleted",
+        "selectedRunner",
+        "unlockedRunners",
+        "completedMissionIds",
+        "missionStats",
+        "createdAt",
+        "updatedAt"
+      ]
+    },
+    "LeaderboardEntry": {
+      "title": "LeaderboardEntry",
+      "description": "Public competitive leaderboard best-run record per verified player (contains no PII).",
+      "type": "object",
+      "properties": {
+        "userId": {
+          "type": "string",
+          "description": "Owner UID.",
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "runnerName": {
+          "type": "string",
+          "description": "Public display nickname for leaderboard.",
+          "minLength": 1,
+          "maxLength": 32
+        },
+        "score": {
+          "type": "integer",
+          "description": "Final score computed as (distance * multiplier) + (sini * powerups)."
+        },
+        "distance": {
+          "type": "integer",
+          "description": "Distance traveled in meters."
+        },
+        "multiplier": {
+          "type": "integer",
+          "description": "Active score multiplier level."
+        },
+        "sini": {
+          "type": "integer",
+          "description": "ሲኒ collected in the run."
+        },
+        "powerups": {
+          "type": "integer",
+          "description": "Power-ups collected in the run."
+        },
+        "rekebots": {
+          "type": "integer",
+          "description": "Rekebots collected in the run."
+        },
+        "characterId": {
+          "type": "string",
+          "description": "Runner character used.",
+          "enum": ["abebe", "selam", "dawit"],
+          "maxLength": 20
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server timestamp when entry was first created."
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server timestamp when personal best was updated."
+        }
+      },
+      "required": [
+        "userId",
+        "runnerName",
+        "score",
+        "distance",
+        "multiplier",
+        "sini",
+        "powerups",
+        "rekebots",
+        "characterId",
+        "createdAt",
+        "updatedAt"
+      ]
+    }
+  },
+  "firestore": {
+    "/users/{userId}": {
+      "schema": {
+        "$ref": "#/entities/UserProfile"
+      },
+      "description": "Private player progression, ሲኒ balance, and mission stats."
+    },
+    "/leaderboard/{entryId}": {
+      "schema": {
+        "$ref": "#/entities/LeaderboardEntry"
+      },
+      "description": "Public global competitive leaderboard keyed by userId."
+    }
+  }
+}

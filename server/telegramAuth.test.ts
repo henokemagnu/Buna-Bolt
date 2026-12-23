@@ -1,0 +1,388 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import crypto from 'node:crypto';
+import {
+  consumeOAuthState,
+  consumePendingRegistration,
+  createOAuthState,
+  createPendingRegistration,
+  deletePendingRegistration,
+  deleteSessionUser,
+  getSessionUser,
+  isAllowedRequestOrigin,
+  saveSessionUser,
+} from './oauthHelpers.ts';
+import {
+  decodeAndValidateTelegramIdToken,
+  decodeTgAuthResultBase64,
+  getPublicTelegramClientId,
+  resolveTelegramConfig,
+  verifyTelegramBotAuthPayload,
+  verifyTelegramIdToken,
+  type TelegramJwk,
+} from './telegramAuth.ts';
+import {
+  createServerUserAccount,
+  deleteServerUserByTelegramId,
+  findServerUserByTelegramId,
+  getOrInitServerProfile,
+  listServerLeaderboard,
+  mergeLeaderboardEntries,
+  resetServerProfileAndScore,
+  submitServerLeaderboardRun,
+} from './store.ts';
+
+function signTelegramBotPayload(
+  fields: Record<string, string | number>,
+  botToken: string,
+): Record<string, string | number> {
+  const dataCheckString = Object.keys(fields)
+    .sort()
+    .map((k) => `${k}=${fields[k]}`)
+    .join('\n');
+  const secretKey = crypto.createHash('sha256').update(botToken, 'utf8').digest();
+  const hash = crypto
+    .createHmac('sha256', secretKey)
+    .update(dataCheckString, 'utf8')
+    .digest('hex');
+  return { ...fields, hash };
+}
+
+function toBase64Url(input: Buffer | string): string {
+  const buf = typeof input === 'string' ? Buffer.from(input, 'utf8') : input;
+  return buf.toString('base64').replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/g, '');
+}
+
+function makeTestJwt(claims: Record<string, unknown>): string {
+  return `${toBase64Url(JSON.stringify({ alg: 'ES256K', typ: 'JWT' }))}.${toBase64Url(JSON.stringify(claims))}.fakesig`;
+}
+
+function signTestRs256Jwt(
+  claims: Record<string, unknown>,
+  privateKey: crypto.KeyObject,
+  kid = 'test-rsa-1',
+): string {
+  const header = toBase64Url(JSON.stringify({ alg: 'RS256', typ: 'JWT', kid }));
+  const payload = toBase64Url(JSON.stringify(claims));
+  const signingInput = Buffer.from(`${header}.${payload}`, 'utf8');
+  const sig = crypto.sign('sha256', signingInput, privateKey);
+  return `${header}.${payload}.${toBase64Url(sig)}`;
+}
+
+function signTestEs256Jwt(
+  claims: Record<string, unknown>,
+  privateKey: crypto.KeyObject,
+  kid = 'test-ec-1',
+): string {
+  const header = toBase64Url(JSON.stringify({ alg: 'ES256', typ: 'JWT', kid }));
+  const payload = toBase64Url(JSON.stringify(claims));
+  const signingInput = Buffer.from(`${header}.${payload}`, 'utf8');
+  const sig = crypto.sign('sha256', signingInput, {
+    key: privateKey,
+    dsaEncoding: 'ieee-p1363',
+  });
+  return `${header}.${payload}.${toBase64Url(sig)}`;
+}
+
+test('resolveTelegramConfig selects OIDC, VITE_TELEGRAM_CLIENT_ID, Bot Token, or unconfigured cleanly', () => {
+  assert.deepEqual(resolveTelegramConfig({} as NodeJS.ProcessEnv), { mode: 'unconfigured' });
+  assert.equal(getPublicTelegramClientId({ mode: 'unconfigured' }), null);
+
+  const viteOnly = resolveTelegramConfig({
+    VITE_TELEGRAM_CLIENT_ID: '112233',
+  } as unknown as NodeJS.ProcessEnv);
+  assert.deepEqual(viteOnly, { mode: 'oidc', clientId: '112233' });
+  assert.equal(getPublicTelegramClientId(viteOnly), '112233');
+
+  assert.deepEqual(
+    resolveTelegramConfig({
+      TELEGRAM_CLIENT_ID: '12345',
+      TELEGRAM_CLIENT_SECRET: 'sec_abc',
+    } as unknown as NodeJS.ProcessEnv),
+    { mode: 'oidc', clientId: '12345', clientSecret: 'sec_abc' },
+  );
+
+  const botOnly = resolveTelegramConfig({
+    TELEGRAM_BOT_TOKEN: '987654:AAFakeBotToken',
+  } as unknown as NodeJS.ProcessEnv);
+  assert.deepEqual(botOnly, {
+    mode: 'bot',
+    botId: '987654',
+    botToken: '987654:AAFakeBotToken',
+  });
+  assert.equal(getPublicTelegramClientId(botOnly), '987654');
+});
+
+test('createOAuthState and consumeOAuthState enforce single-use browser nonce binding', () => {
+  const { state, nonce } = createOAuthState('oidc');
+  assert.equal(consumeOAuthState(state, 'wrong-nonce', 'oidc').valid, false);
+  // Failed verification still consumes state to prevent brute-force
+  assert.equal(consumeOAuthState(state, nonce, 'oidc').valid, false);
+
+  const second = createOAuthState('oidc');
+  const ok = consumeOAuthState(second.state, second.nonce, 'oidc');
+  assert.equal(ok.valid, true);
+  assert.ok(ok.codeVerifier && ok.codeVerifier.length >= 32);
+  // Replay rejected
+  assert.equal(consumeOAuthState(second.state, second.nonce, 'oidc').valid, false);
+});
+
+test('verifyTelegramBotAuthPayload validates HMAC-SHA256 signature and rejects tampering or replay', () => {
+  const botToken = '123456789:TestBotSecretTokenXYZ';
+  const nowSec = 1_750_000_000;
+  const payload = signTelegramBotPayload(
+    {
+      id: 424242,
+      first_name: 'Abebe',
+      last_name: 'Kebede',
+      username: 'abebe_bolt',
+      auth_date: nowSec - 60,
+    },
+    botToken,
+  );
+
+  const user = verifyTelegramBotAuthPayload(payload, botToken, nowSec);
+  assert.equal(user.uid, 'tg_424242');
+  assert.equal(user.username, 'abebe_bolt');
+  assert.equal(user.displayName, 'Abebe Kebede');
+
+  // Base64 tgAuthResult round-trip
+  const b64 = Buffer.from(JSON.stringify(payload), 'utf8').toString('base64url');
+  const decoded = decodeTgAuthResultBase64(b64);
+  assert.equal(verifyTelegramBotAuthPayload(decoded, botToken, nowSec).uid, 'tg_424242');
+
+  // Tampered field fails
+  assert.throws(() =>
+    verifyTelegramBotAuthPayload({ ...payload, id: 999999 }, botToken, nowSec),
+  );
+
+  // Expired auth_date (> 24h) fails
+  assert.throws(() =>
+    verifyTelegramBotAuthPayload(payload, botToken, nowSec + 90_000),
+  );
+});
+
+test('decodeAndValidateTelegramIdToken validates issuer, audience, expiry, and builds tg_ uid', () => {
+  const nowSec = 1_750_000_000;
+  const jwt = makeTestJwt({
+    iss: 'https://oauth.telegram.org',
+    aud: 'bot-client-1',
+    exp: nowSec + 3600,
+    sub: '777888999',
+    name: 'Selam Tadesse',
+    preferred_username: 'selam_run',
+  });
+
+  const user = decodeAndValidateTelegramIdToken(jwt, 'bot-client-1', nowSec);
+  assert.equal(user.uid, 'tg_777888999');
+  assert.equal(user.displayName, 'Selam Tadesse');
+  assert.equal(user.username, 'selam_run');
+
+  assert.throws(() => decodeAndValidateTelegramIdToken(jwt, 'wrong-client', nowSec));
+  assert.throws(() => decodeAndValidateTelegramIdToken(jwt, 'bot-client-1', nowSec + 5000));
+});
+
+test('verifyTelegramIdToken verifies cryptographic RS256 and ES256 signatures via JWKS and rejects tampering', async () => {
+  const nowSec = 1_750_000_000;
+  const rsaPair = crypto.generateKeyPairSync('rsa', { modulusLength: 2048 });
+  const ecPair = crypto.generateKeyPairSync('ec', { namedCurve: 'prime256v1' });
+
+  const rsaJwk = rsaPair.publicKey.export({ format: 'jwk' }) as TelegramJwk;
+  rsaJwk.kid = 'test-rsa-1';
+  rsaJwk.alg = 'RS256';
+
+  const ecJwk = ecPair.publicKey.export({ format: 'jwk' }) as TelegramJwk;
+  ecJwk.kid = 'test-ec-1';
+  ecJwk.alg = 'ES256';
+
+  const getJwks = async () => [rsaJwk, ecJwk];
+
+  const baseClaims = {
+    iss: 'https://oauth.telegram.org',
+    aud: '99887766',
+    iat: nowSec - 10,
+    exp: nowSec + 3600,
+    sub: '334455',
+    name: 'Buna Champ',
+    preferred_username: 'bunachamp',
+  };
+
+  const rsToken = signTestRs256Jwt(baseClaims, rsaPair.privateKey, 'test-rsa-1');
+  const rsUser = await verifyTelegramIdToken(rsToken, '99887766', { nowSec, getJwks });
+  assert.equal(rsUser.uid, 'tg_334455');
+  assert.equal(rsUser.username, 'bunachamp');
+
+  const esToken = signTestEs256Jwt(baseClaims, ecPair.privateKey, 'test-ec-1');
+  const esUser = await verifyTelegramIdToken(esToken, '99887766', { nowSec, getJwks });
+  assert.equal(esUser.uid, 'tg_334455');
+
+  // Tampered payload rejected
+  const tamperedParts = rsToken.split('.');
+  tamperedParts[1] = toBase64Url(JSON.stringify({ ...baseClaims, sub: '999999' }));
+  await assert.rejects(() =>
+    verifyTelegramIdToken(tamperedParts.join('.'), '99887766', { nowSec, getJwks }),
+  );
+
+  // Wrong audience rejected even with valid cryptographic signature
+  await assert.rejects(() =>
+    verifyTelegramIdToken(rsToken, 'attacker-client-id', { nowSec, getJwks }),
+  );
+});
+
+test('isAllowedRequestOrigin and session store enforce strict origin and session lifecycle', () => {
+  const prevAppUrl = process.env['APP_URL'];
+  process.env['APP_URL'] = 'https://buna-test.run.app/';
+  try {
+    assert.equal(isAllowedRequestOrigin('https://buna-test.run.app'), true);
+    assert.equal(isAllowedRequestOrigin('https://evil.run.app'), false);
+    assert.equal(isAllowedRequestOrigin(undefined), false);
+  } finally {
+    if (prevAppUrl === undefined) delete process.env['APP_URL'];
+    else process.env['APP_URL'] = prevAppUrl;
+  }
+
+  saveSessionUser('sid-test-1', {
+    uid: 'tg_101',
+    telegramId: '101',
+    displayName: 'Dawit',
+    username: 'dawit_run',
+    photoUrl: null,
+  });
+  assert.equal(getSessionUser('sid-test-1')?.uid, 'tg_101');
+  deleteSessionUser('sid-test-1');
+  assert.equal(getSessionUser('sid-test-1'), null);
+});
+
+test('server profile and leaderboard enforce score formula parity and reset cleanly', () => {
+  const uid = 'tg_unit_test_runner';
+  resetServerProfileAndScore(uid, 'Unit Runner');
+  const initial = getOrInitServerProfile(uid, 'Unit Runner');
+  assert.equal(initial.uid, uid);
+  assert.equal(initial.bestScore, 0);
+
+  // Score formula: (500 * 2) + (40 * 3) = 1120
+  const submit1 = submitServerLeaderboardRun(uid, 'Unit Runner', {
+    distance: 500,
+    multiplier: 2,
+    sini: 40,
+    powerups: 3,
+    rekebots: 5,
+    characterId: 'abebe',
+  });
+  assert.equal(submit1.submitted, true);
+  assert.equal(submit1.entry.score, 1120);
+
+  // Lower score does not overwrite higher score
+  const submit2 = submitServerLeaderboardRun(uid, 'Unit Runner', {
+    distance: 100,
+    multiplier: 1,
+    sini: 5,
+    powerups: 1,
+    rekebots: 0,
+    characterId: 'abebe',
+  });
+  assert.equal(submit2.submitted, false);
+  assert.equal(submit2.entry.score, 1120);
+  assert.ok(listServerLeaderboard(25).some((e) => e.userId === uid && e.score === 1120));
+
+  resetServerProfileAndScore(uid, 'Unit Runner');
+  assert.equal(listServerLeaderboard(25).some((e) => e.userId === uid), false);
+});
+
+test('mergeLeaderboardEntries deduplicates by highest score and sorts descending', () => {
+  const merged = mergeLeaderboardEntries(
+    [
+      {
+        userId: 'tg_1',
+        runnerName: 'Abebe',
+        score: 1200,
+        distance: 500,
+        multiplier: 2,
+        sini: 50,
+        powerups: 4,
+        rekebots: 3,
+        characterId: 'abebe',
+      },
+    ],
+    [
+      {
+        userId: 'tg_1',
+        runnerName: 'Abebe',
+        score: 900,
+        distance: 400,
+        multiplier: 2,
+        sini: 25,
+        powerups: 4,
+        rekebots: 2,
+        characterId: 'abebe',
+      },
+      {
+        userId: 'fs_2',
+        runnerName: 'Selam',
+        score: 1850,
+        distance: 700,
+        multiplier: 2,
+        sini: 90,
+        powerups: 5,
+        rekebots: 6,
+        characterId: 'selam',
+      },
+    ],
+    25,
+  );
+  assert.equal(merged.length, 2);
+  assert.equal(merged[0]?.userId, 'fs_2');
+  assert.equal(merged[1]?.userId, 'tg_1');
+  assert.equal(merged[1]?.score, 1200);
+});
+
+test('server user store and pending registration handle existing vs new Telegram users cleanly', () => {
+  const tgId = '900112233';
+  deleteServerUserByTelegramId(tgId);
+  assert.equal(findServerUserByTelegramId(tgId), null);
+
+  const tgUser = {
+    uid: `tg_${tgId}`,
+    telegramId: tgId,
+    displayName: 'Dawit Tesfaye',
+    username: 'dawit_tg',
+    photoUrl: 'https://t.me/i/userpic/320/dawit.jpg',
+  };
+
+  // Cancelling deletes pending token and does not create user
+  const cancelToken = createPendingRegistration(tgUser);
+  deletePendingRegistration(cancelToken);
+  assert.equal(consumePendingRegistration(cancelToken), null);
+  assert.equal(findServerUserByTelegramId(tgId), null);
+
+  // Confirming consumes pending token once and rejects empty display name
+  const token = createPendingRegistration(tgUser);
+  const consumed = consumePendingRegistration(token);
+  assert.equal(consumed?.telegramId, tgId);
+  assert.equal(consumePendingRegistration(token), null);
+
+  assert.throws(() =>
+    createServerUserAccount({
+      telegramId: tgId,
+      displayName: '   ',
+      username: tgUser.username,
+      photoUrl: tgUser.photoUrl,
+    }),
+  );
+
+  const created = createServerUserAccount({
+    telegramId: tgId,
+    displayName: 'Buna Legend',
+    username: tgUser.username,
+    photoUrl: tgUser.photoUrl,
+  });
+  assert.equal(created.telegramId, tgId);
+  assert.equal(created.displayName, 'Buna Legend');
+  assert.ok(created.createdAt);
+
+  const found = findServerUserByTelegramId(tgId);
+  assert.equal(found?.displayName, 'Buna Legend');
+
+  deleteServerUserByTelegramId(tgId);
+  resetServerProfileAndScore(tgUser.uid, 'Buna Legend');
+});

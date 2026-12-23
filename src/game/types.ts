@@ -1,0 +1,153 @@
+export type GameState = 'title' | 'playing' | 'paused' | 'collision' | 'gameover';
+
+export type LaneIndex = 0 | 1 | 2;
+
+export type RunnerId = 'abebe' | 'selam' | 'dawit';
+
+export interface RunnerCharacter {
+  id: RunnerId;
+  name: string;
+  amharicTag: string;
+  tagline: string;
+  costSini: number;
+  shirtColor: number;
+  accentColor: number;
+  pantsColor: number;
+  skinColor: number;
+  hatColor: number;
+}
+
+export const RUNNER_CHARACTERS: RunnerCharacter[] = [
+  {
+    id: 'abebe',
+    name: 'Abebe',
+    amharicTag: 'አበበ',
+    tagline: 'Piazza sprinter in royal Habesha shemma.',
+    costSini: 0,
+    shirtColor: 0xfaf6ec,
+    accentColor: 0xd97706,
+    pantsColor: 0xf4efe2,
+    skinColor: 0x5c341d,
+    hatColor: 0x14532d,
+  },
+  {
+    id: 'selam',
+    name: 'Selam',
+    amharicTag: 'ሰላም',
+    tagline: 'Mercato sprint champion with tibeb style.',
+    costSini: 2000,
+    shirtColor: 0xf4f0e6,
+    accentColor: 0xd93829,
+    pantsColor: 0x1e4d3b,
+    skinColor: 0x8a5233,
+    hatColor: 0xeab308,
+  },
+  {
+    id: 'dawit',
+    name: 'Dawit',
+    amharicTag: 'ዳዊት',
+    tagline: 'Bole skateboarder fueled by roasted Yirgacheffe.',
+    costSini: 4500,
+    shirtColor: 0x16803c,
+    accentColor: 0xfacc15,
+    pantsColor: 0x292524,
+    skinColor: 0x6f4024,
+    hatColor: 0x1f2937,
+  },
+];
+
+export type PowerUpType = 'buna_magnet' | 'jebena_boost' | 'teff_shield';
+
+export interface ActivePowerUpState {
+  type: PowerUpType | null;
+  remaining: number;
+  duration: number;
+}
+
+export type ObstacleKind =
+  | 'market_cart' // Low barrier: jump over
+  | 'woven_arch' // Overhead festival banner: slide under
+  | 'stacked_burlap' // Tall sack stack: switch lane
+  | 'bajaj_parked'; // Stationary parked blue Bajaj: switch lane
+
+export type CollectibleKind = 'sini' | 'rekebot' | 'powerup';
+
+export type IdleEmoteId =
+  | 'eskista_shimmy'
+  | 'buna_sip'
+  | 'cheeky_wave'
+  | 'balance_wobble'
+  | 'shoulder_pop'
+  | 'flirty_wink'
+  | 'flirty_shy'
+  | 'flirty_heart';
+
+export interface RunStats {
+  distance: number; // integer meters
+  multiplierLevel: number; // integer >= 1
+  coinsCollected: number; // ሲኒ collected in current run
+  rekebotsCollected: number; // Rekebots collected in current run
+  powerupsCollected: number; // Power-ups collected in current run
+  score: number; // (distance * multiplierLevel) + (coinsCollected * powerupsCollected)
+  jumpsCount: number;
+  slidesCount: number;
+  speed: number;
+  activePowerUp: ActivePowerUpState;
+  hasShield: boolean;
+  funnyQuip: string | null;
+}
+
+export interface MissionStats {
+  totalDistance: number;
+  totalSini: number;
+  totalRekebots: number;
+  totalPowerups: number;
+  totalSlides: number;
+  totalJumps: number;
+  bestRunScore: number;
+}
+
+export interface MissionDefinition {
+  id: string;
+  title: string;
+  description: string;
+  statKey: keyof MissionStats;
+  target: number;
+}
+
+export type SurpriseBoxRarity = 'common' | 'uncommon' | 'rare' | 'epic' | 'legendary';
+
+export interface SurpriseBoxReward {
+  type: 'sini' | 'rekebot';
+  amount: number;
+  rarity: SurpriseBoxRarity;
+  label: string;
+}
+
+export interface PlayerProfile {
+  uid: string;
+  displayName: string;
+  totalSini: number;
+  totalRekebots: number;
+  bestScore: number;
+  bestDistance: number;
+  runsCompleted: number;
+  selectedRunner: RunnerId;
+  unlockedRunners: RunnerId[];
+  completedMissionIds: string[];
+  missionStats: MissionStats;
+  powerUpLevels: Record<PowerUpType, number>;
+}
+
+export interface LeaderboardEntry {
+  userId: string;
+  runnerName: string;
+  score: number;
+  distance: number;
+  multiplier: number;
+  sini: number;
+  powerups: number;
+  rekebots: number;
+  characterId: RunnerId;
+  updatedAtMs?: number;
+}

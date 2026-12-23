@@ -1,0 +1,2111 @@
+import React, { useEffect, useRef, useState } from 'react';
+import {
+  Award,
+  CheckCircle2,
+  ChevronLeft,
+  ChevronRight,
+  Gift,
+  Globe,
+  Home,
+  Lock,
+  Music,
+  Play,
+  RotateCcw,
+  Settings,
+  Sparkles,
+  Star,
+  Trash2,
+  Trophy,
+  Upload,
+  User,
+  X,
+  Zap,
+} from 'lucide-react';
+import {
+  getActiveMissionSet,
+  getMultiplierForCompletedMissions,
+} from '../game/missions';
+import { formatText, LANGUAGE_OPTIONS } from '../game/i18n';
+import { audioManager, type MusicSlotStatus } from '../game/audio';
+import {
+  getPowerUpDuration,
+  getPowerUpUpgradeCost,
+  POWERUP_MAX_LEVEL,
+  POWERUP_STEP_BONUS,
+  SURPRISE_BOX_COST_SINI,
+} from '../game/rules';
+import type { ShopCurrencyKind } from '../game/shop';
+import {
+  RUNNER_CHARACTERS,
+  type LeaderboardEntry,
+  type MissionDefinition,
+  type PlayerProfile,
+  type PowerUpType,
+  type RunnerId,
+  type RunStats,
+  type SurpriseBoxRarity,
+  type SurpriseBoxReward,
+} from '../game/types';
+import {
+  PowerUpSvgIcon,
+  RekebotSvgIcon,
+  SiniSvgIcon,
+  TelegramSvgIcon,
+} from './BunaIcons';
+import type { PendingTelegramRegistration } from '../services/telegramAuth';
+import { useLanguage } from './LanguageContext';
+
+interface PauseModalProps {
+  stats: RunStats;
+  onResume: () => void;
+  onRestart: () => void;
+  onMainMenu: () => void;
+}
+
+export function PauseModal({ stats, onResume, onRestart, onMainMenu }: PauseModalProps) {
+  const { t, languageMeta } = useLanguage();
+  return (
+    <div className="absolute inset-0 z-30 flex items-center justify-center bg-black/55 p-3.5">
+      <div
+        role="dialog"
+        aria-modal="true"
+        aria-label={t.paused}
+        dir={languageMeta.dir}
+        className="w-full max-w-sm rounded-3xl bg-[#261409] border-2 border-[#f59e0b] p-6 shadow-2xl text-center"
+      >
+        <h2 className="font-laser uppercase text-3xl text-[#fde047] mb-1">{t.paused}</h2>
+        <p className="text-xs font-semibold text-[#fde68a]/80 mb-5">
+          {t.pausedSub}
+        </p>
+
+        <div className="grid grid-cols-3 gap-2 mb-6 bg-[#1a0d05] border border-[#78350f] rounded-2xl p-3">
+          <div>
+            <div className="text-[10px] uppercase text-[#fcd34d]/75 font-bold">{t.score}</div>
+            <div className="text-lg font-bold tabular-nums text-[#fff8eb]">{stats.score}</div>
+          </div>
+          <div>
+            <div className="text-[10px] uppercase text-[#fcd34d]/75 font-bold">{t.distance}</div>
+            <div className="text-lg font-bold tabular-nums text-[#fff8eb]">{stats.distance}m</div>
+          </div>
+          <div>
+            <div className="text-[10px] uppercase text-[#fcd34d]/75 font-bold">{t.sini}</div>
+            <div className="text-lg font-bold tabular-nums text-[#facc15]">{stats.coinsCollected}</div>
+          </div>
+        </div>
+
+        <div className="flex flex-col gap-2.5">
+          <button
+            type="button"
+            onClick={onResume}
+            className="w-full py-3 rounded-xl bg-[#f59e0b] hover:bg-[#fbbf24] text-[#231208] font-laser uppercase text-lg leading-none flex items-center justify-center gap-2 cursor-pointer"
+          >
+            <Play className="w-5 h-5 fill-current" />
+            {t.resumeRun}
+          </button>
+          <button
+            type="button"
+            onClick={onRestart}
+            className="w-full py-2.5 rounded-xl bg-[#381d0e] hover:bg-[#4a2612] border border-[#d97706]/50 text-[#fef3c7] font-bold text-sm flex items-center justify-center gap-2 cursor-pointer"
+          >
+            <RotateCcw className="w-4 h-4" />
+            {t.restart}
+          </button>
+          <button
+            type="button"
+            onClick={onMainMenu}
+            className="w-full py-2.5 rounded-xl bg-[#1a0d05] hover:bg-[#2b1609] border border-[#78350f] text-[#fde68a] font-bold text-sm flex items-center justify-center gap-2 cursor-pointer"
+          >
+            <Home className="w-4 h-4" />
+            {t.mainMenu}
+          </button>
+        </div>
+      </div>
+    </div>
+  );
+}
+
+interface ResumeCountdownOverlayProps {
+  count: number;
+}
+
+export function ResumeCountdownOverlay({ count }: ResumeCountdownOverlayProps) {
+  return (
+    <div
+      data-testid="resume-countdown-overlay"
+      aria-live="assertive"
+      aria-label={`Resuming in ${count}`}
+      className="absolute inset-0 z-30 flex items-center justify-center select-none"
+    >
+      <div
+        key={count}
+        data-testid="resume-countdown-number"
+        className="animate-countdown-pop font-laser text-[118px] leading-none px-4"
+        style={{
+          color: '#f59e0b',
+          paintOrder: 'stroke fill',
+          WebkitTextStroke: '1.3px #fde047',
+          textShadow:
+            '0 0 6px #1c0a03, 0 0 14px #2a1004, 0 0 28px rgba(24, 8, 2, 0.96), 0 0 44px rgba(15, 5, 1, 0.9)',
+          filter: 'drop-shadow(0 0 10px rgba(28, 10, 3, 0.95))',
+        }}
+      >
+        {count}
+      </div>
+    </div>
+  );
+}
+
+interface GameOverModalProps {
+  finalStats: RunStats;
+  profile: PlayerProfile;
+  newlyCompleted: MissionDefinition[];
+  bonusRekebots: number;
+  isSignedIn: boolean;
+  leaderboardSyncStatus: 'idle' | 'saving' | 'saved' | 'guest' | 'error';
+  onRestart: () => void;
+  onMainMenu: () => void;
+  onSignInAndSubmit: () => void;
+}
+
+export function GameOverModal({
+  finalStats,
+  profile,
+  newlyCompleted,
+  bonusRekebots,
+  isSignedIn,
+  leaderboardSyncStatus,
+  onRestart,
+  onMainMenu,
+  onSignInAndSubmit,
+}: GameOverModalProps) {
+  const { t, languageMeta } = useLanguage();
+  return (
+    <div className="absolute inset-0 z-30 flex items-center justify-center bg-black/60 p-3.5 overflow-y-auto">
+      <div
+        role="dialog"
+        aria-modal="true"
+        aria-label={t.runEnded}
+        dir={languageMeta.dir}
+        className="w-full max-w-md rounded-3xl bg-[#261409] border-2 border-[#f59e0b] p-6 shadow-2xl"
+      >
+        <div className="text-center mb-4">
+          <div className="text-xs uppercase tracking-widest font-bold text-[#f87171]">{t.runEnded}</div>
+          <h2 className="font-laser uppercase text-2xl sm:text-3xl text-[#fde047] mt-0.5">
+            {finalStats.score >= profile.bestScore && finalStats.score > 0
+              ? t.newPersonalBest
+              : t.bunaSpilled}
+          </h2>
+        </div>
+
+        {/* Confirmed Scoring Formula Breakdown */}
+        <div className="rounded-2xl bg-[#1a0d05] border border-[#92400e]/70 p-4 mb-4">
+          <div className="text-center mb-3">
+            <div className="text-[11px] uppercase tracking-wider font-bold text-[#fcd34d]/80">
+              {t.finalScore}
+            </div>
+            <div data-testid="results-final-score" className="text-4xl font-extrabold tracking-tight tabular-nums text-[#fff8eb]">
+              {finalStats.score}
+            </div>
+          </div>
+
+          <div className="grid grid-cols-3 gap-2 pt-3 border-t border-[#78350f]/60 text-center">
+            <div>
+              <div className="text-[10px] uppercase text-[#fde68a]/70 font-bold">{t.distance}</div>
+              <div className="text-base font-bold tabular-nums text-[#fef3c7]">{finalStats.distance}m</div>
+            </div>
+            <div>
+              <div className="text-[10px] uppercase text-[#fde68a]/70 font-bold flex items-center justify-center gap-1">
+                <SiniSvgIcon className="w-3.5 h-3.5" /> {t.sini}
+              </div>
+              <div className="text-base font-bold tabular-nums text-[#facc15]">{finalStats.coinsCollected}</div>
+            </div>
+            <div>
+              <div className="text-[10px] uppercase text-[#6ee7b7]/80 font-bold flex items-center justify-center gap-1">
+                <RekebotSvgIcon className="w-3.5 h-3.5" /> {t.rekebots}
+              </div>
+              <div className="text-base font-bold tabular-nums text-[#6ee7b7]">{finalStats.rekebotsCollected}</div>
+            </div>
+          </div>
+        </div>
+
+        {/* Newly Completed Missions */}
+        {(newlyCompleted.length > 0 || bonusRekebots > 0) && (
+          <div className="rounded-2xl bg-[#14532d]/60 border border-[#4ade80]/50 p-3 mb-4">
+            <div className="text-xs font-bold text-[#86efac] flex items-center gap-1.5 mb-1">
+              <CheckCircle2 className="w-4 h-4" />
+              {t.missionsCompleted}
+            </div>
+            {newlyCompleted.map((m) => (
+              <div key={m.id} className="flex items-center justify-between text-xs text-[#dcfce7]">
+                <span>{m.title}</span>
+                <span className="font-bold text-[#4ade80]">{t.completed}</span>
+              </div>
+            ))}
+            {bonusRekebots > 0 && (
+              <div
+                data-testid="results-set-reward"
+                className="mt-2 pt-2 border-t border-[#4ade80]/30 flex items-center justify-between gap-2 text-xs font-bold text-[#fde047]"
+              >
+                <span className="flex items-center gap-1.5">
+                  <RekebotSvgIcon className="w-4 h-4 shrink-0 drop-shadow-[0_0_5px_rgba(251,191,36,0.7)]" />
+                  {t.setComplete}
+                </span>
+                <span className="tabular-nums">+{bonusRekebots} {t.rekebots} · +1x {t.multiplier}</span>
+              </div>
+            )}
+          </div>
+        )}
+
+        {/* Competitive Status */}
+        <div className="text-center text-xs mb-4">
+          {isSignedIn ? (
+            <span className="text-[#86efac] font-semibold">
+              {leaderboardSyncStatus === 'saving'
+                ? t.syncSaving
+                : leaderboardSyncStatus === 'saved'
+                  ? t.syncSaved
+                  : leaderboardSyncStatus === 'error'
+                    ? t.syncError
+                    : `${t.personalBest}: ${profile.bestScore}`}
+            </span>
+          ) : (
+            <button
+              type="button"
+              onClick={onSignInAndSubmit}
+              className="inline-flex items-center gap-1.5 text-[#38bdf8] hover:underline font-bold cursor-pointer"
+            >
+              <TelegramSvgIcon className="w-4 h-4 shrink-0" />
+              {t.signInToPostScore}
+            </button>
+          )}
+        </div>
+
+        <div className="flex gap-2.5">
+          <button
+            type="button"
+            data-start="true"
+            onClick={onRestart}
+            className="flex-1 py-3 rounded-xl bg-[#f59e0b] hover:bg-[#fbbf24] text-[#231208] font-laser uppercase text-lg leading-none flex items-center justify-center gap-2 cursor-pointer"
+          >
+            <RotateCcw className="w-5 h-5" />
+            {t.runAgain}
+          </button>
+          <button
+            type="button"
+            onClick={onMainMenu}
+            className="px-4 py-3 rounded-xl bg-[#1a0d05] hover:bg-[#2b1609] border border-[#78350f] text-[#fde68a] font-bold text-sm flex items-center justify-center gap-1.5 cursor-pointer"
+          >
+            <Home className="w-4 h-4" />
+            {t.menu}
+          </button>
+        </div>
+      </div>
+    </div>
+  );
+}
+
+interface MissionsModalProps {
+  profile: PlayerProfile;
+  onClose: () => void;
+}
+
+export function MissionsModal({ profile, onClose }: MissionsModalProps) {
+  const { t, languageMeta } = useLanguage();
+  const mult = getMultiplierForCompletedMissions(profile.completedMissionIds);
+  const completedCount = profile.completedMissionIds.length;
+  const activeSet = getActiveMissionSet(profile.completedMissionIds);
+
+  return (
+    <div className="absolute inset-0 z-30 flex items-center justify-center bg-black/60 p-3.5">
+      <div
+        role="dialog"
+        aria-modal="true"
+        aria-label={t.missions}
+        dir={languageMeta.dir}
+        className="w-full max-w-lg max-h-[88%] flex flex-col rounded-3xl bg-[#261409] border-2 border-[#f59e0b] p-5 shadow-2xl"
+      >
+        <div className="flex items-center justify-between mb-3">
+          <div className="flex items-center gap-2">
+            <Award className="w-6 h-6 text-[#facc15]" />
+            <div>
+              <h2 className="font-laser uppercase text-2xl text-[#fde047] leading-tight">{t.missionsTitle}</h2>
+              <p data-testid="missions-subtitle" className="text-xs text-[#fde68a]/80">
+                {t.multiplierLevel}: <strong className="text-[#4ade80]">x{mult}</strong> · {t.setLabel}{' '}
+                {activeSet.setNumber}
+              </p>
+            </div>
+          </div>
+          <button
+            type="button"
+            aria-label={t.close}
+            onClick={onClose}
+            className="w-9 h-9 rounded-xl bg-[#1a0d05] border border-[#78350f] flex items-center justify-center text-[#fde68a] cursor-pointer"
+          >
+            <X className="w-4 h-4" />
+          </button>
+        </div>
+
+        <div
+          data-testid="missions-set-reward-banner"
+          className="mb-3 rounded-2xl bg-[#1a0d05] border border-[#f59e0b]/45 px-3.5 py-2.5 flex items-center justify-between gap-3 shrink-0"
+        >
+          <div className="flex items-center gap-2.5 min-w-0">
+            <div className="w-9 h-9 rounded-xl bg-[#261409] border border-[#f59e0b]/45 flex items-center justify-center shrink-0">
+              <RekebotSvgIcon className="w-5 h-5 drop-shadow-[0_0_6px_rgba(251,191,36,0.75)]" />
+            </div>
+            <div className="min-w-0">
+              <div className="text-[11px] uppercase tracking-wider font-bold text-[#fcd34d]">
+                {t.setReward}
+              </div>
+              <p className="text-xs text-[#fde68a]/80 truncate">
+                {t.finishAllMissions}
+              </p>
+            </div>
+          </div>
+        </div>
+
+        <div data-testid="missions-list" className="overflow-y-auto space-y-2.5 pr-1">
+          {activeSet.missions.map((m) => {
+            const done = profile.completedMissionIds.includes(m.id);
+            const val = done ? m.target : profile.missionStats[m.statKey];
+            const pct = Math.min(100, Math.round((val / m.target) * 100));
+            return (
+              <div
+                key={m.id}
+                data-testid={`mission-card-${m.id}`}
+                className={`rounded-2xl p-3.5 border ${
+                  done ? 'bg-[#14532d]/45 border-[#4ade80]/60' : 'bg-[#1a0d05] border-[#78350f]'
+                }`}
+              >
+                <div className="flex items-center justify-between gap-2 mb-1">
+                  <div className="font-bold text-sm text-[#fff8eb] flex items-center gap-1.5">
+                    {done && <CheckCircle2 className="w-4 h-4 text-[#4ade80]" />}
+                    {m.title}
+                  </div>
+                  <div
+                    className={`text-xs font-bold tabular-nums ${
+                      done ? 'text-[#4ade80]' : 'text-[#fde68a]/70'
+                    }`}
+                  >
+                    {done ? t.completed : `${pct}%`}
+                  </div>
+                </div>
+                <p className="text-xs text-[#fde68a]/75 mb-2">{m.description}</p>
+                <div className="flex items-center gap-2">
+                  <div className="flex-1 h-2 rounded-full bg-[#0f0703] overflow-hidden">
+                    <div
+                      className={`h-full ${done ? 'bg-[#4ade80]' : 'bg-[#f59e0b]'}`}
+                      style={{ width: `${pct}%` }}
+                    />
+                  </div>
+                  <span className="text-[11px] font-bold tabular-nums text-[#fef3c7]">
+                    {Math.min(val, m.target)}/{m.target}
+                  </span>
+                </div>
+              </div>
+            );
+          })}
+        </div>
+
+        <div
+          data-testid="missions-footer"
+          className="pt-3 mt-3 border-t border-[#78350f] flex items-center justify-center text-xs text-[#fde68a]"
+        >
+          <span>
+            {t.setLabel} {activeSet.setNumber}: {activeSet.setCompletedCount}/{activeSet.missions.length} · {t.completedLabel}:{' '}
+            {completedCount}
+          </span>
+        </div>
+      </div>
+    </div>
+  );
+}
+
+interface LeaderboardModalProps {
+  entries: LeaderboardEntry[];
+  loading: boolean;
+  error: string | null;
+  profile: PlayerProfile;
+  isSignedIn: boolean;
+  onSignIn: () => void;
+  onRefresh: () => void;
+  onClose: () => void;
+}
+
+export function LeaderboardModal({
+  entries,
+  loading,
+  error,
+  profile,
+  isSignedIn,
+  onSignIn,
+  onRefresh,
+  onClose,
+}: LeaderboardModalProps) {
+  const { t, languageMeta } = useLanguage();
+  return (
+    <div className="absolute inset-0 z-30 flex items-center justify-center bg-black/60 p-3.5">
+      <div
+        role="dialog"
+        aria-modal="true"
+        aria-label={t.leaderboardTitle}
+        dir={languageMeta.dir}
+        className="w-full max-w-lg max-h-[88%] flex flex-col rounded-3xl bg-[#261409] border-2 border-[#16a34a] p-5 shadow-2xl"
+      >
+        <div className="flex items-center justify-between mb-3">
+          <div className="flex items-center gap-2">
+            <Trophy className="w-6 h-6 text-[#4ade80]" />
+            <div>
+              <h2 className="font-laser uppercase text-xl sm:text-2xl text-[#fef3c7] leading-tight">
+                {t.leaderboardTitle}
+              </h2>
+              <p className="text-xs text-[#86efac]">
+                {formatText(t.leaderboardSub, { score: profile.bestScore })}
+              </p>
+            </div>
+          </div>
+          <button
+            type="button"
+            aria-label={t.close}
+            onClick={onClose}
+            className="w-9 h-9 rounded-xl bg-[#1a0d05] border border-[#78350f] flex items-center justify-center text-[#fde68a] cursor-pointer"
+          >
+            <X className="w-4 h-4" />
+          </button>
+        </div>
+
+        {!isSignedIn && (
+          <div className="mb-3 p-3 rounded-2xl bg-[#1a0d05] border border-[#38bdf8]/60 flex items-center justify-between gap-3">
+            <span className="text-xs text-[#e0f2fe]">
+              {t.signInToSync}
+            </span>
+            <button
+              type="button"
+              onClick={onSignIn}
+              className="px-3 py-1.5 rounded-lg bg-[#229ED9] hover:bg-[#38bdf8] text-white text-xs font-bold shrink-0 flex items-center gap-1.5 cursor-pointer"
+            >
+              <TelegramSvgIcon className="w-3.5 h-3.5" />
+              <span>{t.signIn}</span>
+            </button>
+          </div>
+        )}
+
+        <div className="overflow-y-auto flex-1 space-y-2 pr-1">
+          {loading ? (
+            <div className="py-10 text-center text-sm text-[#fde68a]">{t.loadingRankings}</div>
+          ) : error ? (
+            <div className="py-8 text-center text-xs text-[#fca5a5]">
+              <p className="mb-3">{error}</p>
+              <button
+                type="button"
+                onClick={onRefresh}
+                className="px-4 py-2 rounded-xl bg-[#381d0e] text-[#fde68a] font-bold cursor-pointer"
+              >
+                {t.retry}
+              </button>
+            </div>
+          ) : entries.length === 0 ? (
+            <div className="py-10 text-center text-sm text-[#fde68a]/80">
+              {t.noOnlineRuns}
+            </div>
+          ) : (
+            entries.map((entry, idx) => {
+              const isMe = entry.userId === profile.uid;
+              return (
+                <div
+                  key={entry.userId}
+                  className={`flex items-center justify-between gap-3 px-3.5 py-2.5 rounded-2xl border ${
+                    isMe
+                      ? 'bg-[#14532d]/60 border-[#4ade80]'
+                      : 'bg-[#1a0d05] border-[#78350f]/70'
+                  }`}
+                >
+                  <div className="flex items-center gap-3 min-w-0">
+                    <span
+                      className={`w-7 h-7 rounded-lg flex items-center justify-center text-xs font-extrabold tabular-nums ${
+                        idx === 0
+                          ? 'bg-[#facc15] text-[#231208]'
+                          : idx === 1
+                            ? 'bg-[#e2e8f0] text-[#0f172a]'
+                            : idx === 2
+                              ? 'bg-[#d97706] text-[#fff8eb]'
+                              : 'bg-[#2c180b] text-[#fde68a]'
+                      }`}
+                    >
+                      {idx + 1}
+                    </span>
+                    <div className="min-w-0">
+                      <div className="text-sm font-bold text-[#fff8eb] truncate">
+                        {entry.runnerName}
+                      </div>
+                      <div className="text-[11px] text-[#fde68a]/70 tabular-nums">
+                        {entry.distance}m · {entry.sini} {t.sini} · {entry.rekebots} {t.rekebots}
+                      </div>
+                    </div>
+                  </div>
+                  <div className="text-lg font-extrabold tracking-tight tabular-nums text-[#fde047]">
+                    {entry.score}
+                  </div>
+                </div>
+              );
+            })
+          )}
+        </div>
+      </div>
+    </div>
+  );
+}
+
+interface SettingsModalProps {
+  muted: boolean;
+  sfxVolume: number;
+  musicStatus: MusicSlotStatus;
+  onToggleMute: () => void;
+  onSfxVolumeChange: (v: number) => void;
+  onMusicVolumeChange: (v: number) => void;
+  onLoadMusicFile: (file: File) => void;
+  onLoadMusicUrl: (url: string) => void;
+  onClearMusic: () => void;
+  onResetProgress: () => Promise<void>;
+  onClose: () => void;
+}
+
+export function SettingsModal({
+  muted,
+  sfxVolume,
+  musicStatus,
+  onToggleMute,
+  onSfxVolumeChange,
+  onMusicVolumeChange,
+  onLoadMusicFile,
+  onLoadMusicUrl,
+  onClearMusic,
+  onResetProgress,
+  onClose,
+}: SettingsModalProps) {
+  const { language, languageMeta, t, setLanguage } = useLanguage();
+  const [urlInput, setUrlInput] = useState('');
+  const [confirmReset, setConfirmReset] = useState(false);
+  const [resetBusy, setResetBusy] = useState(false);
+  const [resetMessage, setResetMessage] = useState<'success' | 'error' | null>(null);
+
+  const handleConfirmReset = async () => {
+    setResetBusy(true);
+    setResetMessage(null);
+    try {
+      await onResetProgress();
+      setConfirmReset(false);
+      setResetMessage('success');
+    } catch {
+      setResetMessage('error');
+    } finally {
+      setResetBusy(false);
+    }
+  };
+
+  return (
+    <div className="absolute inset-0 z-30 flex items-center justify-center bg-black/60 p-3.5">
+      <div
+        role="dialog"
+        aria-modal="true"
+        aria-label={t.settings}
+        dir={languageMeta.dir}
+        className="w-full max-w-md max-h-[88%] overflow-y-auto rounded-3xl bg-[#261409] border-2 border-[#f59e0b] p-5 shadow-2xl"
+      >
+        <div className="flex items-center justify-between mb-4">
+          <div className="flex items-center gap-2">
+            <Settings className="w-5 h-5 text-[#facc15]" />
+            <h2 className="font-laser uppercase text-2xl text-[#fde047]">{t.settingsTitle}</h2>
+          </div>
+          <button
+            type="button"
+            aria-label={t.close}
+            onClick={onClose}
+            className="w-9 h-9 rounded-xl bg-[#1a0d05] border border-[#78350f] flex items-center justify-center text-[#fde68a] cursor-pointer"
+          >
+            <X className="w-4 h-4" />
+          </button>
+        </div>
+
+        <div className="space-y-4">
+          {/* Language Selection */}
+          <div
+            data-testid="language-picker"
+            className="bg-[#1a0d05] border border-[#78350f] rounded-2xl p-3 space-y-2.5"
+          >
+            <div className="flex items-center justify-between gap-2">
+              <span className="text-sm font-bold text-[#fef3c7] flex items-center gap-1.5">
+                <Globe className="w-4 h-4 text-[#facc15] shrink-0" />
+                <span>{t.languageLabel}</span>
+              </span>
+              <span className="text-xs font-semibold text-[#fde68a]/85 flex items-center gap-1">
+                <span aria-hidden="true">{languageMeta.flag}</span>
+                <span>{languageMeta.label}</span>
+              </span>
+            </div>
+
+            <div className="grid grid-cols-2 gap-2">
+              {LANGUAGE_OPTIONS.map((opt, idx) => {
+                const isSelected = language === opt.code;
+                const isOddLast =
+                  LANGUAGE_OPTIONS.length % 2 === 1 && idx === LANGUAGE_OPTIONS.length - 1;
+                return (
+                  <button
+                    key={opt.code}
+                    type="button"
+                    data-testid={`language-option-${opt.code}`}
+                    aria-pressed={isSelected}
+                    onClick={() => setLanguage(opt.code)}
+                    className={`flex items-center gap-2 px-3 py-2 rounded-xl border text-xs font-bold transition-colors cursor-pointer ${
+                      isOddLast ? 'col-span-2 justify-center' : ''
+                    } ${
+                      isSelected
+                        ? 'bg-[#3a1d0d] border-[#facc15] text-[#fde047] shadow-[0_0_0_1px_rgba(250,204,21,0.35)]'
+                        : 'bg-[#261409] hover:bg-[#331a0c] border-[#78350f] text-[#fef3c7]'
+                    }`}
+                  >
+                    <span className="text-base leading-none shrink-0" aria-hidden="true">
+                      {opt.flag}
+                    </span>
+                    <span className="truncate">{opt.label}</span>
+                  </button>
+                );
+              })}
+            </div>
+          </div>
+
+          <div className="flex items-center justify-between bg-[#1a0d05] border border-[#78350f] rounded-2xl p-3">
+            <span className="text-sm font-bold text-[#fef3c7]">{t.masterAudio}</span>
+            <button
+              type="button"
+              onClick={onToggleMute}
+              className={`px-3.5 py-1.5 rounded-lg text-xs font-bold cursor-pointer ${
+                muted ? 'bg-[#991b1b] text-white' : 'bg-[#15803d] text-white'
+              }`}
+            >
+              {muted ? t.muted : t.active}
+            </button>
+          </div>
+
+          <div className="bg-[#1a0d05] border border-[#78350f] rounded-2xl p-3">
+            <label htmlFor="sfx-vol" className="flex justify-between text-xs font-bold text-[#fde68a] mb-1.5">
+              <span>{t.spatialSfxVolume}</span>
+              <span className="tabular-nums">{Math.round(sfxVolume * 100)}%</span>
+            </label>
+            <input
+              id="sfx-vol"
+              type="range"
+              min={0}
+              max={1}
+              step={0.05}
+              value={sfxVolume}
+              onChange={(e) => onSfxVolumeChange(Number(e.target.value))}
+              className="w-full accent-[#f59e0b]"
+            />
+          </div>
+
+          {/* Official Soundtrack Integration Slot (Section 10.3) */}
+          <div className="bg-[#1a0d05] border border-[#92400e] rounded-2xl p-3.5 space-y-2.5">
+            <div className="text-xs font-bold text-[#fde047] flex items-center gap-1.5">
+              <Music className="w-3.5 h-3.5" />
+              <span>{t.soundtrackSlotTitle}</span>
+            </div>
+            <p className="text-[11px] text-[#fde68a]/75">
+              {t.soundtrackSlotHint}{' '}
+              <code dir="ltr">window.BunaBoltAudio.registerSoundtrack(url)</code>.
+            </p>
+
+            {musicStatus.loaded ? (
+              <div className="flex items-center justify-between gap-2 bg-[#261409] rounded-xl px-3 py-2 border border-[#15803d]">
+                <span className="text-xs font-bold text-[#86efac] truncate">{musicStatus.label}</span>
+                <button
+                  type="button"
+                  onClick={onClearMusic}
+                  className="text-xs font-bold text-[#fca5a5] hover:underline cursor-pointer"
+                >
+                  {t.remove}
+                </button>
+              </div>
+            ) : (
+              <>
+                <label className="w-full py-2 px-3 rounded-xl bg-[#381d0e] hover:bg-[#4a2612] border border-[#d97706]/60 text-xs font-bold text-[#fef3c7] flex items-center justify-center gap-2 cursor-pointer">
+                  <Upload className="w-4 h-4" />
+                  <span>{t.selectSoundtrackFile}</span>
+                  <input
+                    type="file"
+                    accept="audio/*"
+                    className="hidden"
+                    onChange={(e) => {
+                      const file = e.target.files?.[0];
+                      if (file) onLoadMusicFile(file);
+                    }}
+                  />
+                </label>
+
+                <form
+                  className="flex gap-1.5"
+                  onSubmit={(e) => {
+                    e.preventDefault();
+                    if (urlInput.trim()) {
+                      onLoadMusicUrl(urlInput.trim());
+                      setUrlInput('');
+                    }
+                  }}
+                >
+                  <input
+                    type="url"
+                    value={urlInput}
+                    onChange={(e) => setUrlInput(e.target.value)}
+                    placeholder={t.pasteSoundtrackUrl}
+                    className="flex-1 px-2.5 py-1.5 rounded-lg bg-[#261409] border border-[#78350f] text-xs text-[#fff8eb]"
+                  />
+                  <button
+                    type="submit"
+                    className="px-3 py-1.5 rounded-lg bg-[#f59e0b] text-[#231208] text-xs font-bold cursor-pointer"
+                  >
+                    {t.load}
+                  </button>
+                </form>
+              </>
+            )}
+
+            <div>
+              <label htmlFor="music-vol" className="flex justify-between text-xs font-bold text-[#fde68a] mb-1">
+                <span>{t.musicVolume}</span>
+                <span className="tabular-nums">{Math.round(musicStatus.volume * 100)}%</span>
+              </label>
+              <input
+                id="music-vol"
+                type="range"
+                min={0}
+                max={1}
+                step={0.05}
+                value={musicStatus.volume}
+                onChange={(e) => onMusicVolumeChange(Number(e.target.value))}
+                className="w-full accent-[#16a34a]"
+              />
+            </div>
+          </div>
+
+          {/* Progress & Data Reset */}
+          <div className="bg-[#1a0d05] border border-[#991b1b]/70 rounded-2xl p-3.5 space-y-2.5">
+            <div className="text-xs font-bold text-[#fca5a5]">{t.progressAndData}</div>
+            <p className="text-[11px] text-[#fde68a]/75">
+              {t.resetWarningBody}
+            </p>
+
+            {resetMessage && (
+              <div
+                data-testid="reset-progress-status"
+                className="text-xs font-bold text-[#86efac]"
+              >
+                {resetMessage === 'success' ? t.resetSuccess : t.resetFailed}
+              </div>
+            )}
+
+            {!confirmReset ? (
+              <button
+                type="button"
+                data-testid="reset-progress-trigger"
+                onClick={() => {
+                  setResetMessage(null);
+                  setConfirmReset(true);
+                }}
+                className="w-full py-2 px-3 rounded-xl bg-[#7f1d1d]/80 hover:bg-[#991b1b] border border-[#ef4444]/60 text-xs font-bold text-[#fee2e2] flex items-center justify-center gap-1.5 cursor-pointer"
+              >
+                <Trash2 className="w-3.5 h-3.5" />
+                <span>{t.resetAllProgress}</span>
+              </button>
+            ) : (
+              <div className="space-y-2">
+                <div className="text-[11px] font-semibold text-[#fecaca]">
+                  {t.resetConfirmPrompt}
+                </div>
+                <div className="flex gap-2">
+                  <button
+                    type="button"
+                    data-testid="reset-progress-confirm"
+                    disabled={resetBusy}
+                    onClick={handleConfirmReset}
+                    className="flex-1 py-2 px-3 rounded-xl bg-[#dc2626] hover:bg-[#ef4444] disabled:opacity-60 text-xs font-bold text-white cursor-pointer"
+                  >
+                    {resetBusy ? t.resetting : t.confirmReset}
+                  </button>
+                  <button
+                    type="button"
+                    disabled={resetBusy}
+                    onClick={() => setConfirmReset(false)}
+                    className="px-3.5 py-2 rounded-xl bg-[#261409] hover:bg-[#381d0e] border border-[#78350f] text-xs font-bold text-[#fde68a] cursor-pointer"
+                  >
+                    {t.cancel}
+                  </button>
+                </div>
+              </div>
+            )}
+          </div>
+        </div>
+      </div>
+    </div>
+  );
+}
+
+interface MeModalProps {
+  profile: PlayerProfile;
+  onSelectRunner: (id: RunnerId) => void;
+  onPreviewRunner: (id: RunnerId) => void;
+  onUpgradePowerUp: (type: PowerUpType) => void;
+  onPurchaseSurpriseBox: () => SurpriseBoxReward | null;
+  onOpenShop: (currency: ShopCurrencyKind) => void;
+  onClose: () => void;
+}
+
+type MeTab = 'characters' | 'powerups' | 'surprise_box';
+
+type PurchasePromptTarget =
+  | {
+      kind: 'character';
+      runnerId: RunnerId;
+      name: string;
+      amharicTag: string;
+      shirtColor: number;
+      pantsColor: number;
+      accentColor: number;
+    }
+  | {
+      kind: 'powerup';
+      type: PowerUpType;
+      name: string;
+      amharic: string;
+      nextLevel: number;
+      currentDuration: number;
+      nextDuration: number;
+    };
+
+interface PurchasePromptState {
+  mode: 'confirm' | 'insufficient';
+  currency: ShopCurrencyKind;
+  cost: number;
+  currentBalance: number;
+  missing: number;
+  target: PurchasePromptTarget;
+}
+
+function toHexColor(num: number): string {
+  return `#${num.toString(16).padStart(6, '0')}`;
+}
+
+const POWERUPS_CONFIG: readonly {
+  type: PowerUpType;
+  name: string;
+  amharic: string;
+  tagline: string;
+}[] = [
+  {
+    type: 'buna_magnet',
+    name: 'Buna Magnet',
+    amharic: 'ቡና ማግኔት',
+    tagline: 'Draws all Sini cups across all 3 lanes automatically',
+  },
+  {
+    type: 'jebena_boost',
+    name: 'Jebena Nitro',
+    amharic: 'ጀበና ናይትሮ',
+    tagline: 'Invincible rocket propulsion smashing through obstacles',
+  },
+  {
+    type: 'teff_shield',
+    name: 'Gasha Shield',
+    amharic: 'የተፍ ጋሻ',
+    tagline: 'Blocks 1 obstacle crash without spilling your hot coffee',
+  },
+];
+
+function getRarityStyle(rarity: SurpriseBoxRarity) {
+  switch (rarity) {
+    case 'legendary':
+      return {
+        cardBorder: 'border-2 border-[#f59e0b] shadow-[0_0_35px_rgba(245,158,11,0.6)] ring-2 ring-[#fde047]/60',
+        badgeBg: 'bg-gradient-to-r from-[#b45309] to-[#d97706] text-[#fff8eb]',
+        glowText: 'text-[#fde047]',
+        label: 'LEGENDARY',
+      };
+    case 'epic':
+      return {
+        cardBorder: 'border-2 border-[#ec4899] shadow-[0_0_28px_rgba(236,72,153,0.5)]',
+        badgeBg: 'bg-[#be185d] text-white',
+        glowText: 'text-[#f472b6]',
+        label: 'EPIC',
+      };
+    case 'rare':
+      return {
+        cardBorder: 'border-2 border-[#a855f7] shadow-[0_0_24px_rgba(168,85,247,0.45)]',
+        badgeBg: 'bg-[#7e22ce] text-white',
+        glowText: 'text-[#c084fc]',
+        label: 'RARE',
+      };
+    case 'uncommon':
+      return {
+        cardBorder: 'border-2 border-[#38bdf8] shadow-[0_0_20px_rgba(56,189,248,0.35)]',
+        badgeBg: 'bg-[#0369a1] text-white',
+        glowText: 'text-[#7dd3fc]',
+        label: 'UNCOMMON',
+      };
+    default:
+      return {
+        cardBorder: 'border-2 border-[#d97706] shadow-[0_0_15px_rgba(217,119,6,0.25)]',
+        badgeBg: 'bg-[#78350f] text-[#fef3c7]',
+        glowText: 'text-[#fcd34d]',
+        label: 'COMMON',
+      };
+  }
+}
+
+const SURPRISE_BOX_TEASERS: readonly string[] = [
+  "Dare to peek? Even Auntie won't spoil this!",
+  "Shake it twice and hope it's not just steam.",
+  'One box stands between you and pure buna glory.',
+  "Spend 300 Sini. Pretend you're totally responsible.",
+];
+
+export function MeModal({
+  profile,
+  onSelectRunner,
+  onPreviewRunner,
+  onUpgradePowerUp,
+  onPurchaseSurpriseBox,
+  onOpenShop,
+  onClose,
+}: MeModalProps) {
+  const { t, languageMeta } = useLanguage();
+  const [activeTab, setActiveTab] = useState<MeTab>('characters');
+
+  const initialIndex = Math.max(
+    0,
+    RUNNER_CHARACTERS.findIndex((c) => c.id === profile.selectedRunner),
+  );
+  const [previewIndex, setPreviewIndex] = useState(initialIndex);
+  const [purchasePrompt, setPurchasePrompt] = useState<PurchasePromptState | null>(null);
+  const [promptClosing, setPromptClosing] = useState(false);
+  const promptCloseTimerRef = useRef<number | null>(null);
+  const swipeStartX = useRef<number | null>(null);
+  const swipeStartY = useRef<number | null>(null);
+
+  // Surprise Box interaction state
+  const [boxState, setBoxState] = useState<'idle' | 'opening' | 'reward'>('idle');
+  const [lastReward, setLastReward] = useState<SurpriseBoxReward | null>(null);
+  const [teaserIndex, setTeaserIndex] = useState(0);
+  const visitedSurpriseBoxRef = useRef(false);
+
+  const clearPromptTimer = () => {
+    if (promptCloseTimerRef.current !== null) {
+      window.clearTimeout(promptCloseTimerRef.current);
+      promptCloseTimerRef.current = null;
+    }
+  };
+
+  useEffect(() => clearPromptTimer, []);
+
+  const openPrompt = (prompt: PurchasePromptState) => {
+    clearPromptTimer();
+    setPromptClosing(false);
+    setPurchasePrompt(prompt);
+  };
+
+  const closePrompt = () => {
+    if (!purchasePrompt || promptClosing) return;
+    setPromptClosing(true);
+    clearPromptTimer();
+    promptCloseTimerRef.current = window.setTimeout(() => {
+      setPurchasePrompt(null);
+      setPromptClosing(false);
+      promptCloseTimerRef.current = null;
+    }, 140);
+  };
+
+  const rotateSurpriseBoxTeaser = () => {
+    if (!visitedSurpriseBoxRef.current) {
+      visitedSurpriseBoxRef.current = true;
+      setTeaserIndex(0);
+      return;
+    }
+    setTeaserIndex((prev) => {
+      const offset = 1 + Math.floor(Math.random() * (SURPRISE_BOX_TEASERS.length - 1));
+      return (prev + offset) % SURPRISE_BOX_TEASERS.length;
+    });
+  };
+
+  const char = RUNNER_CHARACTERS[previewIndex] ?? RUNNER_CHARACTERS[0];
+  const unlocked = profile.unlockedRunners.includes(char.id);
+  const selected = profile.selectedRunner === char.id;
+  const canAffordRunner = profile.totalSini >= char.costSini;
+  const missingSini = Math.max(0, char.costSini - profile.totalSini);
+
+  const stepCharacter = (delta: -1 | 1) => {
+    clearPromptTimer();
+    setPurchasePrompt(null);
+    setPromptClosing(false);
+    setPreviewIndex((prev) => (prev + delta + RUNNER_CHARACTERS.length) % RUNNER_CHARACTERS.length);
+  };
+
+  useEffect(() => {
+    if (activeTab === 'characters') {
+      onPreviewRunner(char.id);
+    }
+  }, [activeTab, char.id, onPreviewRunner]);
+
+  useEffect(() => {
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (purchasePrompt) {
+        if (e.code === 'Escape') {
+          e.preventDefault();
+          e.stopPropagation();
+          closePrompt();
+        }
+        return;
+      }
+      if (activeTab !== 'characters') return;
+      if (e.code === 'ArrowLeft') {
+        e.preventDefault();
+        stepCharacter(-1);
+      } else if (e.code === 'ArrowRight') {
+        e.preventDefault();
+        stepCharacter(1);
+      }
+    };
+    window.addEventListener('keydown', onKeyDown, true);
+    return () => window.removeEventListener('keydown', onKeyDown, true);
+  }, [activeTab, purchasePrompt, promptClosing]);
+
+  const handleOpenBox = () => {
+    if (profile.totalSini < SURPRISE_BOX_COST_SINI || boxState === 'opening') return;
+    audioManager.playMenuClick();
+    setBoxState('opening');
+    setLastReward(null);
+
+    window.setTimeout(() => {
+      const reward = onPurchaseSurpriseBox();
+      if (reward) {
+        setLastReward(reward);
+        setBoxState('reward');
+        audioManager.playIntroCelebrate();
+      } else {
+        setBoxState('idle');
+      }
+    }, 700);
+  };
+
+  return (
+    <div
+      role="dialog"
+      aria-modal="true"
+      aria-label={t.me}
+      data-testid="me-wardrobe-overlay"
+      onPointerDown={(e) => {
+        if (activeTab !== 'characters') return;
+        const target = e.target as HTMLElement | null;
+        if (target?.closest('button')) return;
+        swipeStartX.current = e.clientX;
+        swipeStartY.current = e.clientY;
+      }}
+      onPointerUp={(e) => {
+        if (activeTab !== 'characters') return;
+        if (swipeStartX.current === null || swipeStartY.current === null) return;
+        const dx = e.clientX - swipeStartX.current;
+        const dy = e.clientY - swipeStartY.current;
+        swipeStartX.current = null;
+        swipeStartY.current = null;
+        if (Math.abs(dx) >= 30 && Math.abs(dx) > Math.abs(dy)) {
+          stepCharacter(dx < 0 ? 1 : -1);
+        }
+      }}
+      onPointerCancel={() => {
+        swipeStartX.current = null;
+        swipeStartY.current = null;
+      }}
+      className="absolute inset-0 z-30 flex flex-col justify-between p-3 select-none"
+    >
+      {/* Top Header & Tab Submenu Bar */}
+      <div
+        dir={languageMeta.dir}
+        className="rounded-2xl bg-[#261409]/95 border-2 border-[#f59e0b]/85 p-2.5 sm:p-3 shadow-xl space-y-2 shrink-0"
+      >
+        <div className="flex items-center justify-between gap-2">
+          <div className="flex items-center gap-2 min-w-0">
+            <User className="w-5 h-5 text-[#facc15] shrink-0" />
+            <h2 className="font-laser uppercase text-xl text-[#fde047] leading-none">{t.meTitle}</h2>
+          </div>
+
+          <div className="flex items-center gap-2">
+            {/* Balance chips */}
+            <div className="flex items-center gap-1.5 px-2.5 py-1 rounded-xl bg-[#1a0d05] border border-[#78350f] text-xs font-bold text-[#fde047] tabular-nums">
+              <SiniSvgIcon className="w-3.5 h-3.5 shrink-0" />
+              <span data-testid="me-sini-count">{profile.totalSini}</span>
+            </div>
+            <div className="flex items-center gap-1.5 px-2.5 py-1 rounded-xl bg-[#1a0d05] border border-[#78350f] text-xs font-bold text-[#fbbf24] tabular-nums">
+              <RekebotSvgIcon className="w-3.5 h-3.5 shrink-0" />
+              <span data-testid="me-rekebot-count">{profile.totalRekebots}</span>
+            </div>
+
+            <button
+              type="button"
+              aria-label={t.close}
+              onClick={onClose}
+              className="w-8 h-8 rounded-xl bg-[#1a0d05] border border-[#78350f] flex items-center justify-center text-[#fde68a] hover:text-white shrink-0 cursor-pointer"
+            >
+              <X className="w-4 h-4" />
+            </button>
+          </div>
+        </div>
+
+        {/* Submenu Navigation Tabs */}
+        <div className="grid grid-cols-3 gap-1 p-1 rounded-xl bg-[#1a0d05]/90 border border-[#78350f]/80">
+          <button
+            type="button"
+            data-testid="me-tab-characters"
+            onClick={() => {
+              audioManager.playMenuClick();
+              setActiveTab('characters');
+            }}
+            className={`py-1.5 px-1 rounded-lg text-[10.5px] leading-tight font-bold flex flex-col items-center justify-center gap-0.5 text-center transition-all cursor-pointer ${
+              activeTab === 'characters'
+                ? 'bg-[#f59e0b] text-[#231208] shadow-md'
+                : 'text-[#fde68a]/75 hover:text-[#fde68a] hover:bg-[#2c1507]'
+            }`}
+          >
+            <User className="w-3.5 h-3.5 shrink-0" />
+            <span className="whitespace-normal break-words">{t.tabCharacters}</span>
+          </button>
+
+          <button
+            type="button"
+            data-testid="me-tab-powerups"
+            onClick={() => {
+              audioManager.playMenuClick();
+              setActiveTab('powerups');
+            }}
+            className={`py-1.5 px-1 rounded-lg text-[10.5px] leading-tight font-bold flex flex-col items-center justify-center gap-0.5 text-center transition-all cursor-pointer ${
+              activeTab === 'powerups'
+                ? 'bg-[#f59e0b] text-[#231208] shadow-md'
+                : 'text-[#fde68a]/75 hover:text-[#fde68a] hover:bg-[#2c1507]'
+            }`}
+          >
+            <Zap className="w-3.5 h-3.5 shrink-0" />
+            <span className="whitespace-normal break-words">{t.tabPowerUps}</span>
+          </button>
+
+          <button
+            type="button"
+            data-testid="me-tab-surprise-box"
+            onClick={() => {
+              audioManager.playMenuClick();
+              if (activeTab !== 'surprise_box') {
+                rotateSurpriseBoxTeaser();
+              }
+              setActiveTab('surprise_box');
+            }}
+            className={`py-1.5 px-1 rounded-lg text-[10.5px] leading-tight font-bold flex flex-col items-center justify-center gap-0.5 text-center transition-all cursor-pointer ${
+              activeTab === 'surprise_box'
+                ? 'bg-[#f59e0b] text-[#231208] shadow-md'
+                : 'text-[#fde68a]/75 hover:text-[#fde68a] hover:bg-[#2c1507]'
+            }`}
+          >
+            <Gift className="w-3.5 h-3.5 shrink-0" />
+            <span className="whitespace-normal break-words">{t.tabSurpriseBox}</span>
+          </button>
+        </div>
+      </div>
+
+      {/* SUBMENU 1: CHARACTERS (WARDROBE) */}
+      {activeTab === 'characters' && (
+        <>
+          {/* Center 3D Runner Stage with Prev / Next Navigation */}
+          <div
+            data-testid="me-swipe-stage"
+            className="flex-1 flex items-center justify-between pointer-events-none px-0.5"
+          >
+            <button
+              type="button"
+              data-testid="prev-runner-btn"
+              aria-label="Previous Character"
+              onClick={() => stepCharacter(-1)}
+              className="pointer-events-auto w-10 h-10 rounded-full bg-[#261409]/85 hover:bg-[#3a1d0d] border border-[#f59e0b]/70 flex items-center justify-center text-[#fde047] shadow-lg cursor-pointer"
+            >
+              <ChevronLeft className="w-5 h-5" />
+            </button>
+
+            <button
+              type="button"
+              data-testid="next-runner-btn"
+              aria-label="Next Character"
+              onClick={() => stepCharacter(1)}
+              className="pointer-events-auto w-10 h-10 rounded-full bg-[#261409]/85 hover:bg-[#3a1d0d] border border-[#f59e0b]/70 flex items-center justify-center text-[#fde047] shadow-lg cursor-pointer"
+            >
+              <ChevronRight className="w-5 h-5" />
+            </button>
+          </div>
+
+          {/* Bottom Runner Selector Card */}
+          <div
+            dir={languageMeta.dir}
+            className="rounded-2xl bg-[#261409]/95 border-2 border-[#f59e0b] p-3.5 shadow-2xl space-y-2.5 shrink-0"
+          >
+            <div className="flex items-center justify-between gap-2">
+              <div className="flex items-center gap-1.5">
+                {RUNNER_CHARACTERS.map((c, idx) => (
+                  <button
+                    key={c.id}
+                    type="button"
+                    aria-label={`Preview ${c.name}`}
+                    data-testid={`runner-dot-${c.id}`}
+                    onClick={() => {
+                      clearPromptTimer();
+                      setPurchasePrompt(null);
+                      setPromptClosing(false);
+                      setPreviewIndex(idx);
+                    }}
+                    className={`h-2 rounded-full transition-all cursor-pointer ${
+                      idx === previewIndex ? 'w-6 bg-[#facc15]' : 'w-2 bg-[#78350f] hover:bg-[#b45309]'
+                    }`}
+                  />
+                ))}
+              </div>
+              <span className="text-[10px] font-semibold text-[#fde68a]/75">
+                {formatText(t.swipeToBrowse, {
+                  current: previewIndex + 1,
+                  total: RUNNER_CHARACTERS.length,
+                })}
+              </span>
+            </div>
+
+            <div
+              data-testid={`runner-card-${char.id}`}
+              className="flex items-center justify-between gap-3"
+            >
+              <div className="flex items-center gap-2.5 min-w-0">
+                <svg
+                  viewBox="0 0 28 28"
+                  aria-hidden="true"
+                  className="w-10 h-10 rounded-xl shrink-0 border border-[#78350f]"
+                >
+                  <rect width="28" height="28" rx="6" fill={toHexColor(char.shirtColor)} />
+                  <rect x="0" y="18" width="28" height="10" fill={toHexColor(char.pantsColor)} />
+                  <rect x="0" y="13" width="28" height="5" fill={toHexColor(char.accentColor)} />
+                </svg>
+
+                <div className="min-w-0">
+                  <div className="flex items-center gap-1.5">
+                    <span
+                      data-testid="me-preview-name"
+                      className="font-laser text-xl text-[#fff8eb] leading-tight"
+                    >
+                      {char.name}
+                    </span>
+                    <span className="text-xs font-bold text-[#fde68a]/85">{char.amharicTag}</span>
+                  </div>
+                  <p className="text-[11px] text-[#fde68a]/80 leading-snug line-clamp-2">
+                    {char.tagline}
+                  </p>
+                  {!unlocked && !canAffordRunner && (
+                    <p className="text-[11px] font-semibold text-[#fca5a5] mt-0.5 tabular-nums">
+                      {formatText(t.needMoreSini, { count: missingSini })}
+                    </p>
+                  )}
+                </div>
+              </div>
+
+              {selected ? (
+                <span
+                  data-testid={`runner-status-${char.id}`}
+                  className="px-3.5 py-2 rounded-xl bg-[#f59e0b] text-[#231208] text-xs font-extrabold shrink-0"
+                >
+                  {t.active}
+                </span>
+              ) : unlocked ? (
+                <button
+                  type="button"
+                  data-testid={`select-runner-${char.id}`}
+                  onClick={() => {
+                    clearPromptTimer();
+                    setPurchasePrompt(null);
+                    setPromptClosing(false);
+                    onSelectRunner(char.id);
+                  }}
+                  className="px-3.5 py-2 rounded-xl bg-[#381d0e] hover:bg-[#4a2612] border border-[#d97706]/80 text-xs font-bold text-[#fef3c7] shrink-0 cursor-pointer"
+                >
+                  {t.select}
+                </button>
+              ) : (
+                <button
+                  type="button"
+                  data-testid={`unlock-runner-${char.id}`}
+                  onClick={() => {
+                    audioManager.playMenuClick();
+                    openPrompt({
+                      mode: canAffordRunner ? 'confirm' : 'insufficient',
+                      currency: 'sini',
+                      cost: char.costSini,
+                      currentBalance: profile.totalSini,
+                      missing: missingSini,
+                      target: {
+                        kind: 'character',
+                        runnerId: char.id,
+                        name: char.name,
+                        amharicTag: char.amharicTag,
+                        shirtColor: char.shirtColor,
+                        pantsColor: char.pantsColor,
+                        accentColor: char.accentColor,
+                      },
+                    });
+                  }}
+                  className={`px-3.5 py-2 rounded-xl text-xs font-bold shrink-0 flex items-center gap-1 cursor-pointer transition-colors ${
+                    canAffordRunner
+                      ? 'bg-[#15803d] hover:bg-[#16a34a] border border-[#4ade80]/60 text-white'
+                      : 'bg-[#292524] hover:bg-[#3a3432] border border-[#78350f]/80 text-[#fde68a]/85'
+                  }`}
+                >
+                  <Lock className="w-3 h-3" />
+                  <span>{char.costSini} {t.sini}</span>
+                </button>
+              )}
+            </div>
+          </div>
+        </>
+      )}
+
+      {/* SUBMENU 2: POWER-UP UPGRADES */}
+      {activeTab === 'powerups' && (
+        <div
+          dir={languageMeta.dir}
+          className="flex-1 my-2 overflow-y-auto rounded-2xl bg-[#261409]/95 border-2 border-[#f59e0b]/85 p-3 shadow-2xl flex flex-col justify-between gap-2.5"
+        >
+          <div className="space-y-1">
+            <h3 className="font-laser uppercase text-base text-[#fde047] leading-none">
+              {t.tabPowerUps}
+            </h3>
+            <p className="text-[11px] text-[#fde68a]/75 leading-tight">
+              Upgrade durations to maximize your survival and Sini harvesting across Addis.
+            </p>
+          </div>
+
+          <div className="space-y-2.5 flex-1 overflow-y-auto pr-0.5">
+            {POWERUPS_CONFIG.map((item) => {
+              const currentLvl = profile.powerUpLevels?.[item.type] ?? 0;
+              const currentDur = getPowerUpDuration(item.type, currentLvl);
+              const isMax = currentLvl >= POWERUP_MAX_LEVEL;
+              const cost = getPowerUpUpgradeCost(currentLvl);
+              const canAfford = cost !== null && profile.totalSini >= cost;
+              const bonusStep = POWERUP_STEP_BONUS[item.type];
+
+              return (
+                <div
+                  key={item.type}
+                  data-testid={`powerup-card-${item.type}`}
+                  className="rounded-xl bg-[#1a0d05] border border-[#78350f] p-3 space-y-2"
+                >
+                  <div className="flex items-center justify-between gap-2">
+                    <div className="flex items-center gap-2.5 min-w-0">
+                      <div className="w-10 h-10 rounded-xl bg-[#261409] border border-[#d97706]/70 flex items-center justify-center shrink-0">
+                        <PowerUpSvgIcon type={item.type} className="w-6 h-6" />
+                      </div>
+                      <div className="min-w-0">
+                        <div className="flex items-center gap-1.5">
+                          <span className="font-laser text-sm text-[#fff8eb]">{item.name}</span>
+                          <span className="text-[11px] font-bold text-[#fde68a]/75">{item.amharic}</span>
+                        </div>
+                        <p className="text-[10px] text-[#fde68a]/70 line-clamp-1">{item.tagline}</p>
+                      </div>
+                    </div>
+
+                    <span className="hidden text-xs font-extrabold text-[#fde047] tabular-nums shrink-0">
+                      {isMax ? t.maxLevel : formatText(t.levelLabel, { lvl: currentLvl })}
+                    </span>
+                  </div>
+
+                  {/* Level Pips */}
+                  <div className="space-y-1">
+                    <div className="flex items-center gap-1">
+                      {Array.from({ length: POWERUP_MAX_LEVEL }, (_, i) => (
+                        <div
+                          key={i}
+                          className={`h-2 rounded-full flex-1 transition-all ${
+                            i < currentLvl
+                              ? 'bg-[#facc15] shadow-[0_0_6px_rgba(250,204,21,0.6)]'
+                              : 'bg-[#3b1c0b] border border-[#78350f]/60'
+                          }`}
+                        />
+                      ))}
+                    </div>
+
+                    <div className="flex items-center justify-between text-[11px] text-[#fde68a]/80 tabular-nums">
+                      <span className="font-baltime text-[12.1px] leading-tight text-[#fde047]">
+                        Duration: {currentDur.toFixed(1)}s
+                      </span>
+                      {!isMax && (
+                        <span className="text-[#4ade80] font-semibold">
+                          +{bonusStep}s
+                        </span>
+                      )}
+                    </div>
+                  </div>
+
+                  {/* Upgrade Action */}
+                  <div className="pt-0.5 flex justify-end">
+                    {isMax ? (
+                      <span className="px-3.5 py-1.5 rounded-xl bg-[#292524] border border-[#57534e]/50 text-xs font-bold text-[#a8a29e]">
+                        {t.maxLevel}
+                      </span>
+                    ) : (
+                      <button
+                        type="button"
+                        data-testid={`upgrade-powerup-${item.type}`}
+                        onClick={() => {
+                          if (cost === null) return;
+                          audioManager.playMenuClick();
+                          const nextDuration = getPowerUpDuration(item.type, currentLvl + 1);
+                          openPrompt({
+                            mode: canAfford ? 'confirm' : 'insufficient',
+                            currency: 'sini',
+                            cost,
+                            currentBalance: profile.totalSini,
+                            missing: Math.max(0, cost - profile.totalSini),
+                            target: {
+                              kind: 'powerup',
+                              type: item.type,
+                              name: item.name,
+                              amharic: item.amharic,
+                              nextLevel: currentLvl + 1,
+                              currentDuration: currentDur,
+                              nextDuration,
+                            },
+                          });
+                        }}
+                        className={`px-3.5 py-1.5 rounded-xl text-xs font-bold flex items-center gap-1.5 transition-all cursor-pointer ${
+                          canAfford
+                            ? 'bg-[#15803d] hover:bg-[#16a34a] border border-[#4ade80]/60 text-white shadow-md'
+                            : 'bg-[#292524] hover:bg-[#3a3432] border border-[#78350f]/80 text-[#fde68a]/85'
+                        }`}
+                      >
+                        <Zap className="w-3 h-3 text-[#fde047]" />
+                        <span>{t.upgrade}</span>
+                        <span className="inline-flex items-center gap-1 font-extrabold text-[#fde047] tabular-nums">
+                          <SiniSvgIcon className="w-3.5 h-3.5" />
+                          <span>{cost}</span>
+                        </span>
+                      </button>
+                    )}
+                  </div>
+                </div>
+              );
+            })}
+          </div>
+        </div>
+      )}
+
+      {/* SUBMENU 3: SURPRISE BOX (300 SINI) */}
+      {activeTab === 'surprise_box' && (
+        <div
+          dir={languageMeta.dir}
+          className="flex-1 my-2 rounded-2xl bg-[#261409]/95 border-2 border-[#f59e0b]/85 p-3.5 shadow-2xl flex flex-col items-center justify-between gap-3 text-center"
+        >
+          {/* Header & Loot Teaser */}
+          <div className="space-y-1 w-full">
+            <div className="flex items-center justify-center gap-2">
+              <Gift className="w-5 h-5 text-[#facc15]" />
+              <h3 className="font-laser uppercase text-lg text-[#fde047] leading-none">
+                {t.tabSurpriseBox}
+              </h3>
+            </div>
+            <p className="text-xs text-[#fde68a]/90 font-medium">{t.surpriseBoxHint}</p>
+            <div
+              data-testid="surprise-box-teaser"
+              className="inline-flex items-center justify-center font-baltime text-[14px] leading-snug text-[#fde68a] px-3 py-1.5 rounded-lg bg-[#1a0d05] border border-[#78350f]"
+            >
+              {SURPRISE_BOX_TEASERS[teaserIndex]}
+            </div>
+          </div>
+
+          {/* Central Surprise Box Display */}
+          <div className="flex-1 flex flex-col items-center justify-center w-full px-2 py-1 min-h-[160px]">
+            {boxState === 'idle' && (
+              <div className="flex flex-col items-center gap-3">
+                {/* Glowing traditional Ethiopian Rekebot gift box */}
+                <div className="relative">
+                  <div className="absolute -inset-4 bg-gradient-to-r from-[#f59e0b]/20 via-[#ec4899]/20 to-[#a855f7]/20 rounded-full blur-xl animate-pulse" />
+                  <div className="relative w-28 h-28 rounded-2xl bg-gradient-to-br from-[#451a03] via-[#261409] to-[#1a0d05] border-2 border-[#f59e0b] shadow-[0_0_25px_rgba(245,158,11,0.4)] flex flex-col items-center justify-center p-2.5">
+                    <Gift className="w-12 h-12 text-[#fde047] drop-shadow-md" />
+                    <span className="font-laser text-[11px] text-[#fde047] uppercase mt-1">Addis Gift</span>
+                  </div>
+                </div>
+
+                <div className="text-[11px] text-[#fde68a]/85 font-semibold">
+                  Costs <span className="font-bold text-[#facc15] tabular-nums">300 {t.sini}</span>
+                </div>
+              </div>
+            )}
+
+            {boxState === 'opening' && (
+              <div className="flex flex-col items-center gap-3 animate-pulse">
+                <div className="relative">
+                  <div className="absolute -inset-6 bg-[#f59e0b]/30 rounded-full blur-2xl animate-ping" />
+                  <div className="relative w-28 h-28 rounded-2xl bg-[#451a03] border-2 border-[#facc15] shadow-[0_0_35px_rgba(250,204,21,0.8)] flex flex-col items-center justify-center p-2.5 animate-bounce">
+                    <Sparkles className="w-12 h-12 text-[#fde047] animate-spin" />
+                  </div>
+                </div>
+                <p className="font-laser uppercase text-sm text-[#fde047]">{t.opening}</p>
+              </div>
+            )}
+
+            {boxState === 'reward' && lastReward && (() => {
+              const rarityMeta = getRarityStyle(lastReward.rarity);
+              return (
+                <div
+                  data-testid="surprise-reward-card"
+                  className={`w-full max-w-[280px] p-4 rounded-2xl bg-[#1a0d05] ${rarityMeta.cardBorder} flex flex-col items-center gap-2.5 animate-in fade-in zoom-in duration-200`}
+                >
+                  <span className={`px-2.5 py-0.5 rounded-full text-[10px] font-extrabold uppercase tracking-wide ${rarityMeta.badgeBg}`}>
+                    {rarityMeta.label}
+                  </span>
+
+                  <div className="w-16 h-16 rounded-xl bg-[#261409] border border-[#78350f] flex items-center justify-center p-2">
+                    {lastReward.type === 'sini' ? (
+                      <SiniSvgIcon className="w-12 h-12" />
+                    ) : (
+                      <RekebotSvgIcon className="w-12 h-12" />
+                    )}
+                  </div>
+
+                  <div className="space-y-0.5">
+                    <div className={`font-laser text-2xl ${rarityMeta.glowText} tabular-nums leading-none`}>
+                      {lastReward.type === 'sini'
+                        ? `+${lastReward.amount} ${t.sini.toUpperCase()}`
+                        : `+${lastReward.amount} ${lastReward.amount > 1 ? t.rekebots.toUpperCase() : t.rekebot.toUpperCase()}`}
+                    </div>
+                    <p className="text-[10px] text-[#fde68a]/70">Reward deposited to your account</p>
+                  </div>
+                </div>
+              );
+            })()}
+          </div>
+
+          {/* Action Buttons */}
+          <div className="w-full space-y-2 pt-1">
+            {boxState === 'reward' ? (
+              <div className="flex gap-2 w-full">
+                <button
+                  type="button"
+                  data-testid="claim-reward-btn"
+                  onClick={() => {
+                    audioManager.playMenuClick();
+                    setBoxState('idle');
+                  }}
+                  className="flex-1 py-2.5 px-3 rounded-xl bg-[#f59e0b] hover:bg-[#fbbf24] text-[#231208] text-xs font-extrabold cursor-pointer shadow-lg"
+                >
+                  {t.claim}
+                </button>
+                <button
+                  type="button"
+                  data-testid="open-another-box-btn"
+                  disabled={profile.totalSini < SURPRISE_BOX_COST_SINI}
+                  onClick={handleOpenBox}
+                  className={`flex-1 py-2.5 px-3 rounded-xl text-xs font-bold flex items-center justify-center gap-1.5 ${
+                    profile.totalSini >= SURPRISE_BOX_COST_SINI
+                      ? 'bg-[#15803d] hover:bg-[#16a34a] border border-[#4ade80]/60 text-white cursor-pointer shadow-md'
+                      : 'bg-[#292524] border border-[#57534e]/60 text-[#a8a29e] opacity-75 cursor-not-allowed'
+                  }`}
+                >
+                  <Gift className="w-3.5 h-3.5" />
+                  <span>{t.openAnother}</span>
+                </button>
+              </div>
+            ) : (
+              <button
+                type="button"
+                data-testid="open-surprise-box-btn"
+                disabled={profile.totalSini < SURPRISE_BOX_COST_SINI || boxState === 'opening'}
+                onClick={handleOpenBox}
+                className={`w-full py-3 px-4 rounded-xl text-sm font-extrabold flex items-center justify-center gap-2 transition-all ${
+                  profile.totalSini >= SURPRISE_BOX_COST_SINI && boxState !== 'opening'
+                    ? 'bg-gradient-to-r from-[#d97706] via-[#f59e0b] to-[#fbbf24] hover:from-[#b45309] hover:to-[#f59e0b] text-[#231208] shadow-[0_0_20px_rgba(245,158,11,0.5)] cursor-pointer'
+                    : 'bg-[#292524] border border-[#57534e]/60 text-[#a8a29e] opacity-80 cursor-not-allowed'
+                }`}
+              >
+                <Gift className="w-4 h-4 shrink-0" />
+                <span>{boxState === 'opening' ? t.opening : t.openSurpriseBox}</span>
+                {profile.totalSini < SURPRISE_BOX_COST_SINI && (
+                  <span className="text-[11px] text-[#fca5a5] font-normal ml-1">
+                    ({formatText(t.needMoreSini, { count: SURPRISE_BOX_COST_SINI - profile.totalSini })})
+                  </span>
+                )}
+              </button>
+            )}
+          </div>
+        </div>
+      )}
+
+      {/* Centered Animated Purchase Confirmation & Insufficient-Balance Pop-up */}
+      {purchasePrompt && (() => {
+        const isConfirm = purchasePrompt.mode === 'confirm';
+        const isRekebot = purchasePrompt.currency === 'rekebot';
+        const currencyLabel = isRekebot
+          ? purchasePrompt.cost === 1
+            ? t.rekebot
+            : t.rekebots
+          : t.sini;
+        const missingCurrencyLabel = isRekebot
+          ? purchasePrompt.missing === 1
+            ? t.rekebot
+            : t.rekebots
+          : t.sini;
+        const itemLabel =
+          purchasePrompt.target.kind === 'character'
+            ? `${purchasePrompt.target.name} (${purchasePrompt.target.amharicTag})`
+            : purchasePrompt.target.name;
+
+        const handleConfirm = () => {
+          audioManager.playMenuClick();
+          if (purchasePrompt.target.kind === 'character') {
+            onSelectRunner(purchasePrompt.target.runnerId);
+          } else {
+            onUpgradePowerUp(purchasePrompt.target.type);
+          }
+          closePrompt();
+        };
+
+        const handleRedirectToShop = () => {
+          audioManager.playMenuClick();
+          const targetCurrency = purchasePrompt.currency;
+          clearPromptTimer();
+          setPurchasePrompt(null);
+          setPromptClosing(false);
+          onOpenShop(targetCurrency);
+        };
+
+        const handleCancel = () => {
+          audioManager.playMenuClick();
+          closePrompt();
+        };
+
+        return (
+          <div
+            data-testid={
+              isConfirm ? 'purchase-confirm-backdrop' : 'insufficient-funds-backdrop'
+            }
+            onClick={(e) => {
+              if (e.target === e.currentTarget) {
+                handleCancel();
+              }
+            }}
+            className={`absolute inset-0 z-40 flex items-center justify-center bg-black/75 p-4 ${
+              promptClosing ? 'animate-modal-backdrop-out' : 'animate-modal-backdrop-in'
+            }`}
+          >
+            <div
+              role="dialog"
+              aria-modal="true"
+              dir={languageMeta.dir}
+              data-testid={
+                isConfirm ? 'purchase-confirm-dialog' : 'insufficient-funds-dialog'
+              }
+              className={`w-full max-w-[310px] rounded-2xl bg-[#261409] border-2 ${
+                isConfirm ? 'border-[#f59e0b]' : 'border-[#fb923c]'
+              } p-4 shadow-[0_18px_45px_rgba(0,0,0,0.7)] space-y-3.5 text-center ${
+                promptClosing ? 'animate-modal-pop-out' : 'animate-modal-pop-in'
+              }`}
+            >
+              {/* Icon Badge */}
+              <div className="flex flex-col items-center gap-2">
+                <div
+                  className={`w-14 h-14 rounded-2xl bg-[#1a0d05] border-2 flex items-center justify-center shadow-inner ${
+                    isConfirm ? 'border-[#f59e0b]/80' : 'border-[#fb923c]/80'
+                  }`}
+                >
+                  {isConfirm ? (
+                    purchasePrompt.target.kind === 'character' ? (
+                      <svg
+                        viewBox="0 0 28 28"
+                        aria-hidden="true"
+                        className="w-10 h-10 rounded-lg border border-[#78350f]"
+                      >
+                        <rect width="28" height="28" rx="6" fill={toHexColor(purchasePrompt.target.shirtColor)} />
+                        <rect x="0" y="18" width="28" height="10" fill={toHexColor(purchasePrompt.target.pantsColor)} />
+                        <rect x="0" y="13" width="28" height="5" fill={toHexColor(purchasePrompt.target.accentColor)} />
+                      </svg>
+                    ) : (
+                      <PowerUpSvgIcon type={purchasePrompt.target.type} className="w-9 h-9" />
+                    )
+                  ) : isRekebot ? (
+                    <RekebotSvgIcon className="w-9 h-9" />
+                  ) : (
+                    <SiniSvgIcon className="w-9 h-9" />
+                  )}
+                </div>
+
+                <h3 className="font-laser uppercase text-xl leading-none text-[#fde047]">
+                  {isConfirm
+                    ? t.confirmPurchase
+                    : formatText(t.notEnoughCurrencyTitle, { currency: currencyLabel })}
+                </h3>
+              </div>
+
+              {/* Body Copy & Balance Summary */}
+              <div className="rounded-xl bg-[#1a0d05] border border-[#78350f] p-3 space-y-2">
+                {isConfirm ? (
+                  <>
+                    <p className="text-xs font-bold text-[#fef3c7] leading-snug">
+                      {purchasePrompt.target.kind === 'character'
+                        ? formatText(t.unlockPrompt, {
+                            name: purchasePrompt.target.name,
+                            tag: purchasePrompt.target.amharicTag,
+                            cost: purchasePrompt.cost,
+                          })
+                        : formatText(t.upgradePrompt, {
+                            name: purchasePrompt.target.name,
+                            level: purchasePrompt.target.nextLevel,
+                            cost: purchasePrompt.cost,
+                            currency: currencyLabel,
+                          })}
+                    </p>
+                    {purchasePrompt.target.kind === 'powerup' && (
+                      <div className="flex items-center justify-center gap-1.5 text-[11px] font-bold tabular-nums">
+                        <span className="font-baltime text-[#fde047]">
+                          {purchasePrompt.target.currentDuration.toFixed(1)}s
+                        </span>
+                        <span className="text-[#fde68a]/60">→</span>
+                        <span className="font-baltime text-[#4ade80]">
+                          {purchasePrompt.target.nextDuration.toFixed(1)}s
+                        </span>
+                      </div>
+                    )}
+                    <div className="flex items-center justify-center gap-1.5 text-[11px] font-semibold text-[#fde68a]/85 tabular-nums pt-0.5 border-t border-[#78350f]/50">
+                      {isRekebot ? (
+                        <RekebotSvgIcon className="w-3.5 h-3.5 shrink-0" />
+                      ) : (
+                        <SiniSvgIcon className="w-3.5 h-3.5 shrink-0" />
+                      )}
+                      <span>
+                        {formatText(t.remainingCurrencyBalance, {
+                          balance: purchasePrompt.currentBalance - purchasePrompt.cost,
+                          currency: currencyLabel,
+                        })}
+                      </span>
+                    </div>
+                  </>
+                ) : (
+                  <>
+                    <p className="text-xs font-semibold text-[#fef3c7] leading-snug">
+                      {formatText(t.notEnoughCurrencyBody, {
+                        missing: purchasePrompt.missing,
+                        currency: missingCurrencyLabel,
+                        item: itemLabel,
+                      })}
+                    </p>
+                    <div className="flex items-center justify-center gap-2 text-[11px] font-bold tabular-nums pt-1 border-t border-[#78350f]/50">
+                      <span className="text-[#fca5a5]">
+                        {formatText(t.needMoreCurrency, {
+                          count: purchasePrompt.missing,
+                          currency: missingCurrencyLabel,
+                        })}
+                      </span>
+                      <span className="text-[#fde68a]/40">·</span>
+                      <span className="inline-flex items-center gap-1 text-[#fde68a]/85">
+                        {isRekebot ? (
+                          <RekebotSvgIcon className="w-3.5 h-3.5 shrink-0" />
+                        ) : (
+                          <SiniSvgIcon className="w-3.5 h-3.5 shrink-0" />
+                        )}
+                        {purchasePrompt.currentBalance}/{purchasePrompt.cost}
+                      </span>
+                    </div>
+                  </>
+                )}
+              </div>
+
+              {/* Action Buttons */}
+              <div className="flex gap-2">
+                {isConfirm ? (
+                  <button
+                    type="button"
+                    data-testid="confirm-purchase-btn"
+                    onClick={handleConfirm}
+                    className="flex-1 py-2.5 px-3 rounded-xl bg-[#15803d] hover:bg-[#16a34a] active:scale-[0.98] border border-[#4ade80]/60 text-white text-xs font-extrabold cursor-pointer shadow-md"
+                  >
+                    {t.confirmPurchase}
+                  </button>
+                ) : (
+                  <button
+                    type="button"
+                    data-testid="insufficient-buy-btn"
+                    onClick={handleRedirectToShop}
+                    className="flex-1 py-2.5 px-3 rounded-xl bg-gradient-to-r from-[#0284c7] to-[#0ea5e9] hover:from-[#0369a1] hover:to-[#0284c7] active:scale-[0.98] border border-[#7dd3fc]/70 text-white text-xs font-extrabold flex items-center justify-center gap-1.5 cursor-pointer shadow-md"
+                  >
+                    <Star className="w-3.5 h-3.5 fill-[#fde047] text-[#fde047] shrink-0" />
+                    <span>{t.buy}</span>
+                  </button>
+                )}
+
+                <button
+                  type="button"
+                  data-testid="cancel-purchase-btn"
+                  onClick={handleCancel}
+                  className="flex-1 py-2.5 px-3 rounded-xl bg-[#1a0d05] hover:bg-[#381d0e] active:scale-[0.98] border border-[#78350f] text-[#fde68a] text-xs font-bold cursor-pointer"
+                >
+                  {t.cancel}
+                </button>
+              </div>
+            </div>
+          </div>
+        );
+      })()}
+    </div>
+  );
+}
+
+interface TelegramAuthNoticeModalProps {
+  message: string;
+  setupRequired?: boolean;
+  callbackUrl?: string;
+  originUrl?: string;
+  pendingRegistration?: PendingTelegramRegistration;
+  onCreateAccount?: (displayName: string) => Promise<void>;
+  onRetry: () => void;
+  onClose: () => void;
+}
+
+export function TelegramAuthNoticeModal({
+  message,
+  setupRequired = false,
+  callbackUrl,
+  originUrl,
+  pendingRegistration,
+  onCreateAccount,
+  onRetry,
+  onClose,
+}: TelegramAuthNoticeModalProps) {
+  const { t, languageMeta } = useLanguage();
+  const [displayName, setDisplayName] = useState(
+    pendingRegistration?.suggestedDisplayName ?? '',
+  );
+  const [validationError, setValidationError] = useState<string | null>(null);
+  const [creating, setCreating] = useState(false);
+
+  useEffect(() => {
+    if (pendingRegistration) {
+      setDisplayName(pendingRegistration.suggestedDisplayName || '');
+      setValidationError(null);
+      setCreating(false);
+    }
+  }, [pendingRegistration]);
+
+  const effectiveOrigin =
+    originUrl ||
+    (callbackUrl ? callbackUrl.replace(/\/auth\/callback\/?$/, '') : '') ||
+    (typeof window !== 'undefined' ? window.location.origin : '');
+
+  if (pendingRegistration && onCreateAccount) {
+    const tgUser = pendingRegistration.telegramUser;
+    const previewName =
+      tgUser.displayName && tgUser.displayName !== 'Telegram Runner'
+        ? tgUser.displayName
+        : tgUser.username
+          ? `@${tgUser.username}`
+          : 'Telegram Account';
+    const initialChar = (previewName.replace(/^@/, '')[0] || 'T').toUpperCase();
+
+    const handleSubmit = async (e: React.FormEvent) => {
+      e.preventDefault();
+      if (creating) return;
+      const trimmed = displayName.trim().replace(/\s+/g, ' ');
+      if (!trimmed) {
+        setValidationError('Please enter a display name to continue.');
+        return;
+      }
+      setValidationError(null);
+      setCreating(true);
+      try {
+        await onCreateAccount(trimmed);
+      } catch (err) {
+        setValidationError(
+          err instanceof Error ? err.message : 'Unable to create Buna Bolt account.',
+        );
+        setCreating(false);
+      }
+    };
+
+    return (
+      <div className="absolute inset-0 z-40 flex items-center justify-center bg-black/65 p-3.5">
+        <div
+          role="dialog"
+          aria-modal="true"
+          aria-label="Create Buna Bolt Account"
+          dir={languageMeta.dir}
+          data-testid="telegram-create-account-modal"
+          className="w-full max-w-sm rounded-3xl bg-[#261409] border-2 border-[#38bdf8] p-5 shadow-2xl space-y-3"
+        >
+          <div className="flex items-center justify-between gap-2">
+            <div className="flex items-center gap-2">
+              <TelegramSvgIcon className="w-6 h-6 shrink-0" />
+              <h2 className="font-laser uppercase text-xl text-[#e0f2fe]">CREATE ACCOUNT</h2>
+            </div>
+            <button
+              type="button"
+              aria-label={t.close}
+              disabled={creating}
+              onClick={onClose}
+              className="w-8 h-8 rounded-xl bg-[#1a0d05] border border-[#78350f] flex items-center justify-center text-[#fde68a] cursor-pointer disabled:opacity-60"
+            >
+              <X className="w-4 h-4" />
+            </button>
+          </div>
+
+          <p className="text-xs text-[#fef3c7] leading-relaxed">
+            {message ||
+              'Welcome! No Buna Bolt account found for your Telegram account. Create one to continue.'}
+          </p>
+
+          <div className="rounded-2xl bg-[#1a0d05] border border-[#0284c7]/60 p-3 flex items-center gap-3">
+            {tgUser.photoUrl ? (
+              <img
+                src={tgUser.photoUrl}
+                alt={previewName}
+                className="w-11 h-11 rounded-full object-cover border border-[#38bdf8]/70 shrink-0"
+              />
+            ) : (
+              <div className="w-11 h-11 rounded-full bg-[#0c4a6e] border border-[#38bdf8]/70 flex items-center justify-center text-sm font-black text-[#e0f2fe] shrink-0">
+                {initialChar}
+              </div>
+            )}
+            <div className="min-w-0 flex-1">
+              <div className="text-xs font-bold text-[#e0f2fe] truncate">{previewName}</div>
+              <div className="text-[11px] text-[#7dd3fc] truncate">
+                {tgUser.username ? `@${tgUser.username}` : `Telegram ID: ${tgUser.telegramId}`}
+              </div>
+            </div>
+          </div>
+
+          <form onSubmit={handleSubmit} className="space-y-3">
+            <div className="space-y-1">
+              <label
+                htmlFor="buna-create-display-name"
+                className="block text-[11px] font-bold uppercase tracking-wider text-[#fcd34d]"
+              >
+                Display Name
+              </label>
+              <input
+                id="buna-create-display-name"
+                data-testid="create-account-display-name"
+                type="text"
+                value={displayName}
+                maxLength={40}
+                disabled={creating}
+                onChange={(e) => {
+                  setDisplayName(e.target.value);
+                  if (validationError) setValidationError(null);
+                }}
+                placeholder="Enter your runner name"
+                className="w-full px-3 py-2 rounded-xl bg-[#1a0d05] border border-[#78350f] focus:border-[#38bdf8] focus:outline-none text-sm text-[#fef3c7] font-semibold"
+              />
+              {validationError && (
+                <p role="alert" className="text-[11px] text-rose-400 font-semibold">
+                  {validationError}
+                </p>
+              )}
+            </div>
+
+            <div className="flex gap-2 pt-1">
+              <button
+                type="submit"
+                data-testid="create-account-submit"
+                disabled={creating}
+                className="flex-1 py-2.5 px-3 rounded-xl bg-[#229ED9] hover:bg-[#38bdf8] disabled:opacity-60 text-white text-xs font-extrabold cursor-pointer"
+              >
+                {creating ? 'Creating...' : 'Create Account'}
+              </button>
+              <button
+                type="button"
+                data-testid="create-account-cancel"
+                disabled={creating}
+                onClick={onClose}
+                className="px-4 py-2.5 rounded-xl bg-[#1a0d05] hover:bg-[#2b1609] border border-[#78350f] text-xs font-bold text-[#fde68a] cursor-pointer disabled:opacity-60"
+              >
+                {t.cancel}
+              </button>
+            </div>
+          </form>
+        </div>
+      </div>
+    );
+  }
+
+  return (
+    <div className="absolute inset-0 z-40 flex items-center justify-center bg-black/65 p-3.5">
+      <div
+        role="dialog"
+        aria-modal="true"
+        aria-label={t.telegramSignInTitle}
+        dir={languageMeta.dir}
+        data-testid="telegram-auth-notice"
+        className="w-full max-w-sm rounded-3xl bg-[#261409] border-2 border-[#38bdf8] p-5 shadow-2xl space-y-3"
+      >
+        <div className="flex items-center justify-between gap-2">
+          <div className="flex items-center gap-2">
+            <TelegramSvgIcon className="w-6 h-6 shrink-0" />
+            <h2 className="font-laser uppercase text-xl text-[#e0f2fe]">{t.telegramSignInTitle}</h2>
+          </div>
+          <button
+            type="button"
+            aria-label={t.close}
+            onClick={onClose}
+            className="w-8 h-8 rounded-xl bg-[#1a0d05] border border-[#78350f] flex items-center justify-center text-[#fde68a] cursor-pointer"
+          >
+            <X className="w-4 h-4" />
+          </button>
+        </div>
+
+        <p className="text-xs text-[#fef3c7] leading-relaxed">{message}</p>
+
+        {setupRequired && (
+          <div className="rounded-2xl bg-[#1a0d05] border border-[#0284c7]/60 p-3 space-y-2 text-[11px] text-[#bae6fd]">
+            <div className="font-bold text-[#7dd3fc]">{t.botConfig}</div>
+            <ol className="list-decimal ps-4 space-y-1.5 leading-snug text-[#e0f2fe]/90">
+              <li>
+                In <strong>@BotFather</strong> → <em>Bot Settings → Web Login</em>, add your HTTPS
+                origin(s) to Allowed URLs:
+                {effectiveOrigin && (
+                  <div className="mt-1 rounded-lg bg-[#0c1a24] border border-[#0369a1]/60 px-2.5 py-1.5 font-mono text-[10px] text-[#7dd3fc] break-all select-all">
+                    {effectiveOrigin}
+                  </div>
+                )}
+              </li>
+              <li>
+                Set <code>VITE_TELEGRAM_CLIENT_ID</code> for the Telegram Login SDK, and configure{' '}
+                <code>TELEGRAM_CLIENT_ID</code> (or <code>TELEGRAM_BOT_TOKEN</code>) in backend
+                Secrets so <code>POST /api/auth/telegram/verify</code> verifies the signed{' '}
+                <code>id_token</code> against Telegram JWKS.
+              </li>
+            </ol>
+          </div>
+        )}
+
+        <div className="flex gap-2 pt-1">
+          <button
+            type="button"
+            onClick={onRetry}
+            className="flex-1 py-2.5 px-3 rounded-xl bg-[#229ED9] hover:bg-[#38bdf8] text-white text-xs font-extrabold cursor-pointer"
+          >
+            {t.tryAgain}
+          </button>
+          <button
+            type="button"
+            onClick={onClose}
+            className="px-4 py-2.5 rounded-xl bg-[#1a0d05] hover:bg-[#2b1609] border border-[#78350f] text-xs font-bold text-[#fde68a] cursor-pointer"
+          >
+            {t.close}
+          </button>
+        </div>
+      </div>
+    </div>
+  );
+}
+
+
+

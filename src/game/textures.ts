@@ -1,0 +1,1619 @@
+import * as THREE from 'three';
+
+export interface WorldTextures {
+  roadMap: THREE.CanvasTexture;
+  roadBump: THREE.CanvasTexture;
+  outerRoadMap: THREE.CanvasTexture;
+  crosswalkMap: THREE.CanvasTexture;
+  corridorWalkMap: THREE.CanvasTexture;
+  grassMap: THREE.CanvasTexture;
+  modernGlassMap: THREE.CanvasTexture;
+  modernGlassEmissiveMap: THREE.CanvasTexture;
+  modernBalconyMap: THREE.CanvasTexture;
+  modernBalconyEmissiveMap: THREE.CanvasTexture;
+  lampGlowMap: THREE.CanvasTexture;
+  moonGlowMap: THREE.CanvasTexture;
+  tibebMap: THREE.CanvasTexture;
+  royalTibebMap: THREE.CanvasTexture;
+  kemisTibebMap: THREE.CanvasTexture;
+  shemmaMap: THREE.CanvasTexture;
+  abebeLinenMap: THREE.CanvasTexture;
+  abebeChestBibMap: THREE.CanvasTexture;
+  abebeChestBibBump: THREE.CanvasTexture;
+  abebeChestBibMetal: THREE.CanvasTexture;
+  abebeCuffMap: THREE.CanvasTexture;
+  abebeCuffBump: THREE.CanvasTexture;
+  abebeCuffMetal: THREE.CanvasTexture;
+  abebeWatchDialMap: THREE.CanvasTexture;
+  plasterMap: THREE.CanvasTexture;
+  siniCupMap: THREE.CanvasTexture;
+  siniCupBump: THREE.CanvasTexture;
+  rekebotHoneyWoodMap: THREE.CanvasTexture;
+  rekebotMahoganyWoodMap: THREE.CanvasTexture;
+  rekebotGlowMap: THREE.CanvasTexture;
+  contactShadowMap: THREE.CanvasTexture;
+  bajajBodyMap: THREE.CanvasTexture;
+  bajajMaskMap: THREE.CanvasTexture;
+  bajajCanvasMap: THREE.CanvasTexture;
+  bajajCanvasBump: THREE.CanvasTexture;
+  bajajHeadlightMap: THREE.CanvasTexture;
+  bajajBlinkerMap: THREE.CanvasTexture;
+  bajajWindshieldMap: THREE.CanvasTexture;
+  bajajTireTreadMap: THREE.CanvasTexture;
+  bajajRimMap: THREE.CanvasTexture;
+  shoeTreadMap: THREE.CanvasTexture;
+  shoeTreadBump: THREE.CanvasTexture;
+}
+
+export function createWorldTextures(maxAnisotropy: number, textureScale = 1): WorldTextures {
+  const safeTexScale = Math.max(0.5, Math.min(1, Number.isFinite(textureScale) ? textureScale : 1));
+  const makeCanvas = (
+    logicalWidth: number,
+    logicalHeight: number,
+  ): { canvas: HTMLCanvasElement; ctx: CanvasRenderingContext2D } => {
+    const scale = logicalWidth >= 256 || logicalHeight >= 256 ? safeTexScale : 1;
+    const canvas = document.createElement('canvas');
+    canvas.width = Math.max(64, Math.round(logicalWidth * scale));
+    canvas.height = Math.max(64, Math.round(logicalHeight * scale));
+    const ctx = canvas.getContext('2d')!;
+    if (scale !== 1) {
+      ctx.scale(canvas.width / logicalWidth, canvas.height / logicalHeight);
+    }
+    return { canvas, ctx };
+  };
+
+  // 1. Addis Ababa Corridor 3-lane asphalt with black-and-white painted curbs & crisp white lane markings
+  const { canvas: roadCanvas, ctx: rctx } = makeCanvas(512, 512);
+
+  rctx.fillStyle = '#2b2f36';
+  rctx.fillRect(0, 0, 512, 512);
+
+  // Subtle asphalt aggregate micro-texture
+  for (let i = 0; i < 2200; i++) {
+    const x = (i * 73) % 512;
+    const y = (i * 139) % 512;
+    rctx.fillStyle = i % 2 === 0 ? 'rgba(255,255,255,0.045)' : 'rgba(10,12,16,0.16)';
+    rctx.fillRect(x, y, 2, 2);
+  }
+
+  // Signature Addis black-and-white striped curbs along both edges (like Bole / Meskel Ave)
+  for (let y = 0; y < 512; y += 64) {
+    rctx.fillStyle = '#f1f5f9';
+    rctx.fillRect(0, y, 24, 32);
+    rctx.fillRect(488, y, 24, 32);
+    rctx.fillStyle = '#1e242b';
+    rctx.fillRect(0, y + 32, 24, 32);
+    rctx.fillRect(488, y + 32, 24, 32);
+  }
+
+  // Crisp yellow-gold edge line next to curb (from photos 1 & 5)
+  rctx.fillStyle = '#eab308';
+  rctx.fillRect(28, 0, 5, 512);
+  rctx.fillRect(479, 0, 5, 512);
+
+  // Crisp white dashed lane dividers separating 3 running lanes
+  rctx.fillStyle = '#f8fafc';
+  const laneLine1 = Math.floor(512 * 0.34);
+  const laneLine2 = Math.floor(512 * 0.66);
+  for (let y = 14; y < 512; y += 64) {
+    rctx.fillRect(laneLine1 - 4, y, 8, 34);
+    rctx.fillRect(laneLine2 - 4, y, 8, 34);
+  }
+
+  // Faint forward directional lane arrows like real Bole boulevard
+  rctx.fillStyle = 'rgba(248, 250, 252, 0.42)';
+  [92, 256, 420].forEach((cx) => {
+    rctx.fillRect(cx - 4, 210, 8, 42);
+    rctx.beginPath();
+    rctx.moveTo(cx, 186);
+    rctx.lineTo(cx - 14, 214);
+    rctx.lineTo(cx + 14, 214);
+    rctx.closePath();
+    rctx.fill();
+  });
+
+  const roadMap = new THREE.CanvasTexture(roadCanvas);
+  roadMap.colorSpace = THREE.SRGBColorSpace;
+  roadMap.wrapS = THREE.RepeatWrapping;
+  roadMap.wrapT = THREE.RepeatWrapping;
+  roadMap.repeat.set(1, 2.2);
+  roadMap.anisotropy = maxAnisotropy;
+
+  // Road bump map
+  const { canvas: bumpCanvas, ctx: bctx } = makeCanvas(256, 256);
+  bctx.fillStyle = '#808080';
+  bctx.fillRect(0, 0, 256, 256);
+  for (let i = 0; i < 1200; i++) {
+    const v = 105 + ((i * 37) % 50);
+    bctx.fillStyle = `rgb(${v},${v},${v})`;
+    bctx.fillRect((i * 53) % 256, (i * 97) % 256, 2, 2);
+  }
+  const roadBump = new THREE.CanvasTexture(bumpCanvas);
+  roadBump.wrapS = THREE.RepeatWrapping;
+  roadBump.wrapT = THREE.RepeatWrapping;
+  roadBump.repeat.set(1, 2.2);
+
+  // 1b. Outer Parallel Avenue Lane asphalt (for background moving vehicles)
+  const { canvas: outerCanvas, ctx: octx } = makeCanvas(256, 256);
+  octx.fillStyle = '#363a41';
+  octx.fillRect(0, 0, 256, 256);
+  for (let i = 0; i < 700; i++) {
+    octx.fillStyle = i % 2 === 0 ? 'rgba(255,255,255,0.04)' : 'rgba(10,12,16,0.14)';
+    octx.fillRect((i * 43) % 256, (i * 71) % 256, 2, 2);
+  }
+  // Black-and-white inner median curb + white dashed lane divider
+  for (let y = 0; y < 256; y += 32) {
+    octx.fillStyle = y % 64 === 0 ? '#f1f5f9' : '#1e242b';
+    octx.fillRect(0, y, 14, 32);
+    octx.fillRect(242, y, 14, 32);
+  }
+  octx.fillStyle = '#eab308';
+  octx.fillRect(16, 0, 4, 256);
+  octx.fillRect(236, 0, 4, 256);
+  octx.fillStyle = '#f8fafc';
+  for (let y = 12; y < 256; y += 48) {
+    octx.fillRect(126, y, 4, 24);
+  }
+  const outerRoadMap = new THREE.CanvasTexture(outerCanvas);
+  outerRoadMap.colorSpace = THREE.SRGBColorSpace;
+  outerRoadMap.wrapS = THREE.RepeatWrapping;
+  outerRoadMap.wrapT = THREE.RepeatWrapping;
+  outerRoadMap.repeat.set(1, 3);
+  outerRoadMap.anisotropy = maxAnisotropy;
+
+  // 1c. Periodic White Zebra Crosswalk strip texture
+  const { canvas: cwCanvas, ctx: cw } = makeCanvas(512, 128);
+  cw.clearRect(0, 0, 512, 128);
+  cw.fillStyle = 'rgba(248, 250, 252, 0.9)';
+  for (let x = 28; x < 484; x += 46) {
+    cw.fillRect(x, 12, 26, 104);
+  }
+  const crosswalkMap = new THREE.CanvasTexture(cwCanvas);
+  crosswalkMap.colorSpace = THREE.SRGBColorSpace;
+  crosswalkMap.anisotropy = maxAnisotropy;
+
+  // 1d. Addis Corridor Terracotta Bike Lane + Patterned Stone Promenade Sidewalk
+  const { canvas: walkCanvas, ctx: wctx } = makeCanvas(512, 512);
+  // Left third (0..176): Painted terracotta/burgundy bike path (photos 1, 3, 4, 5)
+  wctx.fillStyle = '#8b4442';
+  wctx.fillRect(0, 0, 176, 512);
+  wctx.fillStyle = '#f8fafc';
+  wctx.fillRect(8, 0, 6, 512);
+  wctx.fillRect(166, 0, 6, 512);
+  // Subtle bike path arrow + circle markings
+  wctx.fillStyle = 'rgba(248, 250, 252, 0.72)';
+  wctx.fillRect(85, 190, 6, 36);
+  wctx.beginPath();
+  wctx.moveTo(88, 168);
+  wctx.lineTo(74, 192);
+  wctx.lineTo(102, 192);
+  wctx.closePath();
+  wctx.fill();
+  wctx.strokeStyle = 'rgba(248, 250, 252, 0.72)';
+  wctx.lineWidth = 4;
+  wctx.beginPath();
+  wctx.arc(70, 320, 12, 0, Math.PI * 2);
+  wctx.arc(106, 320, 12, 0, Math.PI * 2);
+  wctx.stroke();
+
+  // Right two-thirds (176..512): Patterned stone tiles + yellow tactile strip (photo 4)
+  wctx.fillStyle = '#cfc7ba';
+  wctx.fillRect(176, 0, 336, 512);
+  for (let y = 0; y < 512; y += 32) {
+    for (let x = 176; x < 512; x += 32) {
+      const shade = ((x + y) / 32) % 3 === 0 ? '#dbd4c8' : ((x + y) / 32) % 3 === 1 ? '#c3baa9' : '#cfc7ba';
+      wctx.fillStyle = shade;
+      wctx.fillRect(x + 1, y + 1, 30, 30);
+    }
+  }
+  // Tactile yellow pedestrian strip
+  wctx.fillStyle = '#d9b54a';
+  wctx.fillRect(232, 0, 22, 512);
+
+  const corridorWalkMap = new THREE.CanvasTexture(walkCanvas);
+  corridorWalkMap.colorSpace = THREE.SRGBColorSpace;
+  corridorWalkMap.wrapS = THREE.RepeatWrapping;
+  corridorWalkMap.wrapT = THREE.RepeatWrapping;
+  corridorWalkMap.repeat.set(1, 3.5);
+  corridorWalkMap.anisotropy = maxAnisotropy;
+
+  // 1e. Manicured Corridor Grass Verge texture
+  const { canvas: grassCanvas, ctx: gctx } = makeCanvas(256, 256);
+  gctx.fillStyle = '#437c34';
+  gctx.fillRect(0, 0, 256, 256);
+  for (let i = 0; i < 1400; i++) {
+    gctx.fillStyle = i % 3 === 0 ? 'rgba(134,239,172,0.12)' : 'rgba(20,56,16,0.18)';
+    gctx.fillRect((i * 31) % 256, (i * 67) % 256, 3, 5);
+  }
+  const grassMap = new THREE.CanvasTexture(grassCanvas);
+  grassMap.colorSpace = THREE.SRGBColorSpace;
+  grassMap.wrapS = THREE.RepeatWrapping;
+  grassMap.wrapT = THREE.RepeatWrapping;
+  grassMap.repeat.set(1, 4);
+  grassMap.anisotropy = maxAnisotropy;
+
+  // 1f. Modern Addis Glass Curtain Wall texture (CBE Tower / Bole / Kazanchis office high-rises)
+  const { canvas: glassCanvas, ctx: glctx } = makeCanvas(256, 512);
+  const glGrad = glctx.createLinearGradient(0, 0, 0, 512);
+  glGrad.addColorStop(0, '#366996');
+  glGrad.addColorStop(0.5, '#4b86b4');
+  glGrad.addColorStop(1, '#264666');
+  glctx.fillStyle = glGrad;
+  glctx.fillRect(0, 0, 256, 512);
+
+  // Subtle floor mullions + sky reflection bands
+  for (let y = 0; y < 512; y += 32) {
+    glctx.fillStyle = '#1e354d';
+    glctx.fillRect(0, y, 256, 4);
+    glctx.fillStyle = 'rgba(224, 242, 254, 0.18)';
+    glctx.fillRect(0, y + 6, 256, 8);
+  }
+  for (let x = 0; x < 256; x += 32) {
+    glctx.fillStyle = 'rgba(15, 23, 42, 0.35)';
+    glctx.fillRect(x, 0, 3, 512);
+  }
+  const modernGlassMap = new THREE.CanvasTexture(glassCanvas);
+  modernGlassMap.colorSpace = THREE.SRGBColorSpace;
+  modernGlassMap.wrapS = THREE.RepeatWrapping;
+  modernGlassMap.wrapT = THREE.RepeatWrapping;
+  modernGlassMap.anisotropy = maxAnisotropy;
+
+  // 1f-night. Matching emissive window grid for lit Addis office glass high-rises
+  const { canvas: glassEmCanvas, ctx: gectx } = makeCanvas(256, 512);
+  gectx.fillStyle = '#000000';
+  gectx.fillRect(0, 0, 256, 512);
+  let winSeed = 1337;
+  const nextRand = () => {
+    winSeed = (winSeed * 16807) % 2147483647;
+    return (winSeed - 1) / 2147483646;
+  };
+  for (let y = 0; y < 512; y += 32) {
+    for (let x = 0; x < 256; x += 32) {
+      const litRoll = nextRand();
+      if (litRoll > 0.34) {
+        const tintRoll = nextRand();
+        gectx.fillStyle =
+          tintRoll > 0.62 ? '#fde68a' : tintRoll > 0.25 ? '#fbbf24' : '#bfdbfe';
+        gectx.fillRect(x + 4, y + 7, 24, 18);
+        // Subtle brighter interior core
+        gectx.fillStyle = tintRoll > 0.25 ? 'rgba(255,251,235,0.45)' : 'rgba(240,249,255,0.42)';
+        gectx.fillRect(x + 8, y + 9, 16, 10);
+      }
+    }
+  }
+  const modernGlassEmissiveMap = new THREE.CanvasTexture(glassEmCanvas);
+  modernGlassEmissiveMap.colorSpace = THREE.SRGBColorSpace;
+  modernGlassEmissiveMap.wrapS = THREE.RepeatWrapping;
+  modernGlassEmissiveMap.wrapT = THREE.RepeatWrapping;
+  modernGlassEmissiveMap.anisotropy = maxAnisotropy;
+
+  // 1g. Addis Multi-Story Concrete & Recessed Balcony Facade texture (matching photos 1 & 2)
+  const { canvas: balcCanvas, ctx: blctx } = makeCanvas(256, 512);
+  blctx.fillStyle = '#d4d1c9';
+  blctx.fillRect(0, 0, 256, 512);
+  for (let floor = 0; floor < 8; floor++) {
+    const fy = floor * 64;
+    // Floor slab band
+    blctx.fillStyle = '#bdb8ae';
+    blctx.fillRect(0, fy, 256, 12);
+    // Window / recessed balcony bays
+    for (let bay = 0; bay < 4; bay++) {
+      const bx = 12 + bay * 62;
+      blctx.fillStyle = '#1b2838';
+      blctx.fillRect(bx, fy + 18, 44, 34);
+      // Subtle night sheen in glass
+      blctx.fillStyle = 'rgba(148, 197, 253, 0.16)';
+      blctx.fillRect(bx + 4, fy + 21, 16, 26);
+      // Balcony rail accent
+      blctx.fillStyle = '#475569';
+      blctx.fillRect(bx - 2, fy + 44, 48, 5);
+    }
+  }
+  const modernBalconyMap = new THREE.CanvasTexture(balcCanvas);
+  modernBalconyMap.colorSpace = THREE.SRGBColorSpace;
+  modernBalconyMap.wrapS = THREE.RepeatWrapping;
+  modernBalconyMap.wrapT = THREE.RepeatWrapping;
+  modernBalconyMap.anisotropy = maxAnisotropy;
+
+  // 1g-night. Matching emissive apartment balcony windows
+  const { canvas: balcEmCanvas, ctx: bectx } = makeCanvas(256, 512);
+  bectx.fillStyle = '#000000';
+  bectx.fillRect(0, 0, 256, 512);
+  for (let floor = 0; floor < 8; floor++) {
+    const fy = floor * 64;
+    for (let bay = 0; bay < 4; bay++) {
+      const bx = 12 + bay * 62;
+      if (nextRand() > 0.3) {
+        const warm = nextRand() > 0.22;
+        bectx.fillStyle = warm ? (nextRand() > 0.5 ? '#fde047' : '#f59e0b') : '#bae6fd';
+        bectx.fillRect(bx + 2, fy + 20, 40, 24);
+        bectx.fillStyle = warm ? 'rgba(255,251,235,0.45)' : 'rgba(240,249,255,0.35)';
+        bectx.fillRect(bx + 8, fy + 23, 28, 12);
+      }
+    }
+  }
+  const modernBalconyEmissiveMap = new THREE.CanvasTexture(balcEmCanvas);
+  modernBalconyEmissiveMap.colorSpace = THREE.SRGBColorSpace;
+  modernBalconyEmissiveMap.wrapS = THREE.RepeatWrapping;
+  modernBalconyEmissiveMap.wrapT = THREE.RepeatWrapping;
+  modernBalconyEmissiveMap.anisotropy = maxAnisotropy;
+
+  // 2. Authentic Ethiopian Tibeb geometric diamond border
+  const { canvas: tibebCanvas, ctx: tctx } = makeCanvas(256, 128);
+  tctx.fillStyle = '#f8f2e4';
+  tctx.fillRect(0, 0, 256, 128);
+
+  // Top & bottom tri-color woven stripes
+  tctx.fillStyle = '#15803d';
+  tctx.fillRect(0, 8, 256, 12);
+  tctx.fillStyle = '#eab308';
+  tctx.fillRect(0, 22, 256, 10);
+  tctx.fillStyle = '#b91c1c';
+  tctx.fillRect(0, 34, 256, 10);
+
+  tctx.fillStyle = '#b91c1c';
+  tctx.fillRect(0, 84, 256, 10);
+  tctx.fillStyle = '#eab308';
+  tctx.fillRect(0, 96, 256, 10);
+  tctx.fillStyle = '#15803d';
+  tctx.fillRect(0, 108, 256, 12);
+
+  // Central diamond motif
+  for (let x = 16; x < 256; x += 32) {
+    tctx.fillStyle = '#1e293b';
+    tctx.beginPath();
+    tctx.moveTo(x, 48);
+    tctx.lineTo(x + 14, 64);
+    tctx.lineTo(x, 80);
+    tctx.lineTo(x - 14, 64);
+    tctx.closePath();
+    tctx.fill();
+
+    tctx.fillStyle = '#f59e0b';
+    tctx.beginPath();
+    tctx.moveTo(x, 54);
+    tctx.lineTo(x + 7, 64);
+    tctx.lineTo(x, 74);
+    tctx.lineTo(x - 7, 64);
+    tctx.closePath();
+    tctx.fill();
+  }
+
+  const tibebMap = new THREE.CanvasTexture(tibebCanvas);
+  tibebMap.colorSpace = THREE.SRGBColorSpace;
+  tibebMap.wrapS = THREE.RepeatWrapping;
+  tibebMap.wrapT = THREE.RepeatWrapping;
+  tibebMap.anisotropy = maxAnisotropy;
+
+  // 2b. Royal Habesha Men's Embroidery (gold, emerald, crimson Meskel lattice)
+  const { canvas: royalCanvas, ctx: rt } = makeCanvas(256, 256);
+  rt.fillStyle = '#14532d';
+  rt.fillRect(0, 0, 256, 256);
+
+  rt.fillStyle = '#f59e0b';
+  rt.fillRect(0, 0, 24, 256);
+  rt.fillRect(232, 0, 24, 256);
+  rt.fillStyle = '#b91c1c';
+  rt.fillRect(24, 0, 14, 256);
+  rt.fillRect(218, 0, 14, 256);
+  rt.fillStyle = '#fde047';
+  rt.fillRect(38, 0, 8, 256);
+  rt.fillRect(210, 0, 8, 256);
+
+  for (let y = 24; y < 256; y += 44) {
+    rt.fillStyle = '#faf5e8';
+    rt.beginPath();
+    rt.moveTo(128, y - 16);
+    rt.lineTo(176, y);
+    rt.lineTo(128, y + 16);
+    rt.lineTo(80, y);
+    rt.closePath();
+    rt.fill();
+
+    rt.fillStyle = '#eab308';
+    rt.beginPath();
+    rt.moveTo(128, y - 10);
+    rt.lineTo(160, y);
+    rt.lineTo(128, y + 10);
+    rt.lineTo(96, y);
+    rt.closePath();
+    rt.fill();
+
+    rt.fillStyle = '#991b1b';
+    rt.fillRect(124, y - 7, 8, 14);
+    rt.fillRect(117, y - 3, 22, 6);
+  }
+
+  const royalTibebMap = new THREE.CanvasTexture(royalCanvas);
+  royalTibebMap.colorSpace = THREE.SRGBColorSpace;
+  royalTibebMap.wrapS = THREE.RepeatWrapping;
+  royalTibebMap.wrapT = THREE.RepeatWrapping;
+  royalTibebMap.anisotropy = maxAnisotropy;
+
+  // 2b-ii. Vibrant multi-color Kemis & Netela Tibeb embroidery
+  const { canvas: kemisCanvas, ctx: kc } = makeCanvas(256, 256);
+  kc.fillStyle = '#181412';
+  kc.fillRect(0, 0, 256, 256);
+
+  kc.fillStyle = '#d97706';
+  kc.fillRect(10, 0, 236, 256);
+  kc.fillStyle = '#b91c1c';
+  kc.fillRect(22, 0, 212, 256);
+  kc.fillStyle = '#0f766e';
+  kc.fillRect(38, 0, 180, 256);
+
+  for (let y = 16; y < 256; y += 32) {
+    kc.fillStyle = '#facc15';
+    kc.beginPath();
+    kc.moveTo(128, y - 14);
+    kc.lineTo(196, y);
+    kc.lineTo(128, y + 14);
+    kc.lineTo(60, y);
+    kc.closePath();
+    kc.fill();
+
+    kc.fillStyle = '#b91c1c';
+    kc.beginPath();
+    kc.moveTo(128, y - 9);
+    kc.lineTo(170, y);
+    kc.lineTo(128, y + 9);
+    kc.lineTo(86, y);
+    kc.closePath();
+    kc.fill();
+
+    kc.fillStyle = '#15803d';
+    kc.fillRect(122, y - 6, 12, 12);
+    kc.fillStyle = '#0d9488';
+    kc.fillRect(46, y - 5, 14, 10);
+    kc.fillRect(196, y - 5, 14, 10);
+    kc.fillStyle = '#fef3c7';
+    kc.fillRect(126, y - 3, 4, 6);
+  }
+
+  const kemisTibebMap = new THREE.CanvasTexture(kemisCanvas);
+  kemisTibebMap.colorSpace = THREE.SRGBColorSpace;
+  kemisTibebMap.wrapS = THREE.RepeatWrapping;
+  kemisTibebMap.wrapT = THREE.RepeatWrapping;
+  kemisTibebMap.anisotropy = maxAnisotropy;
+
+  // 2c. Handwoven ivory Shemma cotton texture
+  const { canvas: shemmaCanvas, ctx: sc } = makeCanvas(256, 256);
+  sc.fillStyle = '#faf6ec';
+  sc.fillRect(0, 0, 256, 256);
+  for (let i = 0; i < 256; i += 4) {
+    sc.fillStyle = i % 8 === 0 ? 'rgba(180,155,110,0.09)' : 'rgba(255,255,255,0.22)';
+    sc.fillRect(i, 0, 2, 256);
+    sc.fillRect(0, i, 256, 2);
+  }
+  const shemmaMap = new THREE.CanvasTexture(shemmaCanvas);
+  shemmaMap.colorSpace = THREE.SRGBColorSpace;
+  shemmaMap.wrapS = THREE.RepeatWrapping;
+  shemmaMap.wrapT = THREE.RepeatWrapping;
+  shemmaMap.repeat.set(2, 2);
+  shemmaMap.anisotropy = maxAnisotropy;
+
+  // 2d. Crisp bright white cotton-linen texture for Abebe's contemporary Habesha tunic & trousers
+  const { canvas: abebeLinenCanvas, ctx: al } = makeCanvas(512, 512);
+  al.fillStyle = '#f4f4f1';
+  al.fillRect(0, 0, 512, 512);
+  for (let i = 0; i < 512; i += 3) {
+    al.fillStyle = i % 6 === 0 ? 'rgba(205,200,190,0.11)' : 'rgba(255,255,255,0.34)';
+    al.fillRect(i, 0, 1.5, 512);
+    al.fillRect(0, i, 512, 1.5);
+  }
+  // Subtle organic slub fibers
+  for (let s = 0; s < 420; s++) {
+    const sx = (s * 97) % 512;
+    const sy = (s * 173) % 512;
+    const len = 8 + (s % 18);
+    al.fillStyle = s % 2 === 0 ? 'rgba(195,190,180,0.09)' : 'rgba(255,255,255,0.22)';
+    if (s % 3 === 0) al.fillRect(sx, sy, 1, len);
+    else al.fillRect(sx, sy, len, 1);
+  }
+  const abebeLinenMap = new THREE.CanvasTexture(abebeLinenCanvas);
+  abebeLinenMap.colorSpace = THREE.SRGBColorSpace;
+  abebeLinenMap.wrapS = THREE.RepeatWrapping;
+  abebeLinenMap.wrapT = THREE.RepeatWrapping;
+  abebeLinenMap.repeat.set(2, 2);
+  abebeLinenMap.anisotropy = maxAnisotropy;
+
+  // Deterministic pseudo-random helper for dense ornate embroidery beads & rosettes
+  const embRand = (seed: number) => {
+    const x = Math.sin(seed * 127.1 + 311.7) * 43758.5453123;
+    return x - Math.floor(x);
+  };
+
+  // Shared helper to stamp a layered gold/bronze/silver-beaded floral rosette across albedo + bump + metal maps
+  const drawRosette = (
+    cCol: CanvasRenderingContext2D,
+    cBmp: CanvasRenderingContext2D,
+    cMet: CanvasRenderingContext2D,
+    cx: number,
+    cy: number,
+    radius: number,
+    style: 'gold' | 'bronze' | 'silver' | 'mixed',
+    seed: number,
+  ) => {
+    const petals = 6 + (Math.floor(embRand(seed) * 3) % 3);
+    const rot = embRand(seed + 1) * Math.PI * 2;
+    const shadowCol = '#6e4a12';
+    const outerCol =
+      style === 'bronze'
+        ? '#9d6a1d'
+        : style === 'silver'
+          ? '#d8d2c6'
+          : style === 'mixed'
+            ? '#c9932c'
+            : '#d9a73c';
+    const innerCol =
+      style === 'bronze'
+        ? '#d49d35'
+        : style === 'silver'
+          ? '#f8f6f0'
+          : '#f2d37c';
+    const metOuter = style === 'silver' ? '#a8a8a8' : '#d6d6d6';
+
+    // Deep embroidered base halo
+    cCol.fillStyle = shadowCol;
+    cCol.beginPath();
+    cCol.arc(cx, cy, radius * 1.04, 0, Math.PI * 2);
+    cCol.fill();
+
+    cBmp.fillStyle = '#808080';
+    cBmp.beginPath();
+    cBmp.arc(cx, cy, radius * 0.98, 0, Math.PI * 2);
+    cBmp.fill();
+
+    cMet.fillStyle = '#909090';
+    cMet.beginPath();
+    cMet.arc(cx, cy, radius * 0.95, 0, Math.PI * 2);
+    cMet.fill();
+
+    for (let p = 0; p < petals; p++) {
+      const a = rot + (p / petals) * Math.PI * 2;
+      const px = cx + Math.cos(a) * radius * 0.56;
+      const py = cy + Math.sin(a) * radius * 0.56;
+      const pr = radius * 0.38;
+
+      cCol.fillStyle = p % 2 === 0 && style === 'mixed' ? '#f2ede2' : outerCol;
+      cCol.beginPath();
+      cCol.arc(px, py, pr, 0, Math.PI * 2);
+      cCol.fill();
+
+      cCol.fillStyle = innerCol;
+      cCol.beginPath();
+      cCol.arc(px - pr * 0.16, py - pr * 0.16, pr * 0.48, 0, Math.PI * 2);
+      cCol.fill();
+
+      cBmp.fillStyle = '#e0e0e0';
+      cBmp.beginPath();
+      cBmp.arc(px, py, pr * 0.9, 0, Math.PI * 2);
+      cBmp.fill();
+
+      cMet.fillStyle = p % 2 === 0 && style === 'mixed' ? '#8c8c8c' : metOuter;
+      cMet.beginPath();
+      cMet.arc(px, py, pr * 0.85, 0, Math.PI * 2);
+      cMet.fill();
+    }
+
+    // Center raised pearl/gold bead
+    cCol.fillStyle = style === 'bronze' ? '#f5d98a' : '#855814';
+    cCol.beginPath();
+    cCol.arc(cx, cy, radius * 0.28, 0, Math.PI * 2);
+    cCol.fill();
+    cCol.fillStyle = style === 'silver' ? '#d4a33b' : '#fff8e2';
+    cCol.beginPath();
+    cCol.arc(cx - radius * 0.06, cy - radius * 0.06, radius * 0.14, 0, Math.PI * 2);
+    cCol.fill();
+
+    cBmp.fillStyle = '#ffffff';
+    cBmp.beginPath();
+    cBmp.arc(cx, cy, radius * 0.26, 0, Math.PI * 2);
+    cBmp.fill();
+
+    cMet.fillStyle = '#f2f2f2';
+    cMet.beginPath();
+    cMet.arc(cx, cy, radius * 0.25, 0, Math.PI * 2);
+    cMet.fill();
+  };
+
+  const drawBead = (
+    cCol: CanvasRenderingContext2D,
+    cBmp: CanvasRenderingContext2D,
+    cMet: CanvasRenderingContext2D,
+    bx: number,
+    by: number,
+    br: number,
+    pearl: boolean,
+  ) => {
+    cCol.fillStyle = pearl ? '#ede8dc' : '#7b5212';
+    cCol.beginPath();
+    cCol.arc(bx, by, br * 1.15, 0, Math.PI * 2);
+    cCol.fill();
+    cCol.fillStyle = pearl ? '#ffffff' : '#f1d074';
+    cCol.beginPath();
+    cCol.arc(bx - br * 0.18, by - br * 0.18, br * 0.72, 0, Math.PI * 2);
+    cCol.fill();
+
+    cBmp.fillStyle = '#f8f8f8';
+    cBmp.beginPath();
+    cBmp.arc(bx, by, br, 0, Math.PI * 2);
+    cBmp.fill();
+
+    cMet.fillStyle = pearl ? '#9a9a9a' : '#f0f0f0';
+    cMet.beginPath();
+    cMet.arc(bx, by, br, 0, Math.PI * 2);
+    cMet.fill();
+  };
+
+  // 2e. Ornate Ethiopian Habesha U-Bib & V-Pointed Chest Embroidery (Albedo + Bump + Metalness)
+  const { canvas: bibColCanvas, ctx: bc } = makeCanvas(512, 512);
+  const { canvas: bibBmpCanvas, ctx: bb } = makeCanvas(512, 512);
+  const { canvas: bibMetCanvas, ctx: bm } = makeCanvas(512, 512);
+
+  bc.clearRect(0, 0, 512, 512);
+  bb.fillStyle = '#000000';
+  bb.fillRect(0, 0, 512, 512);
+  bm.fillStyle = '#000000';
+  bm.fillRect(0, 0, 512, 512);
+
+  // Outer scalloped embroidery silhouette matching the wide U-collar + deep V-medallion tip
+  const traceBibOuter = (ctx: CanvasRenderingContext2D) => {
+    ctx.beginPath();
+    ctx.moveTo(118, 0);
+    ctx.quadraticCurveTo(108, 70, 122, 134);
+    ctx.quadraticCurveTo(138, 198, 174, 218);
+    ctx.quadraticCurveTo(188, 226, 186, 260);
+    ctx.quadraticCurveTo(184, 342, 200, 398);
+    ctx.quadraticCurveTo(222, 456, 256, 502);
+    ctx.quadraticCurveTo(290, 456, 312, 398);
+    ctx.quadraticCurveTo(328, 342, 326, 260);
+    ctx.quadraticCurveTo(324, 226, 338, 218);
+    ctx.quadraticCurveTo(374, 198, 390, 134);
+    ctx.quadraticCurveTo(404, 70, 394, 0);
+    // Inner collar scoop returning to shoulder
+    ctx.lineTo(318, 0);
+    ctx.quadraticCurveTo(302, 72, 274, 108);
+    ctx.lineTo(274, 286);
+    ctx.quadraticCurveTo(270, 304, 256, 310);
+    ctx.quadraticCurveTo(242, 304, 238, 286);
+    ctx.lineTo(238, 108);
+    ctx.quadraticCurveTo(210, 72, 194, 0);
+    ctx.closePath();
+  };
+
+  // Fill subtle warm antique-gold thread underlay so zero gaps show between rosettes
+  traceBibOuter(bc);
+  bc.fillStyle = '#9c6c1b';
+  bc.fill();
+  bc.lineWidth = 5;
+  bc.strokeStyle = '#5c3b0a';
+  bc.stroke();
+
+  traceBibOuter(bb);
+  bb.fillStyle = '#686868';
+  bb.fill();
+
+  traceBibOuter(bm);
+  bm.fillStyle = '#808080';
+  bm.fill();
+
+  // Rich golden-bronze gradient body wash inside the embroidery field (matches photo depth)
+  bc.save();
+  traceBibOuter(bc);
+  bc.clip();
+  const bibGrad = bc.createLinearGradient(0, 0, 0, 500);
+  bibGrad.addColorStop(0, '#9f6e1c');
+  bibGrad.addColorStop(0.45, '#be8b2a');
+  bibGrad.addColorStop(0.75, '#966114');
+  bibGrad.addColorStop(1, '#75480c');
+  bc.fillStyle = bibGrad;
+  bc.fillRect(0, 0, 512, 512);
+
+  // Scalloped filigree rings & warm ochre scrollwork across the bib field
+  for (let i = 0; i < 65; i++) {
+    const sx = 124 + embRand(i * 3.1) * 264;
+    const sy = 10 + embRand(i * 7.3) * 455;
+    const sr = 6 + embRand(i * 2.7) * 11;
+    bc.strokeStyle = i % 3 === 0 ? '#573608' : '#e0b248';
+    bc.lineWidth = 2.4;
+    bc.beginPath();
+    bc.arc(sx, sy, sr, 0, Math.PI * 1.45);
+    bc.stroke();
+  }
+  bc.restore();
+
+  // Twin sweeping U-neck braided gold cord bands framing the crisp central placket
+  const drawBibCordArc = (side: -1 | 1, offset: number, width: number, col: string) => {
+    bc.strokeStyle = col;
+    bc.lineWidth = width;
+    bc.lineCap = 'round';
+    bc.beginPath();
+    bc.moveTo(256 + side * (72 + offset), 0);
+    bc.quadraticCurveTo(256 + side * (76 + offset), 96, 256 + side * (22 + offset * 0.42), 148 + offset * 0.3);
+    bc.lineTo(256 + side * (22 + offset * 0.42), 292 + offset * 0.25);
+    bc.quadraticCurveTo(256 + side * (16 + offset * 0.35), 322 + offset * 0.35, 256, 332 + offset * 0.42);
+    bc.stroke();
+
+    bb.strokeStyle = '#d8d8d8';
+    bb.lineWidth = width * 0.9;
+    bb.lineCap = 'round';
+    bb.beginPath();
+    bb.moveTo(256 + side * (72 + offset), 0);
+    bb.quadraticCurveTo(256 + side * (76 + offset), 96, 256 + side * (22 + offset * 0.42), 148 + offset * 0.3);
+    bb.lineTo(256 + side * (22 + offset * 0.42), 292 + offset * 0.25);
+    bb.quadraticCurveTo(256 + side * (16 + offset * 0.35), 322 + offset * 0.35, 256, 332 + offset * 0.42);
+    bb.stroke();
+
+    bm.strokeStyle = '#e5e5e5';
+    bm.lineWidth = width * 0.9;
+    bm.lineCap = 'round';
+    bm.beginPath();
+    bm.moveTo(256 + side * (72 + offset), 0);
+    bm.quadraticCurveTo(256 + side * (76 + offset), 96, 256 + side * (22 + offset * 0.42), 148 + offset * 0.3);
+    bm.lineTo(256 + side * (22 + offset * 0.42), 292 + offset * 0.25);
+    bm.quadraticCurveTo(256 + side * (16 + offset * 0.35), 322 + offset * 0.35, 256, 332 + offset * 0.42);
+    bm.stroke();
+  };
+
+  for (const s of [-1, 1] as const) {
+    drawBibCordArc(s, 0, 11.5, '#593809');
+    drawBibCordArc(s, 0, 6.5, '#d9a436');
+    drawBibCordArc(s, 18, 12.5, '#6a410b');
+    drawBibCordArc(s, 18, 7.5, '#c48d24');
+    drawBibCordArc(s, 36, 9.5, '#583709');
+    drawBibCordArc(s, 36, 5, '#e8c15d');
+  }
+
+  // Dense symmetrical floral rosettes lining the outer U-shoulder wing & deep V-panel
+  const bibRosetteCoords: [number, number, number, 'gold' | 'bronze' | 'silver' | 'mixed'][] = [
+    // Symmetrical shoulder wings (x offset mirrored around 256)
+    [146, 26, 17, 'gold'],
+    [152, 68, 19, 'mixed'],
+    [158, 116, 20, 'bronze'],
+    [172, 160, 18, 'silver'],
+    [194, 198, 17, 'gold'],
+    [128, 148, 14, 'silver'],
+    [140, 192, 15, 'bronze'],
+    // Mid vertical chest flanks beside placket
+    [206, 240, 17, 'bronze'],
+    [204, 286, 18, 'mixed'],
+    [208, 336, 19, 'gold'],
+    [214, 384, 18, 'silver'],
+    [228, 428, 17, 'bronze'],
+    // Inner flank filler medallions
+    [186, 264, 12, 'silver'],
+    [188, 314, 12, 'gold'],
+    [194, 362, 12, 'silver'],
+  ];
+  bibRosetteCoords.forEach(([lx, ly, lr, style], idx) => {
+    drawRosette(bc, bb, bm, lx, ly, lr, style, 100 + idx * 17);
+    drawRosette(bc, bb, bm, 512 - lx, ly, lr, style, 100 + idx * 17 + 5);
+  });
+
+  // Central lower V-point medallion stack
+  drawRosette(bc, bb, bm, 256, 360, 18, 'silver', 401);
+  drawRosette(bc, bb, bm, 256, 408, 21, 'bronze', 407);
+  drawRosette(bc, bb, bm, 256, 452, 17, 'gold', 413);
+  drawRosette(bc, bb, bm, 256, 486, 11, 'bronze', 419);
+
+  // Fine gold & pearl bead edging accents along the V-bib
+  for (let i = 0; i < 120; i++) {
+    const t = i / 119;
+    const side = i % 2 === 0 ? -1 : 1;
+    const py = 12 + t * 476;
+    const spread =
+      py < 185
+        ? 112 - (py / 185) * 16 + Math.sin(t * 28) * 6
+        : Math.max(0, (1 - (py - 185) / 305) * 68) + Math.cos(t * 22) * 5;
+    drawBead(bc, bb, bm, 256 + side * spread, py, 2.4 + (i % 3) * 0.7, i % 4 === 0);
+  }
+
+  // Crisp bright white concealed center placket strip with delicate gold side piping
+  bc.fillStyle = '#f6f6f2';
+  bc.fillRect(241, 0, 30, 294);
+  bc.fillStyle = '#d4a33a';
+  bc.fillRect(240, 0, 3, 295);
+  bc.fillRect(269, 0, 3, 295);
+  bc.fillStyle = 'rgba(120,105,82,0.22)';
+  bc.fillRect(255, 0, 1.5, 292);
+  bb.fillStyle = '#404040';
+  bb.fillRect(241, 0, 30, 294);
+  bm.fillStyle = '#080808';
+  bm.fillRect(241, 0, 30, 294);
+
+  const abebeChestBibMap = new THREE.CanvasTexture(bibColCanvas);
+  abebeChestBibMap.colorSpace = THREE.SRGBColorSpace;
+  abebeChestBibMap.anisotropy = maxAnisotropy;
+
+  const abebeChestBibBump = new THREE.CanvasTexture(bibBmpCanvas);
+  abebeChestBibBump.anisotropy = maxAnisotropy;
+
+  const abebeChestBibMetal = new THREE.CanvasTexture(bibMetCanvas);
+  abebeChestBibMetal.anisotropy = maxAnisotropy;
+
+  // 2f. Matching Short-Sleeve Embroidered Cuff Band (Albedo + Bump + Metalness)
+  const { canvas: cuffColCanvas, ctx: cc } = makeCanvas(512, 256);
+  const { canvas: cuffBmpCanvas, ctx: cb } = makeCanvas(512, 256);
+  const { canvas: cuffMetCanvas, ctx: cm } = makeCanvas(512, 256);
+
+  // White cotton margin along top edge, rich gold/bronze band across lower 82%
+  cc.fillStyle = '#f4f4f1';
+  cc.fillRect(0, 0, 512, 256);
+  cb.fillStyle = '#202020';
+  cb.fillRect(0, 0, 512, 256);
+  cm.fillStyle = '#050505';
+  cm.fillRect(0, 0, 512, 256);
+
+  // Scalloped rich antique-gold & bronze base behind floral rosettes
+  cc.fillStyle = '#855612';
+  cc.fillRect(0, 36, 512, 220);
+  const cuffGrad = cc.createLinearGradient(0, 36, 0, 256);
+  cuffGrad.addColorStop(0, '#a3711b');
+  cuffGrad.addColorStop(0.55, '#c4932e');
+  cuffGrad.addColorStop(0.72, '#8e5a10');
+  cuffGrad.addColorStop(0.85, '#c98e27');
+  cuffGrad.addColorStop(1, '#7a4b0b');
+  cc.fillStyle = cuffGrad;
+  cc.fillRect(0, 36, 512, 220);
+
+  cb.fillStyle = '#686868';
+  cb.fillRect(0, 36, 512, 220);
+  cm.fillStyle = '#9a9a9a';
+  cm.fillRect(0, 36, 512, 220);
+
+  // Upper scalloped row of floral medallions & silver-white pearl clusters
+  const cuffStyles: ('gold' | 'bronze' | 'silver' | 'mixed')[] = ['gold', 'mixed', 'bronze', 'silver'];
+  for (let i = 0; i < 8; i++) {
+    const cx = 32 + i * 64;
+    drawRosette(cc, cb, cm, cx, 78, 22, cuffStyles[i % 4], 700 + i * 19);
+    drawRosette(cc, cb, cm, (cx + 32) % 512, 134, 24, cuffStyles[(i + 2) % 4], 800 + i * 23);
+    drawBead(cc, cb, cm, cx, 36, 4.5, i % 2 === 0);
+    drawBead(cc, cb, cm, (cx + 32) % 512, 42, 3.6, i % 2 === 1);
+  }
+
+  // Twin golden-ochre braided horizontal satin stripes along the bottom hem of the sleeve cuff
+  const cuffStripes: [number, number, string, string][] = [
+    [174, 14, '#7c5012', '#d2d2d2'],
+    [178, 6, '#f4d67c', '#ffffff'],
+    [192, 24, '#c78c28', '#e0e0e0'],
+    [220, 14, '#e9c35f', '#f4f4f4'],
+    [238, 18, '#9e6817', '#c8c8c8'],
+  ];
+  for (const [sy, sh, col, met] of cuffStripes) {
+    cc.fillStyle = col;
+    cc.fillRect(0, sy, 512, sh);
+    cb.fillStyle = sh > 10 ? '#c8c8c8' : '#f5f5f5';
+    cb.fillRect(0, sy, 512, sh);
+    cm.fillStyle = met;
+    cm.fillRect(0, sy, 512, sh);
+  }
+  // Fine diagonal weave notch lines on the golden satin edge
+  cc.fillStyle = 'rgba(110,70,12,0.28)';
+  for (let x = 0; x < 512; x += 6) {
+    cc.fillRect(x, 192, 2, 24);
+    cc.fillRect(x + 3, 238, 2, 18);
+  }
+
+  const abebeCuffMap = new THREE.CanvasTexture(cuffColCanvas);
+  abebeCuffMap.colorSpace = THREE.SRGBColorSpace;
+  abebeCuffMap.wrapS = THREE.RepeatWrapping;
+  abebeCuffMap.anisotropy = maxAnisotropy;
+
+  const abebeCuffBump = new THREE.CanvasTexture(cuffBmpCanvas);
+  abebeCuffBump.wrapS = THREE.RepeatWrapping;
+  abebeCuffBump.anisotropy = maxAnisotropy;
+
+  const abebeCuffMetal = new THREE.CanvasTexture(cuffMetCanvas);
+  abebeCuffMetal.wrapS = THREE.RepeatWrapping;
+  abebeCuffMetal.anisotropy = maxAnisotropy;
+
+  // 2g. Gold Wristwatch White Dial Texture
+  const { canvas: watchCanvas, ctx: wc } = makeCanvas(256, 256);
+  wc.fillStyle = '#faf8f2';
+  wc.fillRect(0, 0, 256, 256);
+  wc.strokeStyle = '#c89b32';
+  wc.lineWidth = 6;
+  wc.beginPath();
+  wc.arc(128, 128, 110, 0, Math.PI * 2);
+  wc.stroke();
+  for (let h = 0; h < 12; h++) {
+    const a = (h / 12) * Math.PI * 2 - Math.PI / 2;
+    const isMajor = h % 3 === 0;
+    wc.strokeStyle = isMajor ? '#9c7116' : '#c79f3e';
+    wc.lineWidth = isMajor ? 5 : 3;
+    wc.beginPath();
+    wc.moveTo(128 + Math.cos(a) * (isMajor ? 82 : 90), 128 + Math.sin(a) * (isMajor ? 82 : 90));
+    wc.lineTo(128 + Math.cos(a) * 102, 128 + Math.sin(a) * 102);
+    wc.stroke();
+  }
+  // Classic 10:10 watch hands
+  wc.strokeStyle = '#7c5812';
+  wc.lineCap = 'round';
+  wc.lineWidth = 7;
+  wc.beginPath();
+  wc.moveTo(128, 128);
+  wc.lineTo(84, 96);
+  wc.stroke();
+  wc.lineWidth = 5;
+  wc.beginPath();
+  wc.moveTo(128, 128);
+  wc.lineTo(182, 92);
+  wc.stroke();
+  wc.fillStyle = '#b98924';
+  wc.beginPath();
+  wc.arc(128, 128, 7, 0, Math.PI * 2);
+  wc.fill();
+  const abebeWatchDialMap = new THREE.CanvasTexture(watchCanvas);
+  abebeWatchDialMap.colorSpace = THREE.SRGBColorSpace;
+  abebeWatchDialMap.anisotropy = maxAnisotropy;
+
+  // 3. Sun-baked plaster wall map
+  const { canvas: plasterCanvas, ctx: pctx } = makeCanvas(256, 256);
+  pctx.fillStyle = '#f1dec4';
+  pctx.fillRect(0, 0, 256, 256);
+  for (let i = 0; i < 900; i++) {
+    pctx.fillStyle = i % 2 === 0 ? 'rgba(180,115,65,0.08)' : 'rgba(255,250,240,0.09)';
+    pctx.fillRect((i * 41) % 256, (i * 83) % 256, 6, 4);
+  }
+  const plasterMap = new THREE.CanvasTexture(plasterCanvas);
+  plasterMap.colorSpace = THREE.SRGBColorSpace;
+  plasterMap.wrapS = THREE.RepeatWrapping;
+  plasterMap.wrapT = THREE.RepeatWrapping;
+
+  // 3b. Traditional Ethiopian Sini porcelain glaze + embossed green lotus & terracotta frond motif
+  const { canvas: siniColorCanvas, ctx: scc } = makeCanvas(1024, 256);
+
+  const { canvas: siniBumpCanvas, ctx: sbc } = makeCanvas(1024, 256);
+
+  // Warm cream porcelain glaze base with gentle upper/lower kiln shading
+  const porcelainGrad = scc.createLinearGradient(0, 0, 0, 256);
+  porcelainGrad.addColorStop(0, '#ebe5d7');
+  porcelainGrad.addColorStop(0.14, '#f4f0e6');
+  porcelainGrad.addColorStop(0.75, '#f2ede1');
+  porcelainGrad.addColorStop(1, '#e4ddce');
+  scc.fillStyle = porcelainGrad;
+  scc.fillRect(0, 0, 1024, 256);
+
+  // Neutral flat bump background
+  sbc.fillStyle = '#808080';
+  sbc.fillRect(0, 0, 1024, 256);
+
+  const drawSiniMotifs = (ctx: CanvasRenderingContext2D, isBump: boolean) => {
+    const green = isBump ? '#e2e2e2' : '#176b3a';
+    const red = isBump ? '#dadada' : '#8a2f20';
+    const creamFill = isBump ? '#848484' : '#f4f0e5';
+    const motifCount = 5;
+    const step = 1024 / motifCount;
+
+    for (let i = 0; i < motifCount; i++) {
+      const cx = (i + 0.5) * step;
+      const leafX = i * step;
+
+      // 1. Bold brick-red vertical almond / coffee-leaf motif between stems (wraps cleanly at seam)
+      for (const lx of i === 0 ? [0, 1024] : [leafX]) {
+        ctx.fillStyle = red;
+        ctx.beginPath();
+        ctx.moveTo(lx, 32);
+        ctx.bezierCurveTo(lx + 21, 92, lx + 21, 174, lx, 232);
+        ctx.bezierCurveTo(lx - 21, 174, lx - 21, 92, lx, 32);
+        ctx.closePath();
+        ctx.fill();
+      }
+
+      // 2. Emerald-green 3-petal lotus/tulip blossom crown at top of stem
+      ctx.strokeStyle = green;
+      ctx.fillStyle = creamFill;
+      ctx.lineWidth = 10.5;
+      ctx.lineJoin = 'round';
+      ctx.lineCap = 'round';
+
+      // Left outer petal loop
+      ctx.beginPath();
+      ctx.moveTo(cx - 10, 92);
+      ctx.bezierCurveTo(cx - 42, 86, cx - 47, 40, cx - 30, 24);
+      ctx.bezierCurveTo(cx - 15, 34, cx - 10, 62, cx - 7, 92);
+      ctx.closePath();
+      ctx.fill();
+      ctx.stroke();
+
+      // Right outer petal loop
+      ctx.beginPath();
+      ctx.moveTo(cx + 10, 92);
+      ctx.bezierCurveTo(cx + 42, 86, cx + 47, 40, cx + 30, 24);
+      ctx.bezierCurveTo(cx + 15, 34, cx + 10, 62, cx + 7, 92);
+      ctx.closePath();
+      ctx.fill();
+      ctx.stroke();
+
+      // Center upright petal loop
+      ctx.beginPath();
+      ctx.moveTo(cx, 16);
+      ctx.bezierCurveTo(cx + 19, 34, cx + 18, 74, cx, 92);
+      ctx.bezierCurveTo(cx - 18, 74, cx - 19, 34, cx, 16);
+      ctx.closePath();
+      ctx.fill();
+      ctx.stroke();
+
+      // Horizontal green calyx bar beneath the 3 petals
+      ctx.fillStyle = green;
+      ctx.beginPath();
+      ctx.roundRect(cx - 21, 94, 42, 10, 5);
+      ctx.fill();
+
+      // 3. Brick-red central stem & 6 pairs of bold feathered frond droplets below calyx
+      ctx.strokeStyle = red;
+      ctx.lineWidth = 8.5;
+      ctx.beginPath();
+      ctx.moveTo(cx, 110);
+      ctx.lineTo(cx, 234);
+      ctx.stroke();
+
+      ctx.fillStyle = red;
+      const rows = 6;
+      for (let r = 0; r < rows; r++) {
+        const t = r / (rows - 1);
+        const ry = 118 + r * 19.5;
+        const spread = 30 - t * 7;
+        const dropLen = 19 - t * 4;
+
+        for (const dir of [-1, 1] as const) {
+          ctx.beginPath();
+          ctx.moveTo(cx + dir * 4, ry - 3);
+          ctx.quadraticCurveTo(cx + dir * (spread * 0.72), ry - 6.5, cx + dir * (4 + dropLen), ry + 3);
+          ctx.quadraticCurveTo(cx + dir * (spread * 0.62), ry + 9.5, cx + dir * 4, ry + 4.5);
+          ctx.closePath();
+          ctx.fill();
+        }
+      }
+    }
+  };
+
+  drawSiniMotifs(scc, false);
+  drawSiniMotifs(sbc, true);
+
+  const siniCupMap = new THREE.CanvasTexture(siniColorCanvas);
+  siniCupMap.colorSpace = THREE.SRGBColorSpace;
+  siniCupMap.wrapS = THREE.RepeatWrapping;
+  siniCupMap.wrapT = THREE.ClampToEdgeWrapping;
+  siniCupMap.anisotropy = maxAnisotropy;
+
+  const siniCupBump = new THREE.CanvasTexture(siniBumpCanvas);
+  siniCupBump.wrapS = THREE.RepeatWrapping;
+  siniCupBump.wrapT = THREE.ClampToEdgeWrapping;
+  siniCupBump.anisotropy = maxAnisotropy;
+
+  // 3c. Natural two-tone Rekebot timber textures (pale honey tray/posts + glossy reddish mahogany carvings)
+  const { canvas: honeyCanvas, ctx: hctx } = makeCanvas(256, 256);
+  hctx.fillStyle = '#d8bc82';
+  hctx.fillRect(0, 0, 256, 256);
+  for (let y = 0; y < 256; y += 3) {
+    const wave = Math.sin(y * 0.14) * 8;
+    hctx.fillStyle = y % 6 === 0 ? 'rgba(154, 112, 54, 0.16)' : 'rgba(248, 232, 192, 0.18)';
+    hctx.fillRect(0, y + (wave % 2), 256, 2);
+  }
+  // Subtle natural wood knot in the tray floor
+  hctx.fillStyle = 'rgba(110, 68, 28, 0.35)';
+  hctx.beginPath();
+  hctx.ellipse(116, 128, 12, 6, 0.1, 0, Math.PI * 2);
+  hctx.fill();
+  const rekebotHoneyWoodMap = new THREE.CanvasTexture(honeyCanvas);
+  rekebotHoneyWoodMap.colorSpace = THREE.SRGBColorSpace;
+  rekebotHoneyWoodMap.wrapS = THREE.RepeatWrapping;
+  rekebotHoneyWoodMap.wrapT = THREE.RepeatWrapping;
+  rekebotHoneyWoodMap.anisotropy = maxAnisotropy;
+
+  const { canvas: mahogCanvas, ctx: mctx } = makeCanvas(256, 256);
+  const mGrad = mctx.createLinearGradient(0, 0, 0, 256);
+  mGrad.addColorStop(0, '#964523');
+  mGrad.addColorStop(0.72, '#7d3417');
+  mGrad.addColorStop(0.84, '#b87b4b');
+  mGrad.addColorStop(1, '#d2b278');
+  mctx.fillStyle = mGrad;
+  mctx.fillRect(0, 0, 256, 256);
+  for (let y = 0; y < 256; y += 3) {
+    mctx.fillStyle = y % 9 === 0 ? 'rgba(62, 22, 8, 0.22)' : 'rgba(218, 134, 82, 0.12)';
+    mctx.fillRect(0, y, 256, 1.5);
+  }
+  const rekebotMahoganyWoodMap = new THREE.CanvasTexture(mahogCanvas);
+  rekebotMahoganyWoodMap.colorSpace = THREE.SRGBColorSpace;
+  rekebotMahoganyWoodMap.wrapS = THREE.RepeatWrapping;
+  rekebotMahoganyWoodMap.wrapT = THREE.ClampToEdgeWrapping;
+  rekebotMahoganyWoodMap.anisotropy = maxAnisotropy;
+
+  // 3d. Warm golden radial aura texture for glowing Rekebot
+  const glowCanvas = document.createElement('canvas');
+  glowCanvas.width = 128;
+  glowCanvas.height = 128;
+  const glowCtx = glowCanvas.getContext('2d')!;
+  const glowGrad = glowCtx.createRadialGradient(64, 64, 4, 64, 64, 62);
+  glowGrad.addColorStop(0, 'rgba(255, 251, 235, 0.95)');
+  glowGrad.addColorStop(0.28, 'rgba(253, 224, 71, 0.72)');
+  glowGrad.addColorStop(0.6, 'rgba(245, 158, 11, 0.32)');
+  glowGrad.addColorStop(1, 'rgba(245, 158, 11, 0)');
+  glowCtx.fillStyle = glowGrad;
+  glowCtx.fillRect(0, 0, 128, 128);
+  const rekebotGlowMap = new THREE.CanvasTexture(glowCanvas);
+  rekebotGlowMap.colorSpace = THREE.SRGBColorSpace;
+
+  // 3e. Soft warm golden radial halo for streetlamps & ground light pools
+  const lampCanvas = document.createElement('canvas');
+  lampCanvas.width = 128;
+  lampCanvas.height = 128;
+  const lampCtx = lampCanvas.getContext('2d')!;
+  const lampGrad = lampCtx.createRadialGradient(64, 64, 4, 64, 64, 62);
+  lampGrad.addColorStop(0, 'rgba(255, 248, 200, 0.92)');
+  lampGrad.addColorStop(0.24, 'rgba(253, 224, 71, 0.56)');
+  lampGrad.addColorStop(0.55, 'rgba(245, 158, 11, 0.22)');
+  lampGrad.addColorStop(1, 'rgba(245, 158, 11, 0)');
+  lampCtx.fillStyle = lampGrad;
+  lampCtx.fillRect(0, 0, 128, 128);
+  const lampGlowMap = new THREE.CanvasTexture(lampCanvas);
+  lampGlowMap.colorSpace = THREE.SRGBColorSpace;
+
+  // 3f. Cool silver-blue radial lunar halo for the midnight moon
+  const moonCanvas = document.createElement('canvas');
+  moonCanvas.width = 128;
+  moonCanvas.height = 128;
+  const moonCtx = moonCanvas.getContext('2d')!;
+  const moonGrad = moonCtx.createRadialGradient(64, 64, 8, 64, 64, 62);
+  moonGrad.addColorStop(0, 'rgba(248, 250, 255, 0.95)');
+  moonGrad.addColorStop(0.28, 'rgba(219, 234, 254, 0.52)');
+  moonGrad.addColorStop(0.6, 'rgba(147, 197, 253, 0.16)');
+  moonGrad.addColorStop(1, 'rgba(96, 165, 250, 0)');
+  moonCtx.fillStyle = moonGrad;
+  moonCtx.fillRect(0, 0, 128, 128);
+  const moonGlowMap = new THREE.CanvasTexture(moonCanvas);
+  moonGlowMap.colorSpace = THREE.SRGBColorSpace;
+
+  // 4. Soft radial contact shadow disc
+  const shadowCanvas = document.createElement('canvas');
+  shadowCanvas.width = 128;
+  shadowCanvas.height = 128;
+  const sctx = shadowCanvas.getContext('2d')!;
+  const grad = sctx.createRadialGradient(64, 64, 6, 64, 64, 60);
+  grad.addColorStop(0, 'rgba(20, 14, 10, 0.55)');
+  grad.addColorStop(0.55, 'rgba(20, 14, 10, 0.25)');
+  grad.addColorStop(1, 'rgba(20, 14, 10, 0.0)');
+  sctx.fillStyle = grad;
+  sctx.fillRect(0, 0, 128, 128);
+  const contactShadowMap = new THREE.CanvasTexture(shadowCanvas);
+
+  // 5. Detailed Bajaj RE procedural textures (exact sky-blue & matte-black reference finish)
+  const tuneTex = (tex: THREE.CanvasTexture, isColor = true) => {
+    if (isColor) tex.colorSpace = THREE.SRGBColorSpace;
+    tex.anisotropy = maxAnisotropy;
+    return tex;
+  };
+
+  // 5a. Rich glossy Bajaj sky-blue painted body panels with clean horizontal crease ribs (no boxy grid!)
+  const { canvas: bBodyCanvas, ctx: bbCtx } = makeCanvas(512, 512);
+  const bbGrad = bbCtx.createLinearGradient(0, 0, 0, 512);
+  bbGrad.addColorStop(0, '#0b8ce0');
+  bbGrad.addColorStop(0.32, '#007ad0');
+  bbGrad.addColorStop(0.76, '#0068b5');
+  bbGrad.addColorStop(1, '#004f8c');
+  bbCtx.fillStyle = bbGrad;
+  bbCtx.fillRect(0, 0, 512, 512);
+  // Very subtle automotive metallic enamel micro-grain
+  for (let i = 0; i < 1400; i++) {
+    const x = (i * 73) % 512;
+    const y = (i * 197) % 512;
+    bbCtx.fillStyle = i % 2 === 0 ? 'rgba(255,255,255,0.025)' : 'rgba(0,28,60,0.035)';
+    bbCtx.fillRect(x, y, 2, 2);
+  }
+  // Clean pressed horizontal rear-panel ribs matching the Bajaj RE photo
+  for (const ry of [140, 260, 380]) {
+    bbCtx.fillStyle = 'rgba(180,235,255,0.22)';
+    bbCtx.fillRect(0, ry - 3, 512, 3);
+    bbCtx.fillStyle = 'rgba(0,32,64,0.30)';
+    bbCtx.fillRect(0, ry, 512, 4);
+  }
+  // Single clean subtle body seam edge near panel borders
+  bbCtx.fillStyle = 'rgba(0,28,58,0.25)';
+  bbCtx.fillRect(0, 0, 3, 512);
+  bbCtx.fillRect(509, 0, 3, 512);
+  const bajajBodyMap = tuneTex(new THREE.CanvasTexture(bBodyCanvas), true);
+  bajajBodyMap.wrapS = THREE.ClampToEdgeWrapping;
+  bajajBodyMap.wrapT = THREE.ClampToEdgeWrapping;
+
+  // 5b. Sculpted matte-black front nose fascia with RE emblem & horizontal cooling vents
+  const { canvas: bMaskCanvas, ctx: bmCtx } = makeCanvas(512, 384);
+  const bmGrad = bmCtx.createLinearGradient(0, 0, 0, 384);
+  bmGrad.addColorStop(0, '#2a2f36');
+  bmGrad.addColorStop(0.5, '#1d2127');
+  bmGrad.addColorStop(1, '#121519');
+  bmCtx.fillStyle = bmGrad;
+  bmCtx.fillRect(0, 0, 512, 384);
+  // Fine pebbled molded-plastic texture
+  for (let i = 0; i < 4200; i++) {
+    const x = (i * 131 + 17) % 512;
+    const y = (i * 97 + 29) % 384;
+    bmCtx.fillStyle = i % 2 === 0 ? 'rgba(255,255,255,0.03)' : 'rgba(0,0,0,0.09)';
+    bmCtx.fillRect(x, y, 2, 2);
+  }
+  // Recessed center badge shield bevel
+  const drawRoundRect = (
+    ctx: CanvasRenderingContext2D,
+    x: number,
+    y: number,
+    w: number,
+    h: number,
+    r: number,
+  ) => {
+    ctx.beginPath();
+    ctx.moveTo(x + r, y);
+    ctx.lineTo(x + w - r, y);
+    ctx.quadraticCurveTo(x + w, y, x + w, y + r);
+    ctx.lineTo(x + w, y + h - r);
+    ctx.quadraticCurveTo(x + w, y + h, x + w - r, y + h);
+    ctx.lineTo(x + r, y + h);
+    ctx.quadraticCurveTo(x, y + h, x, y + h - r);
+    ctx.lineTo(x, y + r);
+    ctx.quadraticCurveTo(x, y, x + r, y);
+    ctx.closePath();
+  };
+  bmCtx.fillStyle = '#0f1216';
+  drawRoundRect(bmCtx, 166, 62, 180, 150, 22);
+  bmCtx.fill();
+  bmCtx.strokeStyle = '#3f4650';
+  bmCtx.lineWidth = 4;
+  bmCtx.stroke();
+  // Chrome outer RE emblem bracket (matching reference photo!)
+  const chromeGrad = bmCtx.createLinearGradient(182, 78, 330, 196);
+  chromeGrad.addColorStop(0, '#f1f5f9');
+  chromeGrad.addColorStop(0.5, '#94a3b8');
+  chromeGrad.addColorStop(1, '#e2e8f0');
+  bmCtx.fillStyle = chromeGrad;
+  drawRoundRect(bmCtx, 190, 84, 132, 106, 18);
+  bmCtx.fill();
+  // Dark interior plaque behind RE text
+  bmCtx.fillStyle = '#181c22';
+  drawRoundRect(bmCtx, 200, 94, 112, 86, 12);
+  bmCtx.fill();
+  // Subtle "BAJAJ" header bar line
+  bmCtx.fillStyle = '#cbd5e1';
+  bmCtx.font = 'bold 14px sans-serif';
+  bmCtx.textAlign = 'center';
+  bmCtx.textBaseline = 'middle';
+  bmCtx.fillText('BAJAJ', 256, 112);
+  // Crisp white/silver "RE" badge letters
+  bmCtx.fillStyle = '#f8fafc';
+  bmCtx.font = '900 54px sans-serif';
+  bmCtx.fillText('RE', 256, 151);
+  // Lower horizontal cooling louver slots (4 rows, split center)
+  for (let row = 0; row < 4; row++) {
+    const sy = 250 + row * 22;
+    const sw = 186 - row * 22;
+    const sx = (512 - sw) / 2;
+    bmCtx.fillStyle = '#07080a';
+    drawRoundRect(bmCtx, sx, sy, sw, 10, 4);
+    bmCtx.fill();
+    bmCtx.fillStyle = 'rgba(255,255,255,0.12)';
+    bmCtx.fillRect(sx + 6, sy + 10, sw - 12, 2);
+  }
+  const bajajMaskMap = tuneTex(new THREE.CanvasTexture(bMaskCanvas), true);
+
+  // 5c. Black soft-top canvas fabric (fine organic matte weave + soft draped pleat folds)
+  const { canvas: bCanvasTex, ctx: bcCtx } = makeCanvas(512, 512);
+  const bcBase = bcCtx.createLinearGradient(0, 0, 0, 512);
+  bcBase.addColorStop(0, '#141715');
+  bcBase.addColorStop(0.5, '#1d211d');
+  bcBase.addColorStop(1, '#121513');
+  bcCtx.fillStyle = bcBase;
+  bcCtx.fillRect(0, 0, 512, 512);
+  // Subtle organic woven canvas stipple (no harsh grid!)
+  for (let i = 0; i < 6500; i++) {
+    const x = (i * 173 + 11) % 512;
+    const y = (i * 251 + 37) % 512;
+    bcCtx.fillStyle = i % 2 === 0 ? 'rgba(255,255,255,0.022)' : 'rgba(0,0,0,0.08)';
+    bcCtx.fillRect(x, y, 2, 2);
+  }
+  // Soft olive-black draped fabric pleat highlights matching reference photo
+  for (const fx of [82, 206, 338, 448]) {
+    const foldGrad = bcCtx.createLinearGradient(fx - 46, 0, fx + 46, 0);
+    foldGrad.addColorStop(0, 'rgba(0,0,0,0)');
+    foldGrad.addColorStop(0.45, 'rgba(72,78,64,0.18)');
+    foldGrad.addColorStop(0.65, 'rgba(0,0,0,0.22)');
+    foldGrad.addColorStop(1, 'rgba(0,0,0,0)');
+    bcCtx.fillStyle = foldGrad;
+    bcCtx.fillRect(fx - 46, 0, 92, 512);
+  }
+  const bajajCanvasMap = tuneTex(new THREE.CanvasTexture(bCanvasTex), true);
+  bajajCanvasMap.wrapS = THREE.RepeatWrapping;
+  bajajCanvasMap.wrapT = THREE.RepeatWrapping;
+
+  const { canvas: bCanvasBump, ctx: bcbCtx } = makeCanvas(256, 256);
+  bcbCtx.fillStyle = '#808080';
+  bcbCtx.fillRect(0, 0, 256, 256);
+  for (let i = 0; i < 256; i += 2) {
+    bcbCtx.fillStyle = i % 4 === 0 ? '#939393' : '#6d6d6d';
+    bcbCtx.fillRect(i, 0, 1, 256);
+    bcbCtx.fillStyle = i % 4 === 0 ? 'rgba(150,150,150,0.45)' : 'rgba(105,105,105,0.45)';
+    bcbCtx.fillRect(0, i, 256, 1);
+  }
+  const bajajCanvasBump = tuneTex(new THREE.CanvasTexture(bCanvasBump), false);
+  bajajCanvasBump.wrapS = THREE.RepeatWrapping;
+  bajajCanvasBump.wrapT = THREE.RepeatWrapping;
+  bajajCanvasBump.repeat.set(4, 4);
+
+  // 5d. Fluted parabolic round headlight reflector lens
+  const { canvas: bHeadCanvas, ctx: bhCtx } = makeCanvas(256, 256);
+  const bhGrad = bhCtx.createRadialGradient(128, 128, 12, 128, 128, 122);
+  bhGrad.addColorStop(0, '#ffffff');
+  bhGrad.addColorStop(0.24, '#fef9c3');
+  bhGrad.addColorStop(0.55, '#e2e8f0');
+  bhGrad.addColorStop(0.84, '#94a3b8');
+  bhGrad.addColorStop(1, '#334155');
+  bhCtx.fillStyle = bhGrad;
+  bhCtx.beginPath();
+  bhCtx.arc(128, 128, 124, 0, Math.PI * 2);
+  bhCtx.fill();
+  // Vertical fluted lens refraction bars
+  for (let x = 28; x <= 228; x += 14) {
+    bhCtx.fillStyle = 'rgba(255,255,255,0.22)';
+    bhCtx.fillRect(x, 20, 4, 216);
+    bhCtx.fillStyle = 'rgba(100,116,139,0.16)';
+    bhCtx.fillRect(x + 4, 20, 2, 216);
+  }
+  // Concentric reflector rings & center bulb cap
+  for (const rad of [46, 76, 102, 118]) {
+    bhCtx.strokeStyle = rad === 118 ? '#cbd5e1' : 'rgba(255,255,255,0.38)';
+    bhCtx.lineWidth = rad === 118 ? 6 : 2;
+    bhCtx.beginPath();
+    bhCtx.arc(128, 128, rad, 0, Math.PI * 2);
+    bhCtx.stroke();
+  }
+  bhCtx.fillStyle = '#fffef0';
+  bhCtx.beginPath();
+  bhCtx.arc(128, 128, 22, 0, Math.PI * 2);
+  bhCtx.fill();
+  const bajajHeadlightMap = tuneTex(new THREE.CanvasTexture(bHeadCanvas), true);
+
+  // 5e. Amber rectangular turn-signal blinker lens
+  const bBlinkCanvas = document.createElement('canvas');
+  bBlinkCanvas.width = 128;
+  bBlinkCanvas.height = 64;
+  const blCtx = bBlinkCanvas.getContext('2d')!;
+  const blGrad = blCtx.createLinearGradient(0, 0, 128, 0);
+  blGrad.addColorStop(0, '#ea580c');
+  blGrad.addColorStop(0.55, '#f59e0b');
+  blGrad.addColorStop(0.84, '#fbbf24');
+  blGrad.addColorStop(1, '#fef3c7');
+  blCtx.fillStyle = blGrad;
+  blCtx.fillRect(0, 0, 128, 64);
+  for (let y = 8; y < 64; y += 8) {
+    blCtx.fillStyle = 'rgba(255,255,255,0.22)';
+    blCtx.fillRect(0, y, 128, 2);
+    blCtx.fillStyle = 'rgba(124,45,18,0.22)';
+    blCtx.fillRect(0, y + 3, 128, 2);
+  }
+  blCtx.strokeStyle = '#1f2937';
+  blCtx.lineWidth = 6;
+  blCtx.strokeRect(3, 3, 122, 58);
+  const bajajBlinkerMap = tuneTex(new THREE.CanvasTexture(bBlinkCanvas), true);
+
+  // 5f. Clear tinted windshield with black rubber gasket border & corner green sticker
+  const { canvas: bGlassCanvas, ctx: bgCtx } = makeCanvas(512, 256);
+  bgCtx.clearRect(0, 0, 512, 256);
+  // Soft lightly-tinted glass fill
+  const glassGrad = bgCtx.createLinearGradient(0, 0, 512, 256);
+  glassGrad.addColorStop(0, 'rgba(186, 224, 240, 0.34)');
+  glassGrad.addColorStop(0.42, 'rgba(220, 240, 248, 0.14)');
+  glassGrad.addColorStop(0.65, 'rgba(186, 224, 240, 0.28)');
+  glassGrad.addColorStop(1, 'rgba(148, 194, 214, 0.20)');
+  bgCtx.fillStyle = glassGrad;
+  drawRoundRect(bgCtx, 10, 10, 492, 236, 26);
+  bgCtx.fill();
+  // Diagonal glass reflection highlight band
+  bgCtx.save();
+  drawRoundRect(bgCtx, 10, 10, 492, 236, 26);
+  bgCtx.clip();
+  bgCtx.fillStyle = 'rgba(255,255,255,0.16)';
+  bgCtx.beginPath();
+  bgCtx.moveTo(85, 0);
+  bgCtx.lineTo(155, 0);
+  bgCtx.lineTo(45, 256);
+  bgCtx.lineTo(-15, 256);
+  bgCtx.closePath();
+  bgCtx.fill();
+  bgCtx.fillStyle = 'rgba(255,255,255,0.09)';
+  bgCtx.beginPath();
+  bgCtx.moveTo(175, 0);
+  bgCtx.lineTo(208, 0);
+  bgCtx.lineTo(98, 256);
+  bgCtx.lineTo(65, 256);
+  bgCtx.closePath();
+  bgCtx.fill();
+  // Small green inspection sticker in bottom-right corner (as seen from front!)
+  bgCtx.fillStyle = 'rgba(34, 197, 94, 0.72)';
+  bgCtx.beginPath();
+  bgCtx.ellipse(452, 206, 17, 13, 0, 0, Math.PI * 2);
+  bgCtx.fill();
+  bgCtx.strokeStyle = 'rgba(220, 252, 231, 0.85)';
+  bgCtx.lineWidth = 2;
+  bgCtx.stroke();
+  bgCtx.restore();
+  // Black rubber perimeter gasket
+  bgCtx.strokeStyle = '#111418';
+  bgCtx.lineWidth = 14;
+  drawRoundRect(bgCtx, 10, 10, 492, 236, 26);
+  bgCtx.stroke();
+  const bajajWindshieldMap = tuneTex(new THREE.CanvasTexture(bGlassCanvas), true);
+
+  // 5g. Ribbed rubber tire tread map
+  const { canvas: bTireCanvas, ctx: btCtx } = makeCanvas(256, 256);
+  btCtx.fillStyle = '#1a1c1e';
+  btCtx.fillRect(0, 0, 256, 256);
+  // Longitudinal center & shoulder ribs
+  for (const rx of [42, 92, 128, 164, 214]) {
+    btCtx.fillStyle = '#090a0c';
+    btCtx.fillRect(rx - 4, 0, 8, 256);
+    btCtx.fillStyle = '#2d3136';
+    btCtx.fillRect(rx + 4, 0, 3, 256);
+  }
+  // Angled cross-tread lug sipes
+  btCtx.strokeStyle = '#090a0c';
+  btCtx.lineWidth = 5;
+  for (let y = -16; y < 280; y += 24) {
+    btCtx.beginPath();
+    btCtx.moveTo(0, y);
+    btCtx.lineTo(118, y + 14);
+    btCtx.stroke();
+    btCtx.beginPath();
+    btCtx.moveTo(256, y);
+    btCtx.lineTo(138, y + 14);
+    btCtx.stroke();
+  }
+  const bajajTireTreadMap = tuneTex(new THREE.CanvasTexture(bTireCanvas), true);
+  bajajTireTreadMap.wrapS = THREE.RepeatWrapping;
+  bajajTireTreadMap.wrapT = THREE.RepeatWrapping;
+  bajajTireTreadMap.repeat.set(1, 5);
+
+  // 5h. Pressed silver-grey steel rim & lug-bolt hubcap face
+  const { canvas: bRimCanvas, ctx: brCtx } = makeCanvas(256, 256);
+  brCtx.fillStyle = '#17191c';
+  brCtx.fillRect(0, 0, 256, 256);
+  // Tire sidewall ring + slight tread shoulder ticks
+  const swGrad = brCtx.createRadialGradient(128, 128, 66, 128, 128, 126);
+  swGrad.addColorStop(0, '#101214');
+  swGrad.addColorStop(0.55, '#25292e');
+  swGrad.addColorStop(1, '#121417');
+  brCtx.fillStyle = swGrad;
+  brCtx.beginPath();
+  brCtx.arc(128, 128, 126, 0, Math.PI * 2);
+  brCtx.fill();
+  // Brushed silver-grey steel wheel rim dish
+  const rimGrad = brCtx.createRadialGradient(118, 118, 12, 128, 128, 72);
+  rimGrad.addColorStop(0, '#e5e7eb');
+  rimGrad.addColorStop(0.55, '#c4cbd2');
+  rimGrad.addColorStop(0.84, '#9ca3af');
+  rimGrad.addColorStop(1, '#6b7280');
+  brCtx.fillStyle = rimGrad;
+  brCtx.beginPath();
+  brCtx.arc(128, 128, 70, 0, Math.PI * 2);
+  brCtx.fill();
+  // Outer rim bead ring
+  brCtx.strokeStyle = '#f3f4f6';
+  brCtx.lineWidth = 5;
+  brCtx.beginPath();
+  brCtx.arc(128, 128, 65, 0, Math.PI * 2);
+  brCtx.stroke();
+  // 4 recessed bolt pockets + silver lug nuts
+  for (let i = 0; i < 4; i++) {
+    const a = (i * Math.PI) / 2 + Math.PI / 4;
+    const bx = 128 + Math.cos(a) * 32;
+    const by = 128 + Math.sin(a) * 32;
+    brCtx.fillStyle = '#4b5563';
+    brCtx.beginPath();
+    brCtx.arc(bx, by, 8.5, 0, Math.PI * 2);
+    brCtx.fill();
+    brCtx.fillStyle = '#e5e7eb';
+    brCtx.beginPath();
+    brCtx.arc(bx, by, 4.2, 0, Math.PI * 2);
+    brCtx.fill();
+  }
+  // Center bearing hub nut cap
+  brCtx.fillStyle = '#9ca3af';
+  brCtx.beginPath();
+  brCtx.arc(128, 128, 15, 0, Math.PI * 2);
+  brCtx.fill();
+  brCtx.strokeStyle = '#4b5563';
+  brCtx.lineWidth = 2.5;
+  brCtx.stroke();
+  const bajajRimMap = tuneTex(new THREE.CanvasTexture(bRimCanvas), true);
+
+  // 6. Textured footwear outsole tread & edge wear/scuff maps
+  const { canvas: treadCanvas, ctx: stCtx } = makeCanvas(256, 256);
+  stCtx.fillStyle = '#262322';
+  stCtx.fillRect(0, 0, 256, 256);
+  // Subtle Addis street-dust wear across outer edge & forefoot high-friction lugs
+  for (let y = 8; y < 248; y += 20) {
+    stCtx.fillStyle = '#383432';
+    stCtx.fillRect(18, y, 220, 10);
+    stCtx.fillStyle = '#141211';
+    stCtx.beginPath();
+    stCtx.moveTo(22, y + 10);
+    stCtx.lineTo(128, y + 18);
+    stCtx.lineTo(234, y + 10);
+    stCtx.lineTo(234, y + 15);
+    stCtx.lineTo(128, y + 23);
+    stCtx.lineTo(22, y + 15);
+    stCtx.closePath();
+    stCtx.fill();
+  }
+  for (let i = 0; i < 650; i++) {
+    const sx = (i * 83) % 256;
+    const sy = (i * 151) % 256;
+    const edgeWear = sx < 44 || sx > 212 || sy > 155 ? 0.12 : 0.04;
+    stCtx.fillStyle = i % 3 === 0 ? `rgba(196, 168, 134, ${edgeWear})` : 'rgba(15, 13, 12, 0.25)';
+    stCtx.fillRect(sx, sy, 3, 2);
+  }
+  const shoeTreadMap = tuneTex(new THREE.CanvasTexture(treadCanvas), true);
+  shoeTreadMap.wrapS = THREE.RepeatWrapping;
+  shoeTreadMap.wrapT = THREE.RepeatWrapping;
+
+  const { canvas: treadBumpCanvas, ctx: tbctx } = makeCanvas(256, 256);
+  tbctx.fillStyle = '#404040';
+  tbctx.fillRect(0, 0, 256, 256);
+  tbctx.fillStyle = '#d8d8d8';
+  for (let y = 8; y < 248; y += 20) {
+    tbctx.beginPath();
+    tbctx.moveTo(22, y);
+    tbctx.lineTo(128, y + 8);
+    tbctx.lineTo(234, y);
+    tbctx.lineTo(234, y + 9);
+    tbctx.lineTo(128, y + 17);
+    tbctx.lineTo(22, y + 9);
+    tbctx.closePath();
+    tbctx.fill();
+  }
+  const shoeTreadBump = tuneTex(new THREE.CanvasTexture(treadBumpCanvas), false);
+  shoeTreadBump.wrapS = THREE.RepeatWrapping;
+  shoeTreadBump.wrapT = THREE.RepeatWrapping;
+
+  return {
+    roadMap,
+    roadBump,
+    outerRoadMap,
+    crosswalkMap,
+    corridorWalkMap,
+    grassMap,
+    modernGlassMap,
+    modernGlassEmissiveMap,
+    modernBalconyMap,
+    modernBalconyEmissiveMap,
+    lampGlowMap,
+    moonGlowMap,
+    tibebMap,
+    royalTibebMap,
+    kemisTibebMap,
+    shemmaMap,
+    abebeLinenMap,
+    abebeChestBibMap,
+    abebeChestBibBump,
+    abebeChestBibMetal,
+    abebeCuffMap,
+    abebeCuffBump,
+    abebeCuffMetal,
+    abebeWatchDialMap,
+    plasterMap,
+    siniCupMap,
+    siniCupBump,
+    rekebotHoneyWoodMap,
+    rekebotMahoganyWoodMap,
+    rekebotGlowMap,
+    contactShadowMap,
+    bajajBodyMap,
+    bajajMaskMap,
+    bajajCanvasMap,
+    bajajCanvasBump,
+    bajajHeadlightMap,
+    bajajBlinkerMap,
+    bajajWindshieldMap,
+    bajajTireTreadMap,
+    bajajRimMap,
+    shoeTreadMap,
+    shoeTreadBump,
+  };
+}

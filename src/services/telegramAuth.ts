@@ -1,0 +1,831 @@
+import { fetchWithTimeout } from './network';
+import {
+  getLocalUserByTelegramId,
+  sanitizeAccountDisplayName,
+  saveLocalUserRecord,
+  type BunaBoltUserRecord,
+} from './userStore';
+
+const TELEGRAM_LOGIN_SCRIPT_URL = 'https://oauth.telegram.org/js/telegram-login.js?6';
+const TELEGRAM_TRUSTED_ORIGINS = new Set(['https://oauth.telegram.org', 'https://oauth.tg.dev']);
+const SDK_LOAD_TIMEOUT_MS = 10_000;
+const AUTH_POPUP_TIMEOUT_MS = 120_000;
+
+export interface TelegramUser {
+  uid: string;
+  telegramId: string;
+  displayName: string;
+  username: string | null;
+  photoUrl: string | null;
+}
+
+export interface PendingTelegramRegistration {
+  telegramUser: TelegramUser;
+  pendingRegistrationToken: string;
+  suggestedDisplayName: string;
+}
+
+export type TelegramSignInFlowResult =
+  | {
+      status: 'authenticated';
+      user: TelegramUser;
+    }
+  | ({
+      status: 'needs_registration';
+    } & PendingTelegramRegistration);
+
+export interface TelegramAuthStatus {
+  connected: boolean;
+  user: TelegramUser | null;
+  configured: boolean;
+  clientId?: string | null;
+  mode?: 'oidc' | 'bot' | 'unconfigured';
+  callbackUrl?: string;
+  origin?: string;
+}
+
+interface TelegramLoginSdkResult {
+  id_token?: string;
+  user?: Record<string, unknown>;
+  result?: unknown;
+  tgAuthResult?: string;
+  error?: string;
+  id?: number | string;
+  first_name?: string;
+  last_name?: string;
+  username?: string;
+  photo_url?: string;
+  hash?: string;
+  auth_date?: number | string;
+  [key: string]: unknown;
+}
+
+interface TelegramLoginSdk {
+  init?: (
+    options: {
+      client_id: string;
+      request_access?: string | string[];
+      nonce?: string;
+      lang?: string;
+    },
+    callback?: (result: TelegramLoginSdkResult | false | null | undefined) => void,
+  ) => void;
+  open?: (
+    callback?: (result: TelegramLoginSdkResult | false | null | undefined) => void,
+  ) => void;
+  auth?: (
+    options: {
+      client_id: string;
+      request_access?: string | string[];
+      nonce?: string;
+      lang?: string;
+    },
+    callback?: (result: TelegramLoginSdkResult | false | null | undefined) => void,
+  ) => void;
+  close?: () => void;
+}
+
+interface GlobalTelegramWindow {
+  Telegram?: {
+    Login?: TelegramLoginSdk;
+  };
+  __bunaTelegramOnAuth?: (result: TelegramLoginSdkResult) => void;
+}
+
+export type NormalizedTelegramAuthPayload =
+  | {
+      kind: 'id_token';
+      idToken: string;
+      claims: Record<string, unknown>;
+      keys: string[];
+    }
+  | {
+      kind: 'user_auth';
+      userAuth: Record<string, unknown>;
+      keys: string[];
+    }
+  | {
+      kind: 'tg_auth_result';
+      tgAuthResult: string;
+      keys: string[];
+    };
+
+export class TelegramAuthError extends Error {
+  setupRequired: boolean;
+  callbackUrl?: string;
+  origin?: string;
+
+  constructor(
+    message: string,
+    opts?: { setupRequired?: boolean; callbackUrl?: string; origin?: string },
+  ) {
+    super(message);
+    this.name = 'TelegramAuthError';
+    this.setupRequired = Boolean(opts?.setupRequired);
+    this.callbackUrl = opts?.callbackUrl;
+    this.origin = opts?.origin;
+  }
+}
+
+export function isTrustedOAuthOrigin(origin: string): boolean {
+  return origin === window.location.origin;
+}
+
+export function isTrustedTelegramOAuthOrigin(origin: string): boolean {
+  return TELEGRAM_TRUSTED_ORIGINS.has(origin);
+}
+
+export function getValidatedTelegramOrigin(
+  rawOrigin: string = typeof window !== 'undefined' ? window.location.origin : '',
+): string {
+  const origin = rawOrigin.trim();
+  if (!origin || origin === 'null') {
+    throw new TelegramAuthError(
+      'Unable to determine a valid site origin for Telegram Sign-In.',
+      { setupRequired: true },
+    );
+  }
+  return origin;
+}
+
+export function appendOriginToTelegramAuthUrl(
+  rawUrl: string,
+  origin: string = getValidatedTelegramOrigin(),
+): string {
+  const cleanOrigin = getValidatedTelegramOrigin(origin);
+  let parsed: URL;
+  try {
+    parsed = new URL(rawUrl);
+  } catch {
+    return rawUrl;
+  }
+
+  if (TELEGRAM_TRUSTED_ORIGINS.has(parsed.origin) && parsed.pathname === '/auth') {
+    const existingOrigin = parsed.searchParams.get('origin');
+    if (!existingOrigin || existingOrigin.trim().length === 0) {
+      if (parsed.searchParams.has('origin')) {
+        parsed.searchParams.set('origin', cleanOrigin);
+        return parsed.toString();
+      }
+      const sep = rawUrl.includes('?') ? '&' : '?';
+      return `${rawUrl}${sep}origin=${encodeURIComponent(cleanOrigin)}`;
+    }
+  }
+
+  return rawUrl;
+}
+
+function isRecord(value: unknown): value is Record<string, unknown> {
+  return Boolean(value && typeof value === 'object' && !Array.isArray(value));
+}
+
+function safeJsonParse(raw: string): unknown {
+  const trimmed = raw.trim();
+  if (!trimmed || (!trimmed.startsWith('{') && !trimmed.startsWith('['))) {
+    return null;
+  }
+  try {
+    return JSON.parse(trimmed);
+  } catch {
+    return null;
+  }
+}
+
+function isJwtString(value: unknown): value is string {
+  if (typeof value !== 'string') return false;
+  const trimmed = value.trim();
+  const parts = trimmed.split('.');
+  return parts.length === 3 && parts[0].length > 0 && parts[1].length > 0 && parts[2].length > 0;
+}
+
+function decodeBase64UrlUtf8(segment: string): string {
+  const normalized = segment.replace(/-/g, '+').replace(/_/g, '/');
+  const padded = normalized + '='.repeat((4 - (normalized.length % 4)) % 4);
+  if (typeof atob === 'function') {
+    const binary = atob(padded);
+    const bytes = new Uint8Array(binary.length);
+    for (let i = 0; i < binary.length; i += 1) {
+      bytes[i] = binary.charCodeAt(i);
+    }
+    return new TextDecoder().decode(bytes);
+  }
+  return Buffer.from(padded, 'base64').toString('utf8');
+}
+
+/**
+ * Decodes the payload segment of a JWT id_token safely for claim inspection
+ * (`sub`, `name`, `preferred_username`, `picture`). Signature verification
+ * is still enforced on the backend via Telegram JWKS before issuing a session.
+ */
+export function decodeJwtPayloadClient(idToken: string): Record<string, unknown> | null {
+  if (!isJwtString(idToken)) return null;
+  try {
+    const parts = idToken.trim().split('.');
+    const decoded = JSON.parse(decodeBase64UrlUtf8(parts[1])) as unknown;
+    return isRecord(decoded) ? decoded : null;
+  } catch {
+    return null;
+  }
+}
+
+function hasTelegramUserFields(obj: Record<string, unknown>): boolean {
+  if (obj['id'] !== undefined && obj['id'] !== null && String(obj['id']).trim() !== '') {
+    return true;
+  }
+  return Boolean(obj['hash'] && obj['auth_date']);
+}
+
+export function collectPayloadKeys(raw: unknown, prefix = '', depth = 0): string[] {
+  if (depth > 3 || raw === null || raw === undefined) return [];
+  let value: unknown = raw;
+  if (typeof value === 'string') {
+    const parsed = safeJsonParse(value);
+    if (!parsed) return [];
+    value = parsed;
+  }
+  if (!isRecord(value)) return [];
+
+  const keys: string[] = [];
+  for (const key of Object.keys(value)) {
+    const fullKey = prefix ? `${prefix}.${key}` : key;
+    keys.push(fullKey);
+    const nested = value[key];
+    if (isRecord(nested) || (typeof nested === 'string' && nested.trim().startsWith('{'))) {
+      keys.push(...collectPayloadKeys(nested, fullKey, depth + 1));
+    }
+  }
+  return Array.from(new Set(keys));
+}
+
+/**
+ * Parses and normalizes all supported Telegram Login popup / postMessage response formats:
+ * - JWT `id_token` (or `result` JWT string / `auth_result` wrapper)
+ * - Nested JSON strings in `event.data` or `result`
+ * - Direct Telegram user object (`id`, `first_name`, `last_name`, `username`, `photo_url`, `auth_date`, `hash`)
+ * - Classic base64 `tgAuthResult`
+ */
+export function normalizeTelegramAuthPayload(
+  raw: unknown,
+  depth = 0,
+): NormalizedTelegramAuthPayload | null {
+  if (depth > 4 || raw === null || raw === undefined) return null;
+
+  const keys = collectPayloadKeys(raw);
+
+  if (typeof raw === 'string') {
+    const trimmed = raw.trim();
+    if (!trimmed) return null;
+    if (isJwtString(trimmed)) {
+      const claims = decodeJwtPayloadClient(trimmed);
+      if (claims && (claims['sub'] !== undefined || claims['id'] !== undefined)) {
+        return { kind: 'id_token', idToken: trimmed, claims, keys: keys.length ? keys : ['id_token'] };
+      }
+    }
+    const parsedJson = safeJsonParse(trimmed);
+    if (parsedJson) {
+      return normalizeTelegramAuthPayload(parsedJson, depth + 1);
+    }
+    return null;
+  }
+
+  if (!isRecord(raw)) return null;
+
+  // 1. Explicit id_token or JWT in `id_token` / `idToken` / `result`
+  const tokenCandidate =
+    (typeof raw['id_token'] === 'string' && raw['id_token'].trim()) ||
+    (typeof raw['idToken'] === 'string' && raw['idToken'].trim()) ||
+    (isJwtString(raw['result']) && raw['result'].trim()) ||
+    '';
+
+  if (tokenCandidate && isJwtString(tokenCandidate)) {
+    const claims = decodeJwtPayloadClient(tokenCandidate);
+    if (claims && (claims['sub'] !== undefined || claims['id'] !== undefined)) {
+      return { kind: 'id_token', idToken: tokenCandidate, claims, keys };
+    }
+  }
+
+  // 2. Nested `result` (object or JSON string inside postMessage payload)
+  if (raw['result'] !== undefined && raw['result'] !== null) {
+    const nestedResult = normalizeTelegramAuthPayload(raw['result'], depth + 1);
+    if (nestedResult) {
+      return { ...nestedResult, keys: Array.from(new Set([...keys, ...nestedResult.keys])) };
+    }
+  }
+
+  // 3. Base64url `tgAuthResult`
+  if (typeof raw['tgAuthResult'] === 'string' && raw['tgAuthResult'].trim().length > 0) {
+    return {
+      kind: 'tg_auth_result',
+      tgAuthResult: raw['tgAuthResult'].trim(),
+      keys,
+    };
+  }
+
+  // 4. Direct Telegram user object at top level (`id`, `first_name`, `username`, `auth_date`, `hash`, ...)
+  if (hasTelegramUserFields(raw)) {
+    return { kind: 'user_auth', userAuth: raw, keys };
+  }
+
+  // 5. Nested `user` object (`{ user: { id, first_name, ... } }`)
+  if (isRecord(raw['user']) && hasTelegramUserFields(raw['user'])) {
+    return { kind: 'user_auth', userAuth: raw['user'], keys };
+  }
+
+  return null;
+}
+
+function formatTelegramFailureMessage(
+  rawPayload: unknown,
+  sdkResult: unknown,
+  fallbackReason?: string,
+): string {
+  const keys = Array.from(
+    new Set([...collectPayloadKeys(rawPayload), ...collectPayloadKeys(sdkResult)]),
+  );
+  const keysText = keys.length > 0 ? keys.join(', ') : 'none';
+  const base = fallbackReason && fallbackReason !== 'missing id_token'
+    ? fallbackReason
+    : 'Telegram did not return a valid id_token or user payload';
+  return `${base} (received keys: ${keysText})`;
+}
+
+let cachedServerClientId: string | null = null;
+let cachedOrigin: string | null = null;
+let sdkLoadPromise: Promise<TelegramLoginSdk> | null = null;
+let sdkLoadedClientId: string | null = null;
+
+function getEnvTelegramClientId(): string {
+  const raw = (import.meta as unknown as { env?: Record<string, unknown> }).env?.[
+    'VITE_TELEGRAM_CLIENT_ID'
+  ];
+  return typeof raw === 'string' ? raw.trim() : '';
+}
+
+function getKnownTelegramClientId(): string {
+  return getEnvTelegramClientId() || cachedServerClientId || '';
+}
+
+function getTelegramLoginSdk(): TelegramLoginSdk | null {
+  if (typeof window === 'undefined') return null;
+  return (window as unknown as GlobalTelegramWindow).Telegram?.Login ?? null;
+}
+
+/**
+ * Loads Telegram's official Web Login SDK (https://oauth.telegram.org/js/telegram-login.js?6)
+ * with data-client-id and data-request-access="write" so popup opening stays synchronous
+ * on user click once preloaded.
+ */
+export function loadTelegramLoginSdk(clientId: string): Promise<TelegramLoginSdk> {
+  const cleanId = clientId.trim();
+  if (!cleanId) {
+    return Promise.reject(
+      new TelegramAuthError(
+        'Telegram Sign-In requires VITE_TELEGRAM_CLIENT_ID (or TELEGRAM_CLIENT_ID) to be configured.',
+        {
+          setupRequired: true,
+          origin: typeof window !== 'undefined' ? window.location.origin : cachedOrigin || undefined,
+        },
+      ),
+    );
+  }
+
+  const existing = getTelegramLoginSdk();
+  if (existing && sdkLoadedClientId === cleanId && (existing.init || existing.auth)) {
+    return Promise.resolve(existing);
+  }
+
+  if (sdkLoadPromise && sdkLoadedClientId === cleanId) {
+    return sdkLoadPromise;
+  }
+
+  sdkLoadedClientId = cleanId;
+  sdkLoadPromise = new Promise<TelegramLoginSdk>((resolve, reject) => {
+    if (typeof document === 'undefined') {
+      reject(new TelegramAuthError('Telegram Sign-In is only available in a browser.'));
+      return;
+    }
+
+    const oldScript = document.querySelector<HTMLScriptElement>('script[data-buna-telegram-login="1"]');
+    if (oldScript) {
+      oldScript.remove();
+    }
+
+    const script = document.createElement('script');
+    script.src = TELEGRAM_LOGIN_SCRIPT_URL;
+    script.async = true;
+    script.setAttribute('data-buna-telegram-login', '1');
+    script.setAttribute('data-client-id', cleanId);
+    script.setAttribute('data-request-access', 'write');
+    script.setAttribute('data-onauth', 'window.__bunaTelegramOnAuth && window.__bunaTelegramOnAuth(data)');
+
+    const timeoutId = window.setTimeout(() => {
+      sdkLoadPromise = null;
+      reject(
+        new TelegramAuthError('Timed out loading Telegram Login SDK. Please check your connection.'),
+      );
+    }, SDK_LOAD_TIMEOUT_MS);
+
+    script.onload = () => {
+      window.clearTimeout(timeoutId);
+      const api = getTelegramLoginSdk();
+      if (!api || (!api.init && !api.auth)) {
+        sdkLoadPromise = null;
+        reject(new TelegramAuthError('Telegram Login SDK failed to initialize.'));
+        return;
+      }
+      resolve(api);
+    };
+
+    script.onerror = () => {
+      window.clearTimeout(timeoutId);
+      sdkLoadPromise = null;
+      reject(
+        new TelegramAuthError(
+          'Unable to reach oauth.telegram.org. Check your connection or content blocker.',
+        ),
+      );
+    };
+
+    (document.head || document.body || document.documentElement).appendChild(script);
+  });
+
+  return sdkLoadPromise;
+}
+
+export function preloadTelegramLoginSdk(clientId?: string | null): void {
+  const targetId = (clientId || getKnownTelegramClientId()).trim();
+  if (!targetId || typeof document === 'undefined') return;
+  void loadTelegramLoginSdk(targetId).catch(() => {
+    // Non-fatal background preload; click flow will retry and report errors cleanly
+  });
+}
+
+// Preload immediately if VITE_TELEGRAM_CLIENT_ID is available at build time
+if (typeof window !== 'undefined' && getEnvTelegramClientId()) {
+  preloadTelegramLoginSdk(getEnvTelegramClientId());
+}
+
+export async function fetchTelegramAuthStatus(): Promise<TelegramAuthStatus> {
+  const resp = await fetchWithTimeout('/api/auth/status', { credentials: 'include' }, 3500);
+  if (!resp.ok) {
+    throw new Error('Unable to check Telegram sign-in status');
+  }
+  const status = (await resp.json()) as TelegramAuthStatus;
+  if (typeof status.clientId === 'string' && status.clientId.trim()) {
+    cachedServerClientId = status.clientId.trim();
+    preloadTelegramLoginSdk(cachedServerClientId);
+  }
+  if (typeof status.origin === 'string' && status.origin) {
+    cachedOrigin = status.origin;
+  }
+  return status;
+}
+
+export async function signOutTelegram(): Promise<void> {
+  await fetchWithTimeout(
+    '/api/auth/logout',
+    {
+      method: 'POST',
+      credentials: 'include',
+    },
+    3500,
+  );
+}
+
+async function resolveClientIdForSignIn(): Promise<string> {
+  const known = getKnownTelegramClientId();
+  if (known) return known;
+
+  const resp = await fetchWithTimeout('/api/auth/url', { credentials: 'include' }, 5000);
+  const data = (await resp.json().catch(() => ({}))) as {
+    clientId?: string;
+    error?: string;
+    setupRequired?: boolean;
+    callbackUrl?: string;
+    origin?: string;
+  };
+
+  if (!resp.ok || !data.clientId) {
+    throw new TelegramAuthError(
+      data.error ||
+        'Telegram Sign-In requires VITE_TELEGRAM_CLIENT_ID (or TELEGRAM_CLIENT_ID) to be configured.',
+      {
+        setupRequired: data.setupRequired ?? true,
+        callbackUrl: data.callbackUrl,
+        origin: data.origin || window.location.origin,
+      },
+    );
+  }
+
+  cachedServerClientId = data.clientId.trim();
+  if (data.origin) cachedOrigin = data.origin;
+  return cachedServerClientId;
+}
+
+function buildSuggestedDisplayName(user: TelegramUser): string {
+  if (user.displayName && user.displayName !== 'Telegram Runner') {
+    const clean = sanitizeAccountDisplayName(user.displayName);
+    if (clean) return clean;
+  }
+  if (user.username) {
+    return sanitizeAccountDisplayName(user.username);
+  }
+  return '';
+}
+
+async function verifyTelegramAuthWithBackend(
+  normalized: NormalizedTelegramAuthPayload,
+): Promise<TelegramSignInFlowResult> {
+  const body =
+    normalized.kind === 'id_token'
+      ? { id_token: normalized.idToken }
+      : normalized.kind === 'tg_auth_result'
+        ? { tgAuthResult: normalized.tgAuthResult }
+        : { queryAuth: normalized.userAuth };
+
+  const resp = await fetchWithTimeout(
+    '/api/auth/telegram/verify',
+    {
+      method: 'POST',
+      credentials: 'include',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(body),
+    },
+    8000,
+  );
+
+  const data = (await resp.json().catch(() => ({}))) as {
+    ok?: boolean;
+    accountExists?: boolean;
+    user?: TelegramUser;
+    account?: BunaBoltUserRecord;
+    telegramUser?: TelegramUser;
+    pendingRegistrationToken?: string;
+    error?: string;
+    setupRequired?: boolean;
+    origin?: string;
+  };
+
+  if (!resp.ok || !data.ok) {
+    throw new TelegramAuthError(
+      data.error || 'Telegram session verification failed.',
+      {
+        setupRequired: Boolean(data.setupRequired),
+        origin: data.origin || window.location.origin,
+      },
+    );
+  }
+
+  if (data.accountExists === false && data.telegramUser && data.pendingRegistrationToken) {
+    const existingLocal = getLocalUserByTelegramId(data.telegramUser.telegramId);
+    const suggestedDisplayName =
+      existingLocal?.displayName || buildSuggestedDisplayName(data.telegramUser);
+    return {
+      status: 'needs_registration',
+      telegramUser: data.telegramUser,
+      pendingRegistrationToken: data.pendingRegistrationToken,
+      suggestedDisplayName,
+    };
+  }
+
+  if (!data.user) {
+    throw new TelegramAuthError('Telegram session could not be established.');
+  }
+
+  saveLocalUserRecord(
+    data.account ?? {
+      uid: data.user.uid,
+      telegramId: data.user.telegramId,
+      displayName: data.user.displayName,
+      username: data.user.username,
+      photoUrl: data.user.photoUrl,
+      createdAt: new Date().toISOString(),
+    },
+  );
+
+  return {
+    status: 'authenticated',
+    user: data.user,
+  };
+}
+
+export async function completeTelegramAccountCreation(params: {
+  pendingRegistrationToken: string;
+  displayName: string;
+}): Promise<{ user: TelegramUser; account: BunaBoltUserRecord }> {
+  const cleanName = sanitizeAccountDisplayName(params.displayName);
+  if (!cleanName) {
+    throw new TelegramAuthError('Please enter a display name.');
+  }
+
+  const resp = await fetchWithTimeout(
+    '/api/auth/telegram/register',
+    {
+      method: 'POST',
+      credentials: 'include',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        pendingRegistrationToken: params.pendingRegistrationToken,
+        displayName: cleanName,
+      }),
+    },
+    8000,
+  );
+
+  const data = (await resp.json().catch(() => ({}))) as {
+    ok?: boolean;
+    user?: TelegramUser;
+    account?: BunaBoltUserRecord;
+    error?: string;
+  };
+
+  if (!resp.ok || !data.ok || !data.user || !data.account) {
+    throw new TelegramAuthError(data.error || 'Unable to create Buna Bolt account.');
+  }
+
+  const savedAccount = saveLocalUserRecord(data.account);
+  return { user: data.user, account: savedAccount };
+}
+
+export async function cancelTelegramRegistration(
+  pendingRegistrationToken: string,
+): Promise<void> {
+  if (!pendingRegistrationToken) return;
+  try {
+    await fetchWithTimeout(
+      '/api/auth/telegram/register/cancel',
+      {
+        method: 'POST',
+        credentials: 'include',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ pendingRegistrationToken }),
+      },
+      3000,
+    );
+  } catch {
+    // Non-fatal cleanup; server token expires cleanly on its own
+  }
+}
+
+export async function startTelegramPopupSignIn(): Promise<TelegramSignInFlowResult> {
+  const verifiedOrigin = getValidatedTelegramOrigin();
+  const clientId = await resolveClientIdForSignIn();
+  const loginApi = await loadTelegramLoginSdk(clientId);
+
+  const normalizedPayload = await new Promise<NormalizedTelegramAuthPayload>((resolve, reject) => {
+    let settled = false;
+    let capturedPopup: Window | null = null;
+    let lastRawPostMessage: unknown = null;
+    let lastSdkResult: unknown = null;
+
+    const cleanup = () => {
+      window.clearTimeout(timeoutId);
+      window.removeEventListener('message', handleRawPostMessage);
+      const win = window as unknown as GlobalTelegramWindow;
+      if (win.__bunaTelegramOnAuth) {
+        delete win.__bunaTelegramOnAuth;
+      }
+    };
+
+    const resolveWithPayload = (normalized: NormalizedTelegramAuthPayload) => {
+      if (settled) return;
+      settled = true;
+      cleanup();
+      try {
+        loginApi.close?.();
+      } catch {
+        // Ignore popup close errors
+      }
+      resolve(normalized);
+    };
+
+    const rejectWithFailure = (message: string, setupRequired = false) => {
+      if (settled) return;
+      settled = true;
+      cleanup();
+      reject(
+        new TelegramAuthError(message, {
+          setupRequired,
+          origin: verifiedOrigin,
+        }),
+      );
+    };
+
+    const timeoutId = window.setTimeout(() => {
+      if (settled) return;
+      try {
+        loginApi.close?.();
+      } catch {
+        // Ignore close errors
+      }
+      rejectWithFailure(
+        'Telegram sign-in did not complete. Please allow popups for this site and ensure your HTTPS origin is registered in @BotFather.',
+        true,
+      );
+    }, AUTH_POPUP_TIMEOUT_MS);
+
+    const handleRawPostMessage = (event: MessageEvent) => {
+      if (!isTrustedTelegramOAuthOrigin(event.origin)) return;
+      if (capturedPopup && event.source && event.source !== capturedPopup) return;
+
+      console.log('[TelegramAuth] Raw postMessage payload from', event.origin, event.data);
+      lastRawPostMessage = event.data;
+
+      const parsed = normalizeTelegramAuthPayload(event.data);
+      if (parsed) {
+        resolveWithPayload(parsed);
+      }
+    };
+
+    const handleSdkResult = (result: TelegramLoginSdkResult | false | null | undefined) => {
+      console.log('[TelegramAuth] Telegram.Login callback payload:', result);
+      lastSdkResult = result;
+      if (settled) return;
+
+      // Always prefer a valid extracted payload from either raw postMessage or SDK result
+      const extracted =
+        normalizeTelegramAuthPayload(lastRawPostMessage) ?? normalizeTelegramAuthPayload(result);
+      if (extracted) {
+        resolveWithPayload(extracted);
+        return;
+      }
+
+      if (!result) {
+        rejectWithFailure('Telegram sign-in was cancelled.');
+        return;
+      }
+
+      const rawError =
+        (isRecord(lastRawPostMessage) && typeof lastRawPostMessage['error'] === 'string'
+          ? lastRawPostMessage['error']
+          : '') || (typeof result.error === 'string' ? result.error : '');
+
+      if (rawError === 'popup_closed') {
+        rejectWithFailure('Telegram sign-in window was closed before completing.');
+        return;
+      }
+
+      const msg = formatTelegramFailureMessage(lastRawPostMessage, lastSdkResult, rawError);
+      const looksLikeConfigIssue = /origin|domain|client_id|bot_id|redirect|access/i.test(msg);
+      rejectWithFailure(`Telegram sign-in failed: ${msg}`, looksLikeConfigIssue);
+    };
+
+    window.addEventListener('message', handleRawPostMessage);
+    (window as unknown as GlobalTelegramWindow).__bunaTelegramOnAuth = handleSdkResult;
+
+    const originalOpen = window.open.bind(window);
+    let popupBlocked = false;
+    window.open = (url?: string | URL, target?: string, features?: string): Window | null => {
+      const originCheck = getValidatedTelegramOrigin();
+      const targetUrl =
+        typeof url === 'string'
+          ? appendOriginToTelegramAuthUrl(url, originCheck)
+          : url instanceof URL
+            ? appendOriginToTelegramAuthUrl(url.toString(), originCheck)
+            : url;
+      const opened = originalOpen(targetUrl, target, features);
+      if (opened) {
+        capturedPopup = opened;
+      } else {
+        popupBlocked = true;
+      }
+      return opened;
+    };
+
+    try {
+      if (typeof loginApi.init === 'function' && typeof loginApi.open === 'function') {
+        loginApi.init(
+          {
+            client_id: clientId,
+            request_access: ['write'],
+          },
+          handleSdkResult,
+        );
+        loginApi.open();
+      } else if (typeof loginApi.auth === 'function') {
+        loginApi.auth(
+          {
+            client_id: clientId,
+            request_access: ['write'],
+          },
+          handleSdkResult,
+        );
+      } else {
+        throw new Error('Telegram.Login.init / open API unavailable');
+      }
+
+      if (popupBlocked && !settled) {
+        rejectWithFailure('Please allow popups for this site to sign in with Telegram.');
+      }
+    } catch (err) {
+      rejectWithFailure(
+        err instanceof Error ? err.message : 'Unable to launch Telegram Login popup.',
+        true,
+      );
+    } finally {
+      window.open = originalOpen;
+    }
+  });
+
+  return await verifyTelegramAuthWithBackend(normalizedPayload);
+}

@@ -1,0 +1,239 @@
+rules_version = '2';
+
+service cloud.firestore {
+  match /databases/{database}/documents {
+    // Global default-deny safety net
+    match /{document=**} {
+      allow read, write: if false;
+    }
+
+    function isValidId(id) {
+      return id is string && id.size() >= 1 && id.size() <= 128 && id.matches('^[a-zA-Z0-9_\\-]+$');
+    }
+
+    function incoming() {
+      return request.resource.data;
+    }
+
+    function existing() {
+      return resource.data;
+    }
+
+    function isSignedIn() {
+      return request.auth != null;
+    }
+
+    function isVerifiedUser() {
+      return isSignedIn() && request.auth.token.email_verified == true;
+    }
+
+    function isOwner(userId) {
+      return isSignedIn() && request.auth.uid == userId;
+    }
+
+    function isValidMissionStats(stats) {
+      return stats is map
+        && stats.keys().hasAll([
+          'totalDistance',
+          'totalSini',
+          'totalRekebots',
+          'totalPowerups',
+          'totalSlides',
+          'totalJumps',
+          'bestRunScore'
+        ])
+        && stats.keys().hasOnly([
+          'totalDistance',
+          'totalSini',
+          'totalRekebots',
+          'totalPowerups',
+          'totalSlides',
+          'totalJumps',
+          'bestRunScore'
+        ])
+        && stats.totalDistance is int && stats.totalDistance >= 0
+        && stats.totalSini is int && stats.totalSini >= 0
+        && stats.totalRekebots is int && stats.totalRekebots >= 0
+        && stats.totalPowerups is int && stats.totalPowerups >= 0
+        && stats.totalSlides is int && stats.totalSlides >= 0
+        && stats.totalJumps is int && stats.totalJumps >= 0
+        && stats.bestRunScore is int && stats.bestRunScore >= 0;
+    }
+
+    function isValidUserProfile(data, userId) {
+      return data.keys().hasAll([
+          'uid',
+          'displayName',
+          'totalSini',
+          'totalRekebots',
+          'bestScore',
+          'bestDistance',
+          'runsCompleted',
+          'selectedRunner',
+          'unlockedRunners',
+          'completedMissionIds',
+          'missionStats',
+          'createdAt',
+          'updatedAt'
+        ])
+        && data.keys().hasOnly([
+          'uid',
+          'displayName',
+          'totalSini',
+          'totalRekebots',
+          'bestScore',
+          'bestDistance',
+          'runsCompleted',
+          'selectedRunner',
+          'unlockedRunners',
+          'completedMissionIds',
+          'missionStats',
+          'createdAt',
+          'updatedAt'
+        ])
+        && data.uid is string && data.uid == userId && isValidId(data.uid)
+        && data.displayName is string && data.displayName.size() >= 1 && data.displayName.size() <= 40
+        && data.totalSini is int && data.totalSini >= 0
+        && data.totalRekebots is int && data.totalRekebots >= 0
+        && data.bestScore is int && data.bestScore >= 0
+        && data.bestDistance is int && data.bestDistance >= 0
+        && data.runsCompleted is int && data.runsCompleted >= 0
+        && data.selectedRunner is string && data.selectedRunner.size() >= 1 && data.selectedRunner.size() <= 20
+        && data.selectedRunner in ['abebe', 'selam', 'dawit']
+        && data.unlockedRunners is list && data.unlockedRunners.size() >= 1 && data.unlockedRunners.size() <= 10
+        && data.unlockedRunners[0] is string && data.unlockedRunners[0].size() <= 20
+        && data.unlockedRunners.hasOnly(['abebe', 'selam', 'dawit'])
+        && data.completedMissionIds is list && data.completedMissionIds.size() <= 30
+        && (data.completedMissionIds.size() == 0 || (data.completedMissionIds[0] is string && data.completedMissionIds[0].size() <= 40))
+        && data.completedMissionIds.hasOnly([
+          'm_dist_300',
+          'm_sini_40',
+          'm_rekebot_4',
+          'm_powerup_3',
+          'm_slide_10',
+          'm_jump_15',
+          'm_dist_1500',
+          'm_sini_200',
+          'm_rekebot_15'
+        ])
+        && isValidMissionStats(data.missionStats)
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidLeaderboardEntry(data, entryId) {
+      return data.keys().hasAll([
+          'userId',
+          'runnerName',
+          'score',
+          'distance',
+          'multiplier',
+          'sini',
+          'powerups',
+          'rekebots',
+          'characterId',
+          'createdAt',
+          'updatedAt'
+        ])
+        && data.keys().hasOnly([
+          'userId',
+          'runnerName',
+          'score',
+          'distance',
+          'multiplier',
+          'sini',
+          'powerups',
+          'rekebots',
+          'characterId',
+          'createdAt',
+          'updatedAt'
+        ])
+        && data.userId is string && data.userId == entryId && isValidId(data.userId)
+        && data.runnerName is string && data.runnerName.size() >= 1 && data.runnerName.size() <= 32
+        && data.distance is int && data.distance >= 0
+        && data.multiplier is int && data.multiplier >= 1 && data.multiplier <= 100
+        && data.sini is int && data.sini >= 0
+        && data.powerups is int && data.powerups >= 0
+        && data.rekebots is int && data.rekebots >= 0
+        && data.score is int && data.score >= 0
+        && data.score == (data.distance * data.multiplier) + (data.sini * data.powerups)
+        && data.characterId is string && data.characterId.size() >= 1 && data.characterId.size() <= 20
+        && data.characterId in ['abebe', 'selam', 'dawit']
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    // Player private profile & progression
+    match /users/{userId} {
+      allow get: if isValidId(userId) && isOwner(userId);
+      allow list: if false;
+
+      allow create: if isVerifiedUser()
+        && isValidId(userId)
+        && isOwner(userId)
+        && isValidUserProfile(incoming(), userId)
+        && incoming().createdAt == request.time
+        && incoming().updatedAt == request.time;
+
+      allow update: if isVerifiedUser()
+        && isValidId(userId)
+        && isOwner(userId)
+        && isValidUserProfile(incoming(), userId)
+        && incoming().uid == existing().uid
+        && incoming().createdAt == existing().createdAt
+        && incoming().updatedAt == request.time
+        && incoming().diff(existing()).affectedKeys().hasOnly([
+          'displayName',
+          'totalSini',
+          'totalRekebots',
+          'bestScore',
+          'bestDistance',
+          'runsCompleted',
+          'selectedRunner',
+          'unlockedRunners',
+          'completedMissionIds',
+          'missionStats',
+          'updatedAt'
+        ]);
+
+      allow delete: if false;
+    }
+
+    // Public global competitive leaderboard (zero PII, keyed by userId)
+    match /leaderboard/{entryId} {
+      allow get: if isValidId(entryId);
+      allow list: if true;
+
+      allow create: if isVerifiedUser()
+        && isValidId(entryId)
+        && isOwner(entryId)
+        && isValidLeaderboardEntry(incoming(), entryId)
+        && incoming().createdAt == request.time
+        && incoming().updatedAt == request.time;
+
+      allow update: if isVerifiedUser()
+        && isValidId(entryId)
+        && isOwner(entryId)
+        && isValidLeaderboardEntry(incoming(), entryId)
+        && incoming().userId == existing().userId
+        && incoming().createdAt == existing().createdAt
+        && incoming().updatedAt == request.time
+        && incoming().score >= existing().score
+        && incoming().diff(existing()).affectedKeys().hasOnly([
+          'runnerName',
+          'score',
+          'distance',
+          'multiplier',
+          'sini',
+          'powerups',
+          'rekebots',
+          'characterId',
+          'updatedAt'
+        ]);
+
+      allow delete: if isVerifiedUser()
+        && isValidId(entryId)
+        && isOwner(entryId);
+    }
+  }
+}

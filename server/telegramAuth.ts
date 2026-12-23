@@ -1,0 +1,366 @@
+import crypto from 'node:crypto';
+import type { TelegramSessionUser } from './oauthHelpers.ts';
+
+const TELEGRAM_ISSUER = 'https://oauth.telegram.org';
+const TELEGRAM_JWKS_URL = 'https://oauth.telegram.org/.well-known/jwks.json';
+const MAX_AUTH_AGE_SECONDS = 86400; // 24 hours
+const MAX_FUTURE_SKEW_SECONDS = 300; // 5 minutes
+const JWKS_CACHE_TTL_MS = 60 * 60 * 1000; // 1 hour
+
+export type TelegramConfigMode =
+  | { mode: 'oidc'; clientId: string; clientSecret?: string; botToken?: string }
+  | { mode: 'bot'; botId: string; botToken: string }
+  | { mode: 'unconfigured' };
+
+export interface TelegramJwk {
+  kty: string;
+  kid?: string;
+  alg?: string;
+  use?: string;
+  crv?: string;
+  x?: string;
+  y?: string;
+  n?: string;
+  e?: string;
+  ext?: boolean;
+  key_ops?: string[];
+}
+
+interface CachedJwks {
+  keys: TelegramJwk[];
+  fetchedAt: number;
+}
+
+let jwksCache: CachedJwks | null = null;
+
+export function resolveTelegramConfig(env: NodeJS.ProcessEnv = process.env): TelegramConfigMode {
+  const clientId = (env['TELEGRAM_CLIENT_ID'] || env['VITE_TELEGRAM_CLIENT_ID'] || '').trim();
+  const clientSecret = (env['TELEGRAM_CLIENT_SECRET'] || '').trim() || undefined;
+  const botToken = (env['TELEGRAM_BOT_TOKEN'] || '').trim();
+  const validBotToken = botToken && botToken.includes(':') ? botToken : undefined;
+
+  if (clientId) {
+    return {
+      mode: 'oidc',
+      clientId,
+      ...(clientSecret ? { clientSecret } : {}),
+      ...(validBotToken ? { botToken: validBotToken } : {}),
+    };
+  }
+
+  if (validBotToken) {
+    const botId = validBotToken.split(':')[0]?.trim() || '';
+    if (/^\d+$/.test(botId)) {
+      return { mode: 'bot', botId, botToken: validBotToken };
+    }
+  }
+
+  return { mode: 'unconfigured' };
+}
+
+export function getPublicTelegramClientId(config: TelegramConfigMode): string | null {
+  if (config.mode === 'oidc') return config.clientId;
+  if (config.mode === 'bot') return config.botId;
+  return null;
+}
+
+export function buildTelegramUid(telegramId: string | number): string {
+  const clean = String(telegramId).trim();
+  if (!/^[a-zA-Z0-9_-]{1,100}$/.test(clean)) {
+    throw new Error('Invalid Telegram user identifier');
+  }
+  return `tg_${clean}`;
+}
+
+export function sanitizeUsername(raw: unknown): string | null {
+  if (typeof raw !== 'string') return null;
+  const cleaned = raw.trim().replace(/^@+/, '').replace(/[^a-zA-Z0-9_]/g, '').slice(0, 32);
+  return cleaned.length > 0 ? cleaned : null;
+}
+
+export function formatTelegramDisplayName(data: {
+  firstName?: unknown;
+  lastName?: unknown;
+  name?: unknown;
+  username?: unknown;
+}): string {
+  const full =
+    typeof data.name === 'string' && data.name.trim()
+      ? data.name.trim()
+      : [data.firstName, data.lastName]
+          .filter((v): v is string => typeof v === 'string' && v.trim().length > 0)
+          .map((v) => v.trim())
+          .join(' ');
+  const username = sanitizeUsername(data.username);
+  const candidate = full || (username ? `@${username}` : 'Telegram Runner');
+  return candidate.replace(/\s+/g, ' ').slice(0, 40);
+}
+
+export function sanitizePhotoUrl(raw: unknown): string | null {
+  if (typeof raw !== 'string') return null;
+  const trimmed = raw.trim();
+  if (!trimmed) return null;
+  try {
+    const parsed = new URL(trimmed);
+    if (parsed.protocol !== 'https:') return null;
+    return parsed.toString().slice(0, 500);
+  } catch {
+    return null;
+  }
+}
+
+export function decodeTgAuthResultBase64(raw: string): Record<string, unknown> {
+  const normalized = raw.trim().replace(/-/g, '+').replace(/_/g, '/');
+  if (!normalized || normalized.length > 8192) {
+    throw new Error('Invalid Telegram auth payload size');
+  }
+  const json = Buffer.from(normalized, 'base64').toString('utf8');
+  const parsed: unknown = JSON.parse(json);
+  if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) {
+    throw new Error('Malformed Telegram auth payload');
+  }
+  return parsed as Record<string, unknown>;
+}
+
+/**
+ * Verifies classic Telegram Login Widget / OAuth redirect data using
+ * secret_key = SHA256(bot_token) and HMAC-SHA256(data_check_string, secret_key).
+ */
+export function verifyTelegramBotAuthPayload(
+  payload: Record<string, unknown>,
+  botToken: string,
+  nowSec: number = Math.floor(Date.now() / 1000),
+): TelegramSessionUser {
+  if (!botToken || !botToken.includes(':')) {
+    throw new Error('Telegram bot token is missing or malformed');
+  }
+
+  const receivedHash = typeof payload['hash'] === 'string' ? payload['hash'].trim().toLowerCase() : '';
+  if (!/^[a-f0-9]{64}$/.test(receivedHash)) {
+    throw new Error('Missing or invalid Telegram hash');
+  }
+
+  const authDateNum = Number(payload['auth_date']);
+  if (!Number.isFinite(authDateNum) || authDateNum <= 0) {
+    throw new Error('Missing or invalid auth_date');
+  }
+  const age = nowSec - authDateNum;
+  if (age > MAX_AUTH_AGE_SECONDS || age < -MAX_FUTURE_SKEW_SECONDS) {
+    throw new Error('Telegram login payload expired');
+  }
+
+  const rawId = payload['id'];
+  if (rawId === undefined || rawId === null || !/^\d{1,30}$/.test(String(rawId))) {
+    throw new Error('Missing or invalid Telegram user id');
+  }
+
+  const checkPairs: string[] = [];
+  for (const key of Object.keys(payload).sort()) {
+    if (key === 'hash') continue;
+    const val = payload[key];
+    if (val === undefined || val === null) continue;
+    checkPairs.push(`${key}=${String(val)}`);
+  }
+  const dataCheckString = checkPairs.join('\n');
+
+  const secretKey = crypto.createHash('sha256').update(botToken, 'utf8').digest();
+  const expectedHash = crypto
+    .createHmac('sha256', secretKey)
+    .update(dataCheckString, 'utf8')
+    .digest('hex');
+
+  const expectedBuf = Buffer.from(expectedHash, 'hex');
+  const actualBuf = Buffer.from(receivedHash, 'hex');
+  if (expectedBuf.length !== actualBuf.length || !crypto.timingSafeEqual(expectedBuf, actualBuf)) {
+    throw new Error('Telegram signature verification failed');
+  }
+
+  const telegramId = String(rawId);
+  return {
+    uid: buildTelegramUid(telegramId),
+    telegramId,
+    username: sanitizeUsername(payload['username']),
+    displayName: formatTelegramDisplayName({
+      firstName: payload['first_name'],
+      lastName: payload['last_name'],
+      username: payload['username'],
+    }),
+    photoUrl: sanitizePhotoUrl(payload['photo_url']),
+  };
+}
+
+function decodeBase64UrlBuffer(segment: string): Buffer {
+  const padded =
+    segment.replace(/-/g, '+').replace(/_/g, '/') + '='.repeat((4 - (segment.length % 4)) % 4);
+  return Buffer.from(padded, 'base64');
+}
+
+function decodeBase64UrlJson(segment: string): Record<string, unknown> {
+  const parsed: unknown = JSON.parse(decodeBase64UrlBuffer(segment).toString('utf8'));
+  if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) {
+    throw new Error('Malformed JWT segment');
+  }
+  return parsed as Record<string, unknown>;
+}
+
+/**
+ * Parses and validates claims inside a Telegram OIDC id_token JWT.
+ */
+export function decodeAndValidateTelegramIdToken(
+  idToken: string,
+  expectedClientId: string,
+  nowSec: number = Math.floor(Date.now() / 1000),
+): TelegramSessionUser {
+  const parts = idToken.split('.');
+  if (parts.length !== 3 || !parts[0] || !parts[1] || !parts[2]) {
+    throw new Error('Invalid Telegram id_token format');
+  }
+
+  const claims = decodeBase64UrlJson(parts[1]);
+  const iss = typeof claims['iss'] === 'string' ? claims['iss'].replace(/\/+$/, '') : '';
+  if (iss !== TELEGRAM_ISSUER) {
+    throw new Error('Invalid Telegram id_token issuer');
+  }
+
+  const aud = claims['aud'];
+  const audValid =
+    (typeof aud === 'string' && aud === expectedClientId) ||
+    (Array.isArray(aud) && aud.includes(expectedClientId));
+  if (!audValid) {
+    throw new Error('Invalid Telegram id_token audience');
+  }
+
+  const exp = Number(claims['exp']);
+  if (!Number.isFinite(exp) || exp <= nowSec - 60) {
+    throw new Error('Telegram id_token expired');
+  }
+
+  const iat = claims['iat'] !== undefined ? Number(claims['iat']) : null;
+  if (iat !== null && (!Number.isFinite(iat) || iat > nowSec + MAX_FUTURE_SKEW_SECONDS)) {
+    throw new Error('Invalid Telegram id_token issued-at claim');
+  }
+
+  const sub = claims['sub'] ?? claims['id'];
+  if (sub === undefined || sub === null || String(sub).trim().length === 0) {
+    throw new Error('Missing Telegram subject claim');
+  }
+
+  const telegramId = String(sub).trim();
+  const username = sanitizeUsername(claims['preferred_username'] ?? claims['username']);
+  return {
+    uid: buildTelegramUid(telegramId),
+    telegramId,
+    username,
+    displayName: formatTelegramDisplayName({
+      name: claims['name'],
+      firstName: claims['given_name'] ?? claims['first_name'],
+      lastName: claims['family_name'] ?? claims['last_name'],
+      username,
+    }),
+    photoUrl: sanitizePhotoUrl(claims['picture'] ?? claims['photo_url']),
+  };
+}
+
+export async function fetchTelegramJwks(forceRefresh = false): Promise<TelegramJwk[]> {
+  const now = Date.now();
+  if (!forceRefresh && jwksCache && now - jwksCache.fetchedAt < JWKS_CACHE_TTL_MS) {
+    return jwksCache.keys;
+  }
+
+  const resp = await fetch(TELEGRAM_JWKS_URL, {
+    headers: { Accept: 'application/json' },
+    signal: AbortSignal.timeout(5000),
+  });
+  if (!resp.ok) {
+    throw new Error(`Failed to fetch Telegram JWKS (${resp.status})`);
+  }
+  const data = (await resp.json()) as { keys?: unknown };
+  if (!Array.isArray(data.keys) || data.keys.length === 0) {
+    throw new Error('Telegram JWKS response did not include any signing keys');
+  }
+  const keys = data.keys.filter(
+    (k): k is TelegramJwk => Boolean(k && typeof k === 'object' && typeof (k as TelegramJwk).kty === 'string'),
+  );
+  jwksCache = { keys, fetchedAt: now };
+  return keys;
+}
+
+function verifyJwtSignatureWithJwk(
+  signingInput: Buffer,
+  signature: Buffer,
+  alg: string,
+  jwk: TelegramJwk,
+): boolean {
+  const publicKey = crypto.createPublicKey({
+    key: jwk as unknown as crypto.JsonWebKey,
+    format: 'jwk',
+  });
+  if (alg === 'RS256') {
+    return crypto.verify('sha256', signingInput, publicKey, signature);
+  }
+  if (alg === 'ES256' || alg === 'ES256K') {
+    return crypto.verify(
+      'sha256',
+      signingInput,
+      { key: publicKey, dsaEncoding: 'ieee-p1363' },
+      signature,
+    );
+  }
+  if (alg === 'EdDSA') {
+    return crypto.verify(null, signingInput, publicKey, signature);
+  }
+  return false;
+}
+
+/**
+ * Cryptographically verifies a Telegram id_token JWT using Telegram's official
+ * JWKS public keys and validates issuer, audience, expiry, and subject claims.
+ */
+export async function verifyTelegramIdToken(
+  idToken: string,
+  expectedClientId: string,
+  opts?: {
+    nowSec?: number;
+    getJwks?: (forceRefresh?: boolean) => Promise<TelegramJwk[]>;
+  },
+): Promise<TelegramSessionUser> {
+  const parts = idToken.split('.');
+  if (parts.length !== 3 || !parts[0] || !parts[1] || !parts[2]) {
+    throw new Error('Invalid Telegram id_token format');
+  }
+
+  const header = decodeBase64UrlJson(parts[0]);
+  const alg = typeof header['alg'] === 'string' ? header['alg'] : '';
+  const kid = typeof header['kid'] === 'string' ? header['kid'] : undefined;
+  if (!['RS256', 'ES256', 'ES256K', 'EdDSA'].includes(alg)) {
+    throw new Error(`Unsupported Telegram id_token signing algorithm: ${alg || 'none'}`);
+  }
+
+  const getJwks = opts?.getJwks ?? fetchTelegramJwks;
+  let keys = await getJwks(false);
+  let candidates = keys.filter((k) => (!kid || k.kid === kid) && (!k.alg || k.alg === alg));
+
+  if (candidates.length === 0) {
+    keys = await getJwks(true);
+    candidates = keys.filter((k) => (!kid || k.kid === kid) && (!k.alg || k.alg === alg));
+  }
+  if (candidates.length === 0) {
+    throw new Error('No matching Telegram JWKS signing key found for id_token');
+  }
+
+  const signingInput = Buffer.from(`${parts[0]}.${parts[1]}`, 'utf8');
+  const signature = decodeBase64UrlBuffer(parts[2]);
+
+  const signatureValid = candidates.some((jwk) => {
+    try {
+      return verifyJwtSignatureWithJwk(signingInput, signature, alg, jwk);
+    } catch {
+      return false;
+    }
+  });
+  if (!signatureValid) {
+    throw new Error('Telegram id_token cryptographic signature verification failed');
+  }
+
+  return decodeAndValidateTelegramIdToken(idToken, expectedClientId, opts?.nowSec);
+}

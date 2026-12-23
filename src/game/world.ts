@@ -1,0 +1,2661 @@
+import * as THREE from 'three';
+import { RoomEnvironment } from 'three/examples/jsm/environments/RoomEnvironment.js';
+import { audioManager } from './audio';
+import {
+  animateChasingAuntieRig,
+  animateRunnerRig,
+  createAcaciaTree,
+  createAddisBuilding,
+  createAddisCityBus,
+  createAddisMinibus,
+  createAddisSkyline,
+  createAuntieBunaCorner,
+  createChasingAuntieRig,
+  createCitySedan,
+  createCorridorPalmTree,
+  createCorridorPineTree,
+  createGoldLotusStreetlamp,
+  createLadaTaxi,
+  createObstacleMesh,
+  createPowerUpMesh,
+  createRekebotMesh,
+  createRunnerRig,
+  createSiniMesh,
+  type ChasingAuntieRig,
+  type RunnerRig,
+} from './models';
+import {
+  activatePowerUp,
+  AUNTIE_DODGE_DURATION,
+  AUNTIE_DODGE_SETTLE_DURATION,
+  AUNTIE_LAND_RECOVERY_DURATION,
+  AUNTIE_SLIDE_DURATION,
+  BASE_SPEED,
+  calculateFinalScore,
+  canCollectItem,
+  classifyBajajCrashScenario,
+  computeSiniIdlePose,
+  createInitialAuntiePursuit,
+  createInitialRunnerPhysics,
+  DODGE_DURATION,
+  DODGE_SETTLE_DURATION,
+  doesRunnerCollideWithObstacle,
+  evaluateSiniFlightBezier,
+  evaluateSiniPopScale,
+  generateTrackPattern,
+  getObstacleSpacingForSpeed,
+  getPowerUpDuration,
+  getRekebotSpawnIntervalMeters,
+  getSpeedForRunTime,
+  IDLE_EMOTE_THRESHOLD_SEC,
+  LAND_RECOVERY_DURATION,
+  LANE_POSITIONS,
+  pickNextFlirtyEmote,
+  pickNextIdleEmote,
+  queueAuntieMirroredAction,
+  resolveBajajHitOutcome,
+  resolveUnshieldedObstacleHit,
+  shiftLane,
+  SINI_FLIGHT_DURATION,
+  SINI_MAGNET_RADIUS,
+  SINI_POP_DURATION,
+  SINI_SPIN_SPEED_RAD,
+  SLIDE_DURATION,
+  stepAuntiePursuit,
+  stepRunnerPhysics,
+  stepSiniMagnetMotion,
+  STUMBLE_DURATION,
+  STUMBLE_JITTER_DURATION,
+  tickPowerUp,
+  triggerJump,
+  triggerSlide,
+  triggerStumble,
+  type AuntieObstacleSnapshot,
+  type AuntiePursuitState,
+  type BajajCrashScenario,
+} from './rules';
+import {
+  AdaptiveFpsWatchdog,
+  detectDevicePerformanceProfile,
+} from './performance';
+import { createWorldTextures, type WorldTextures } from './textures';
+import {
+  RUNNER_CHARACTERS,
+  type CollectibleKind,
+  type GameState,
+  type IdleEmoteId,
+  type LaneIndex,
+  type ObstacleKind,
+  type PowerUpType,
+  type RunnerId,
+  type RunStats,
+} from './types';
+
+const SEGMENT_LENGTH = 28;
+const SEGMENT_COUNT = 8;
+
+interface ActiveObstacle {
+  mesh: THREE.Group;
+  lane: LaneIndex;
+  kind: ObstacleKind;
+  z: number;
+  smashed: boolean;
+}
+
+interface ActiveCollectible {
+  mesh: THREE.Group;
+  lane: LaneIndex;
+  kind: CollectibleKind;
+  powerUpType?: PowerUpType;
+  baseY: number;
+  z: number;
+  collected: boolean;
+  phaseOffset: number;
+  siniState: 'idle' | 'magnet_pull' | 'popping';
+  magnetElapsed: number;
+  unlatchDirX: number;
+  unlatchDirY: number;
+  unlatchDirZ: number;
+  trailIdx: number;
+  popElapsed: number;
+  tiltX: number;
+  tiltZ: number;
+}
+
+interface TrackSegment {
+  group: THREE.Group;
+  zStart: number; // back/near edge in world Z (runner moves toward -Z)
+}
+
+interface ParticleItem {
+  mesh: THREE.Mesh;
+  vx: number;
+  vy: number;
+  vz: number;
+  life: number;
+  maxLife: number;
+  isDust: boolean;
+}
+
+interface GlowRingItem {
+  mesh: THREE.Mesh;
+  material: THREE.MeshBasicMaterial;
+  life: number;
+  maxLife: number;
+}
+
+const MAGNET_TRAIL_POINTS = 7;
+
+interface MagnetTrailItem {
+  mesh: THREE.Mesh;
+  geometry: THREE.BufferGeometry;
+  material: THREE.MeshBasicMaterial;
+  positions: THREE.Vector3[];
+  active: boolean;
+  attached: boolean;
+  fadeLife: number;
+  maxFadeLife: number;
+  pointCount: number;
+}
+
+interface SiniFlightItem {
+  mesh: THREE.Group;
+  cupRoot: THREE.Group;
+  active: boolean;
+  elapsed: number;
+  duration: number;
+  p0x: number;
+  p0y: number;
+  p2x: number;
+  p2y: number;
+  startScale: number;
+  spinY: number;
+}
+
+export interface WorldCallbacks {
+  onHudUpdate: (stats: RunStats) => void;
+  onSiniArrived?: () => void;
+  onStateChange: (state: GameState) => void;
+  onRunEnded: (finalStats: RunStats) => void;
+}
+
+export interface BunaWorldController {
+  startRun: () => void;
+  pauseRun: () => void;
+  resumeRun: () => void;
+  returnToTitle: () => void;
+  setLoadingPreview: (active: boolean) => void;
+  setRunnerCharacter: (id: RunnerId, celebrate?: boolean) => void;
+  setWardrobePreview: (active: boolean, id?: RunnerId) => void;
+  setPowerUpLevels: (levels: Record<PowerUpType, number>) => void;
+  triggerFlirtReaction: () => void;
+  setBaseMultiplier: (mult: number) => void;
+  setHudSiniTarget: (x: number, y: number) => void;
+  inputMoveLeft: () => void;
+  inputMoveRight: () => void;
+  inputJump: () => void;
+  inputSlide: () => void;
+  inputDoubleTap: () => void;
+  getState: () => GameState;
+  getSnapshot: () => RunStats;
+  dispose: () => void;
+}
+
+// Reusable scratch objects (Zero GC in render loop)
+const _camTargetPos = new THREE.Vector3();
+const _camTargetLook = new THREE.Vector3();
+const _camLook = new THREE.Vector3(0, 1.8, -12);
+const _projVec = new THREE.Vector3();
+const _trailRight = new THREE.Vector3();
+const _trailDir = new THREE.Vector3();
+const _trailForward = new THREE.Vector3();
+
+export function mountBunaWorld(
+  container: HTMLElement,
+  initialRunnerId: RunnerId,
+  initialMultiplier: number,
+  callbacks: WorldCallbacks,
+  initialLoadingPreview = false,
+): BunaWorldController {
+  const initW = container.clientWidth || window.innerWidth;
+  const initH = container.clientHeight || window.innerHeight;
+  const { profile: perfProfile } = detectDevicePerformanceProfile(initW, initH);
+  const isSoftwareGl = perfProfile.isSoftwareGl;
+  const fpsWatchdog = new AdaptiveFpsWatchdog(
+    perfProfile,
+    typeof window !== 'undefined' ? window.devicePixelRatio || 1 : 1,
+  );
+
+  const renderer = new THREE.WebGLRenderer({
+    antialias: perfProfile.antialias,
+    powerPreference: 'high-performance',
+  });
+  renderer.outputColorSpace = THREE.SRGBColorSpace;
+  renderer.toneMapping = THREE.ACESFilmicToneMapping;
+  renderer.toneMappingExposure = 0.94;
+  renderer.setPixelRatio(fpsWatchdog.getCurrentPixelRatio());
+  renderer.shadowMap.enabled = perfProfile.shadowsEnabled;
+  renderer.shadowMap.type =
+    perfProfile.shadowType === 'pcf_soft' ? THREE.PCFSoftShadowMap : THREE.PCFShadowMap;
+  renderer.autoClear = false;
+  renderer.setSize(initW, initH);
+
+  container.innerHTML = '';
+  container.appendChild(renderer.domElement);
+
+  const scene = new THREE.Scene();
+  const horizonSkyColor = new THREE.Color(0x0d172e); // Clear midnight Addis horizon
+  scene.background = horizonSkyColor;
+  scene.fog = new THREE.Fog(0x101c38, 108, 305);
+
+  // Studio environment reflection via RoomEnvironment + PMREMGenerator
+  const pmremGenerator = new THREE.PMREMGenerator(renderer);
+  scene.environment = pmremGenerator.fromScene(new RoomEnvironment(), 0.04).texture;
+  pmremGenerator.dispose();
+
+  const initAspect = initW / initH;
+  const camera = new THREE.PerspectiveCamera(60, initAspect, 0.1, 360);
+  let prevCameraFov = camera.fov;
+  if (initialLoadingPreview) {
+    camera.position.set(0, 2.55, 6.2);
+    _camLook.set(0, 1.95, -14);
+  } else if (initAspect < 0.85) {
+    camera.position.set(0.22, 1.72, 5.25);
+    _camLook.set(0.0, 1.38, -2.5);
+  } else {
+    camera.position.set(1.55, 1.78, 4.15);
+    _camLook.set(0.35, 1.42, -3.2);
+  }
+  camera.lookAt(_camLook);
+
+  // Secondary screen-aligned 3D scene for HUD-bound Bezier Sini proxies
+  let viewportW = initW;
+  let viewportH = initH;
+  const hudFlightScene = new THREE.Scene();
+  hudFlightScene.environment = scene.environment;
+  const hudFlightCamera = new THREE.OrthographicCamera(0, initW, initH, 0, -260, 260);
+  hudFlightScene.add(new THREE.AmbientLight(0xfff1d6, 0.95));
+  const hudKeyLight = new THREE.DirectionalLight(0xfff7e2, 2.2);
+  hudKeyLight.position.set(220, 340, 320);
+  hudFlightScene.add(hudKeyLight);
+
+  const effectiveAnisotropy = Math.min(
+    renderer.capabilities.getMaxAnisotropy(),
+    perfProfile.anisotropyCap,
+  );
+  const textures: WorldTextures = createWorldTextures(effectiveAnisotropy, perfProfile.textureScale);
+
+  // Clear Starry Midnight Addis Sky Dome
+  const skyCanvas = document.createElement('canvas');
+  skyCanvas.width = 512;
+  skyCanvas.height = 512;
+  const skCtx = skyCanvas.getContext('2d')!;
+  const skGrad = skCtx.createLinearGradient(0, 0, 0, 512);
+  skGrad.addColorStop(0.0, '#02050f');
+  skGrad.addColorStop(0.28, '#060d21');
+  skGrad.addColorStop(0.50, '#0c1836');
+  skGrad.addColorStop(0.68, '#132245');
+  skGrad.addColorStop(1.0, '#0d172e');
+  skCtx.fillStyle = skGrad;
+  skCtx.fillRect(0, 0, 512, 512);
+  const skyDomeTex = new THREE.CanvasTexture(skyCanvas);
+  skyDomeTex.colorSpace = THREE.SRGBColorSpace;
+  const skyDome = new THREE.Mesh(
+    new THREE.SphereGeometry(320, 28, 18),
+    new THREE.MeshBasicMaterial({
+      map: skyDomeTex,
+      side: THREE.BackSide,
+      depthWrite: false,
+      fog: false,
+    }),
+  );
+  scene.add(skyDome);
+
+  // Crisp 3D starfield (two layers: fine pinpoints + brighter highland stars)
+  const starDotCanvas = document.createElement('canvas');
+  starDotCanvas.width = 32;
+  starDotCanvas.height = 32;
+  const sdCtx = starDotCanvas.getContext('2d')!;
+  const sdGrad = sdCtx.createRadialGradient(16, 16, 0, 16, 16, 16);
+  sdGrad.addColorStop(0.0, 'rgba(255,255,255,1.0)');
+  sdGrad.addColorStop(0.35, 'rgba(240,247,255,0.85)');
+  sdGrad.addColorStop(0.7, 'rgba(191,219,254,0.22)');
+  sdGrad.addColorStop(1.0, 'rgba(0,0,0,0.0)');
+  sdCtx.fillStyle = sdGrad;
+  sdCtx.fillRect(0, 0, 32, 32);
+  const starDotTex = new THREE.CanvasTexture(starDotCanvas);
+
+  let starSeed = 4201;
+  const nextStarRand = () => {
+    starSeed = (starSeed * 16807) % 2147483647;
+    return (starSeed - 1) / 2147483646;
+  };
+  const makeStarLayer = (count: number, size: number, opacity: number, minElev: number) => {
+    const positions = new Float32Array(count * 3);
+    const colors = new Float32Array(count * 3);
+    const color = new THREE.Color();
+    for (let i = 0; i < count; i++) {
+      // Spread predominantly across upper forward hemisphere facing the runner's boulevard view
+      const azimuth = -Math.PI * 0.5 + (nextStarRand() - 0.5) * Math.PI * 1.45;
+      const elev = minElev + Math.pow(nextStarRand(), 0.72) * (Math.PI * 0.44 - minElev);
+      const radius = 290 + nextStarRand() * 14;
+      positions[i * 3] = Math.cos(elev) * Math.cos(azimuth) * radius;
+      positions[i * 3 + 1] = Math.sin(elev) * radius;
+      positions[i * 3 + 2] = Math.cos(elev) * Math.sin(azimuth) * radius;
+
+      const tintRoll = nextStarRand();
+      if (tintRoll > 0.82) color.setHex(0xfff1c9); // warm gold star
+      else if (tintRoll > 0.42) color.setHex(0xf8fbff); // crisp white
+      else color.setHex(0xbfdbfe); // cool blue highland star
+      const intensity = 0.68 + nextStarRand() * 0.32;
+      colors[i * 3] = color.r * intensity;
+      colors[i * 3 + 1] = color.g * intensity;
+      colors[i * 3 + 2] = color.b * intensity;
+    }
+    const geo = new THREE.BufferGeometry();
+    geo.setAttribute('position', new THREE.BufferAttribute(positions, 3));
+    geo.setAttribute('color', new THREE.BufferAttribute(colors, 3));
+    const mat = new THREE.PointsMaterial({
+      size,
+      sizeAttenuation: false,
+      map: starDotTex,
+      vertexColors: true,
+      transparent: true,
+      opacity,
+      blending: THREE.AdditiveBlending,
+      depthWrite: false,
+      fog: false,
+    });
+    return new THREE.Points(geo, mat);
+  };
+  scene.add(makeStarLayer(520, 2.35, 0.92, 0.08));
+  scene.add(makeStarLayer(72, 4.4, 0.96, 0.14));
+
+  // Glowing full moon with delicate crater shading framed cleanly left of the skyline spires
+  const moonCanvas = document.createElement('canvas');
+  moonCanvas.width = 256;
+  moonCanvas.height = 128;
+  const mnCtx = moonCanvas.getContext('2d')!;
+  const mnGrad = mnCtx.createRadialGradient(128, 64, 10, 128, 64, 128);
+  mnGrad.addColorStop(0.0, '#fbfdff');
+  mnGrad.addColorStop(0.58, '#edf3fc');
+  mnGrad.addColorStop(1.0, '#cbd8ec');
+  mnCtx.fillStyle = mnGrad;
+  mnCtx.fillRect(0, 0, 256, 128);
+  // Subtle lunar maria patches for authentic moon look
+  const craters: [number, number, number, number][] = [
+    [96, 48, 22, 0.11],
+    [138, 60, 18, 0.09],
+    [118, 82, 16, 0.08],
+    [164, 44, 14, 0.08],
+    [76, 72, 12, 0.07],
+  ];
+  for (const [cx, cy, cr, alpha] of craters) {
+    const cg = mnCtx.createRadialGradient(cx, cy, cr * 0.1, cx, cy, cr);
+    cg.addColorStop(0, `rgba(128, 146, 178, ${alpha})`);
+    cg.addColorStop(1, 'rgba(128, 146, 178, 0)');
+    mnCtx.fillStyle = cg;
+    mnCtx.beginPath();
+    mnCtx.arc(cx, cy, cr, 0, Math.PI * 2);
+    mnCtx.fill();
+  }
+  const moonTex = new THREE.CanvasTexture(moonCanvas);
+  moonTex.colorSpace = THREE.SRGBColorSpace;
+
+  const moonGroup = new THREE.Group();
+  moonGroup.position.set(-46, 78, -242);
+  const moonDisc = new THREE.Mesh(
+    new THREE.SphereGeometry(8.8, 24, 24),
+    new THREE.MeshBasicMaterial({
+      map: moonTex,
+      color: 0xffffff,
+      fog: false,
+    }),
+  );
+  moonDisc.rotation.y = -Math.PI * 0.25;
+  moonGroup.add(moonDisc);
+  const moonHalo = new THREE.Sprite(
+    new THREE.SpriteMaterial({
+      map: textures.moonGlowMap,
+      color: 0xdbeafe,
+      transparent: true,
+      opacity: 0.85,
+      blending: THREE.AdditiveBlending,
+      depthWrite: false,
+      fog: false,
+    }),
+  );
+  moonHalo.scale.set(70, 70, 1);
+  moonGroup.add(moonHalo);
+  scene.add(moonGroup);
+
+  // Balanced cool moonlight key + deep indigo hemisphere + warm golden streetlamp bounce
+  const hemiLight = new THREE.HemisphereLight(0x5a7cb8, 0x161f33, 0.56);
+  scene.add(hemiLight);
+
+  const sunLight = new THREE.DirectionalLight(0xb8d4ff, 1.12);
+  sunLight.position.set(-16, 32, 14);
+  sunLight.castShadow = perfProfile.shadowsEnabled;
+  sunLight.shadow.mapSize.width = perfProfile.shadowMapSize;
+  sunLight.shadow.mapSize.height = perfProfile.shadowMapSize;
+  sunLight.shadow.camera.near = 2;
+  sunLight.shadow.camera.far = 75;
+  sunLight.shadow.camera.left = -20;
+  sunLight.shadow.camera.right = 20;
+  sunLight.shadow.camera.top = 26;
+  sunLight.shadow.camera.bottom = -18;
+  sunLight.shadow.bias = -0.0005;
+  sunLight.shadow.normalBias = 0.02;
+  scene.add(sunLight);
+  scene.add(sunLight.target);
+
+  const streetWarmFill = new THREE.DirectionalLight(0xf59e0b, 0.36);
+  streetWarmFill.position.set(14, 9, 12);
+  scene.add(streetWarmFill);
+
+  // Distant Iconic Addis Ababa Skyline (CBE Golden Curved Tower, Kazanchis High-Rises & Entoto Ridge)
+  const skylineGroup = createAddisSkyline(textures);
+  scene.add(skylineGroup);
+
+  // Extended urban ground outside road so outdoor scene never floats in a void
+  const outerGround = new THREE.Mesh(
+    new THREE.PlaneGeometry(260, 320),
+    new THREE.MeshStandardMaterial({ color: 0x0f1624, roughness: 0.95 }),
+  );
+  outerGround.rotation.x = -Math.PI / 2;
+  outerGround.position.set(0, -0.05, -110);
+  outerGround.receiveShadow = true;
+  scene.add(outerGround);
+
+  // Shared geometries & PBR materials for Addis Corridor Boulevard segments
+  const roadGeo = new THREE.PlaneGeometry(8.8, SEGMENT_LENGTH);
+  const roadMat = new THREE.MeshStandardMaterial({
+    color: 0x8f9cb0,
+    map: textures.roadMap,
+    bumpMap: textures.roadBump,
+    bumpScale: 0.025,
+    roughness: 0.56,
+  });
+  const outerRoadGeo = new THREE.PlaneGeometry(4.6, SEGMENT_LENGTH);
+  const outerRoadMat = new THREE.MeshStandardMaterial({
+    color: 0x6c788e,
+    map: textures.outerRoadMap,
+    bumpMap: textures.roadBump,
+    bumpScale: 0.02,
+    roughness: 0.65,
+  });
+  const crosswalkGeo = new THREE.PlaneGeometry(8.0, 2.75);
+  const outerCrosswalkGeo = new THREE.PlaneGeometry(4.1, 2.75);
+  const crosswalkMat = new THREE.MeshStandardMaterial({
+    color: 0xcbd5e1,
+    map: textures.crosswalkMap,
+    transparent: true,
+    depthWrite: false,
+    roughness: 0.6,
+    polygonOffset: true,
+    polygonOffsetFactor: -1,
+    polygonOffsetUnits: -1,
+  });
+  const grassMedianGeo = new THREE.BoxGeometry(1.8, 0.14, SEGMENT_LENGTH);
+  const grassMat = new THREE.MeshStandardMaterial({
+    color: 0x567067,
+    map: textures.grassMap,
+    roughness: 0.9,
+  });
+  const sidewalkGeo = new THREE.BoxGeometry(4.6, 0.2, SEGMENT_LENGTH);
+  const corridorWalkMat = new THREE.MeshStandardMaterial({
+    color: 0x6f7488,
+    map: textures.corridorWalkMap,
+    roughness: 0.84,
+  });
+
+  const segments: TrackSegment[] = [];
+  for (let i = 0; i < SEGMENT_COUNT; i++) {
+    const segGroup = new THREE.Group();
+
+    // 1. Center Playable 3-Lane Addis Boulevard (x: -4.4 .. +4.4)
+    const roadMesh = new THREE.Mesh(roadGeo, roadMat);
+    roadMesh.rotation.x = -Math.PI / 2;
+    roadMesh.position.set(0, 0.01, -SEGMENT_LENGTH / 2);
+    roadMesh.receiveShadow = true;
+    segGroup.add(roadMesh);
+
+    // 2. Left & Right Green Manicured Grass Medians (x: ±5.35)
+    [-5.35, 5.35].forEach((mx) => {
+      const median = new THREE.Mesh(grassMedianGeo, grassMat);
+      median.position.set(mx, 0.07, -SEGMENT_LENGTH / 2);
+      median.receiveShadow = true;
+      segGroup.add(median);
+    });
+
+    // 3. Left & Right Outer Parallel Avenue Lanes for moving background traffic (x: ±8.55)
+    [-8.55, 8.55].forEach((ox) => {
+      const outerRoad = new THREE.Mesh(outerRoadGeo, outerRoadMat);
+      outerRoad.rotation.x = -Math.PI / 2;
+      outerRoad.position.set(ox, 0.012, -SEGMENT_LENGTH / 2);
+      outerRoad.receiveShadow = true;
+      segGroup.add(outerRoad);
+    });
+
+    // 4. Periodic Zebra Pedestrian Crosswalks across Center & Outer Lanes
+    if (i % 2 === 0) {
+      const cwCenter = new THREE.Mesh(crosswalkGeo, crosswalkMat);
+      cwCenter.rotation.x = -Math.PI / 2;
+      cwCenter.position.set(0, 0.028, -SEGMENT_LENGTH * 0.72);
+      segGroup.add(cwCenter);
+
+      [-8.55, 8.55].forEach((ox) => {
+        const cwOuter = new THREE.Mesh(outerCrosswalkGeo, crosswalkMat);
+        cwOuter.rotation.x = -Math.PI / 2;
+        cwOuter.position.set(ox, 0.028, -SEGMENT_LENGTH * 0.72);
+        segGroup.add(cwOuter);
+      });
+    }
+
+    // 5. Outer Terracotta Bike Path + Patterned Stone Promenade Sidewalks (x: ±13.15)
+    const swRight = new THREE.Mesh(sidewalkGeo, corridorWalkMat);
+    swRight.position.set(13.15, 0.1, -SEGMENT_LENGTH / 2);
+    swRight.receiveShadow = true;
+    segGroup.add(swRight);
+
+    const swLeft = new THREE.Mesh(sidewalkGeo, corridorWalkMat);
+    swLeft.position.set(-13.15, 0.1, -SEGMENT_LENGTH / 2);
+    swLeft.rotation.y = Math.PI; // Mirror so terracotta bike lane hugs the road on both sides
+    swLeft.receiveShadow = true;
+    segGroup.add(swLeft);
+
+    // 6. Gold Lotus Streetlamps along the medians with night halos & ground light pools
+    const lampLeft = createGoldLotusStreetlamp(textures);
+    lampLeft.position.set(-5.35, 0.14, -SEGMENT_LENGTH * 0.22);
+    segGroup.add(lampLeft);
+
+    const lampRight = createGoldLotusStreetlamp(textures);
+    lampRight.position.set(5.35, 0.14, -SEGMENT_LENGTH * 0.72);
+    lampRight.rotation.y = Math.PI;
+    segGroup.add(lampRight);
+
+    // 7. Median Palm Trees & Promenade Conical Pines / Acacias
+    const palmL = createCorridorPalmTree();
+    palmL.position.set(-5.35, 0.14, -SEGMENT_LENGTH * 0.68);
+    segGroup.add(palmL);
+
+    const palmR = createCorridorPalmTree();
+    palmR.position.set(5.35, 0.14, -SEGMENT_LENGTH * 0.28);
+    segGroup.add(palmR);
+
+    const promTreeL = i % 2 === 0 ? createCorridorPineTree() : createAcaciaTree();
+    promTreeL.position.set(-13.6, 0.2, -SEGMENT_LENGTH * 0.45);
+    segGroup.add(promTreeL);
+
+    const promTreeR = i % 2 === 1 ? createCorridorPineTree() : createAcaciaTree();
+    promTreeR.position.set(13.6, 0.2, -SEGMENT_LENGTH * 0.84);
+    segGroup.add(promTreeR);
+
+    // 8. Auntie's Cultural Barchuma Buna Corner nestled along the corridor edge
+    if (i === 0 || i === 4) {
+      const auntieCorner = createAuntieBunaCorner(textures);
+      auntieCorner.position.set(i === 0 ? 5.15 : 13.3, 0.16, i === 0 ? -14.2 : -9.0);
+      auntieCorner.rotation.y = -Math.PI * 0.42;
+      segGroup.add(auntieCorner);
+    }
+
+    // 9. Modern Addis Mixed-Use Mid-Rises + Ground-Floor Ethiopian Shopfronts (x: ±19.4)
+    const leftBuilding = createAddisBuilding(i, textures);
+    leftBuilding.position.set(-19.4, 0.18, -SEGMENT_LENGTH * 0.48);
+    leftBuilding.rotation.y = Math.PI / 2;
+    segGroup.add(leftBuilding);
+
+    const rightBuilding = createAddisBuilding(i + 1, textures);
+    rightBuilding.position.set(19.4, 0.18, -SEGMENT_LENGTH * 0.54);
+    rightBuilding.rotation.y = -Math.PI / 2;
+    segGroup.add(rightBuilding);
+
+    const zStart = 12 - i * SEGMENT_LENGTH;
+    segGroup.position.z = zStart;
+    scene.add(segGroup);
+    segments.push({ group: segGroup, zStart });
+  }
+
+  // 10. Pooled Moving Background Addis Traffic on Outer Parallel Avenue Lanes (x = -8.55 oncoming, +8.55 forward)
+  interface OuterTrafficItem {
+    mesh: THREE.Group;
+    laneX: number;
+    direction: 1 | -1; // +1 moves toward +Z (oncoming), -1 moves toward -Z (forward)
+    speed: number;
+    z: number;
+  }
+  const outerTraffic: OuterTrafficItem[] = [];
+  const sedanColors = [0xcbd5e1, 0xb91c1c, 0xf1f5f9, 0x475569];
+  const makeTrafficVehicle = (idx: number): THREE.Group => {
+    const mod = idx % 5;
+    if (mod === 0) return createLadaTaxi(textures);
+    if (mod === 1) return createAddisMinibus(textures);
+    if (mod === 2) return createCitySedan(sedanColors[idx % sedanColors.length], textures);
+    if (mod === 3) return createAddisCityBus(textures);
+    return createLadaTaxi(textures);
+  };
+
+  for (let i = 0; i < 10; i++) {
+    const isLeftOncoming = i < 5;
+    const slot = i % 5;
+    const direction: 1 | -1 = isLeftOncoming ? 1 : -1;
+    const laneX = isLeftOncoming ? -8.55 : 8.55;
+    const mesh = makeTrafficVehicle(i + (isLeftOncoming ? 0 : 1));
+    mesh.rotation.y = direction === 1 ? 0 : Math.PI;
+    const z = isLeftOncoming ? -28 - slot * 34 : -8 - slot * 34;
+    mesh.position.set(laneX, 0.015, z);
+    scene.add(mesh);
+    outerTraffic.push({
+      mesh,
+      laneX,
+      direction,
+      speed: 9.2 + (slot % 3) * 1.4,
+      z,
+    });
+  }
+
+  // Runner rig
+  let currentRunnerId: RunnerId = initialRunnerId;
+  let runnerRig: RunnerRig = createRunnerRig(
+    RUNNER_CHARACTERS.find((c) => c.id === currentRunnerId) ?? RUNNER_CHARACTERS[0],
+    textures,
+  );
+  runnerRig.root.visible = !initialLoadingPreview;
+  scene.add(runnerRig.root);
+
+  // Chasing Ethiopian Auntie in Netela + Tibeb headscarf brandishing wooden buna spoon
+  const auntieRig: ChasingAuntieRig = createChasingAuntieRig(textures);
+  auntieRig.root.visible = false;
+  scene.add(auntieRig.root);
+
+  // Pooled particle ring buffer (Zero GC inside rAF)
+  const PARTICLE_POOL_SIZE = 60;
+  const particlePool: ParticleItem[] = [];
+  const particleGeo = new THREE.BoxGeometry(0.14, 0.14, 0.14);
+  const particleMat = new THREE.MeshBasicMaterial({ color: 0xfacc15 });
+  for (let i = 0; i < PARTICLE_POOL_SIZE; i++) {
+    const mesh = new THREE.Mesh(particleGeo, particleMat.clone());
+    mesh.visible = false;
+    scene.add(mesh);
+    particlePool.push({ mesh, vx: 0, vy: 0, vz: 0, life: 0, maxLife: 0.5, isDust: false });
+  }
+  let particleCursor = 0;
+
+  function emitParticles(x: number, y: number, z: number, colorHex: number, count: number) {
+    for (let i = 0; i < count; i++) {
+      const p = particlePool[particleCursor];
+      particleCursor = (particleCursor + 1) % PARTICLE_POOL_SIZE;
+      p.mesh.position.set(x, y, z);
+      (p.mesh.material as THREE.MeshBasicMaterial).color.setHex(colorHex);
+      p.mesh.scale.setScalar(1);
+      p.mesh.visible = true;
+      p.vx = (Math.random() - 0.5) * 6;
+      p.vy = 2 + Math.random() * 5;
+      p.vz = (Math.random() - 0.5) * 6;
+      p.maxLife = 0.35 + Math.random() * 0.3;
+      p.life = p.maxLife;
+      p.isDust = false;
+    }
+  }
+
+  function emitFootDust(x: number, z: number, side: -1 | 1, intensity = 1) {
+    const count = intensity > 0.9 ? 3 : 2;
+    for (let i = 0; i < count; i++) {
+      const p = particlePool[particleCursor];
+      particleCursor = (particleCursor + 1) % PARTICLE_POOL_SIZE;
+      p.mesh.position.set(
+        x + side * 0.13 + (Math.random() - 0.5) * 0.08,
+        0.045,
+        z + (Math.random() - 0.5) * 0.1,
+      );
+      (p.mesh.material as THREE.MeshBasicMaterial).color.setHex(
+        i % 2 === 0 ? 0xc2a382 : 0x9c8164,
+      );
+      p.mesh.scale.set(0.55, 0.32, 0.55);
+      p.mesh.visible = true;
+      p.vx = side * (0.25 + Math.random() * 0.35) + (Math.random() - 0.5) * 0.4;
+      p.vy = 0.55 + Math.random() * 0.7 * intensity;
+      p.vz = 1.8 + Math.random() * 1.4;
+      p.maxLife = 0.22 + Math.random() * 0.12;
+      p.life = p.maxLife;
+      p.isDust = true;
+    }
+  }
+
+  // Camera-facing additive glow rings for Sini pickup contact burst
+  const GLOW_RING_POOL_SIZE = 12;
+  const glowRingPool: GlowRingItem[] = [];
+  const glowRingGeo = new THREE.RingGeometry(0.24, 0.44, 24);
+  for (let i = 0; i < GLOW_RING_POOL_SIZE; i++) {
+    const material = new THREE.MeshBasicMaterial({
+      color: 0xfef08a,
+      transparent: true,
+      opacity: 0,
+      blending: THREE.AdditiveBlending,
+      depthWrite: false,
+      side: THREE.DoubleSide,
+    });
+    const mesh = new THREE.Mesh(glowRingGeo, material);
+    mesh.visible = false;
+    scene.add(mesh);
+    glowRingPool.push({ mesh, material, life: 0, maxLife: 0.14 });
+  }
+  let glowRingCursor = 0;
+
+  function triggerGlowRing(x: number, y: number, z: number) {
+    const ring = glowRingPool[glowRingCursor];
+    glowRingCursor = (glowRingCursor + 1) % GLOW_RING_POOL_SIZE;
+    ring.mesh.position.set(x, y, z);
+    ring.mesh.quaternion.copy(camera.quaternion);
+    ring.mesh.scale.setScalar(0.65);
+    ring.material.opacity = 0.92;
+    ring.maxLife = 0.14;
+    ring.life = ring.maxLife;
+    ring.mesh.visible = true;
+  }
+
+  function emitSiniGlints(x: number, y: number, z: number) {
+    const count = 5;
+    for (let i = 0; i < count; i++) {
+      const p = particlePool[particleCursor];
+      particleCursor = (particleCursor + 1) % PARTICLE_POOL_SIZE;
+      const angle = (i / count) * Math.PI * 2 + (Math.random() - 0.5) * 0.4;
+      const radialSpeed = 3.2 + Math.random() * 1.8;
+      p.mesh.position.set(x, y, z);
+      (p.mesh.material as THREE.MeshBasicMaterial).color.setHex(
+        i % 2 === 0 ? 0xfef08a : 0xffffff,
+      );
+      p.mesh.scale.setScalar(0.85);
+      p.mesh.visible = true;
+      p.vx = Math.cos(angle) * radialSpeed;
+      p.vy = Math.sin(angle) * radialSpeed * 0.75 + 1.4;
+      p.vz = (Math.random() - 0.5) * 2.2;
+      p.maxLife = 0.24 + Math.random() * 0.08;
+      p.life = p.maxLife;
+      p.isDust = false;
+    }
+  }
+
+  // Tapering light ribbon trails for Buna Magnet Sini pulls
+  const MAGNET_TRAIL_POOL_SIZE = 12;
+  const magnetTrailPool: MagnetTrailItem[] = [];
+  for (let i = 0; i < MAGNET_TRAIL_POOL_SIZE; i++) {
+    const geometry = new THREE.BufferGeometry();
+    const verts = new Float32Array(MAGNET_TRAIL_POINTS * 2 * 3);
+    geometry.setAttribute('position', new THREE.BufferAttribute(verts, 3));
+    const indices: number[] = [];
+    for (let j = 0; j < MAGNET_TRAIL_POINTS - 1; j++) {
+      const a = j * 2;
+      const b = a + 1;
+      const c = a + 2;
+      const d = a + 3;
+      indices.push(a, b, c, b, d, c);
+    }
+    geometry.setIndex(indices);
+    const material = new THREE.MeshBasicMaterial({
+      color: 0xfde047,
+      transparent: true,
+      opacity: 0.72,
+      blending: THREE.AdditiveBlending,
+      depthWrite: false,
+      side: THREE.DoubleSide,
+    });
+    const mesh = new THREE.Mesh(geometry, material);
+    mesh.visible = false;
+    mesh.frustumCulled = false;
+    scene.add(mesh);
+    magnetTrailPool.push({
+      mesh,
+      geometry,
+      material,
+      positions: Array.from({ length: MAGNET_TRAIL_POINTS }, () => new THREE.Vector3()),
+      active: false,
+      attached: false,
+      fadeLife: 0,
+      maxFadeLife: 0.14,
+      pointCount: 0,
+    });
+  }
+  let magnetTrailCursor = 0;
+
+  function claimMagnetTrail(x: number, y: number, z: number): number {
+    for (let attempt = 0; attempt < MAGNET_TRAIL_POOL_SIZE; attempt++) {
+      const idx = (magnetTrailCursor + attempt) % MAGNET_TRAIL_POOL_SIZE;
+      const trail = magnetTrailPool[idx];
+      if (!trail.active) {
+        magnetTrailCursor = (idx + 1) % MAGNET_TRAIL_POOL_SIZE;
+        trail.active = true;
+        trail.attached = true;
+        trail.fadeLife = trail.maxFadeLife;
+        trail.pointCount = MAGNET_TRAIL_POINTS;
+        for (let k = 0; k < MAGNET_TRAIL_POINTS; k++) {
+          trail.positions[k].set(x, y, z);
+        }
+        trail.material.opacity = 0.74;
+        trail.mesh.visible = true;
+        return idx;
+      }
+    }
+    const fallbackIdx = magnetTrailCursor;
+    magnetTrailCursor = (magnetTrailCursor + 1) % MAGNET_TRAIL_POOL_SIZE;
+    const trail = magnetTrailPool[fallbackIdx];
+    trail.active = true;
+    trail.attached = true;
+    trail.fadeLife = trail.maxFadeLife;
+    trail.pointCount = MAGNET_TRAIL_POINTS;
+    for (let k = 0; k < MAGNET_TRAIL_POINTS; k++) {
+      trail.positions[k].set(x, y, z);
+    }
+    trail.material.opacity = 0.74;
+    trail.mesh.visible = true;
+    return fallbackIdx;
+  }
+
+  function updateMagnetTrailGeometry(trail: MagnetTrailItem) {
+    const posAttr = trail.geometry.getAttribute('position') as THREE.BufferAttribute;
+    const arr = posAttr.array as Float32Array;
+    _trailForward.copy(camera.position);
+    for (let j = 0; j < MAGNET_TRAIL_POINTS; j++) {
+      const curr = trail.positions[j];
+      const next = trail.positions[Math.min(MAGNET_TRAIL_POINTS - 1, j + 1)];
+      const prev = trail.positions[Math.max(0, j - 1)];
+      _trailDir.subVectors(j === MAGNET_TRAIL_POINTS - 1 ? curr : next, j === 0 ? curr : prev);
+      if (_trailDir.lengthSq() < 1e-6) {
+        _trailDir.set(0, 1, 0);
+      } else {
+        _trailDir.normalize();
+      }
+      _trailForward.copy(camera.position).sub(curr).normalize();
+      _trailRight.crossVectors(_trailDir, _trailForward);
+      if (_trailRight.lengthSq() < 1e-6) {
+        _trailRight.set(1, 0, 0);
+      } else {
+        _trailRight.normalize();
+      }
+      const u = j / (MAGNET_TRAIL_POINTS - 1);
+      const halfWidth = Math.max(0.008, (1 - u) * 0.095);
+      const base = j * 6;
+      arr[base] = curr.x - _trailRight.x * halfWidth;
+      arr[base + 1] = curr.y - _trailRight.y * halfWidth;
+      arr[base + 2] = curr.z - _trailRight.z * halfWidth;
+      arr[base + 3] = curr.x + _trailRight.x * halfWidth;
+      arr[base + 4] = curr.y + _trailRight.y * halfWidth;
+      arr[base + 5] = curr.z + _trailRight.z * halfWidth;
+    }
+    posAttr.needsUpdate = true;
+  }
+
+  // Screen-space 3D flying Sini proxies converging onto top-left HUD counter
+  const HUD_FLIGHT_POOL_SIZE = 18;
+  const hudFlightPool: SiniFlightItem[] = [];
+  for (let i = 0; i < HUD_FLIGHT_POOL_SIZE; i++) {
+    const mesh = createSiniMesh(textures, { includeShadow: false });
+    const cupRoot = (mesh.userData.cupRoot as THREE.Group) ?? mesh;
+    cupRoot.rotation.x = 0.28;
+    mesh.visible = false;
+    hudFlightScene.add(mesh);
+    hudFlightPool.push({
+      mesh,
+      cupRoot,
+      active: false,
+      elapsed: 0,
+      duration: SINI_FLIGHT_DURATION,
+      p0x: 0,
+      p0y: 0,
+      p2x: 42,
+      p2y: 68,
+      startScale: 48,
+      spinY: 0,
+    });
+  }
+  let hudTargetX = 42;
+  let hudTargetY = 68;
+  let pendingHudSiniCount = 0;
+  let activeHudFlightCount = 0;
+
+  // Dynamic obstacle and collectible pools (Zero-GC mesh reuse during runs)
+  const activeObstacles: ActiveObstacle[] = [];
+  const activeCollectibles: ActiveCollectible[] = [];
+
+  const obstaclePools = new Map<ObstacleKind, THREE.Group[]>();
+  const siniMeshPool: THREE.Group[] = [];
+  const rekebotMeshPool: THREE.Group[] = [];
+  const powerUpPools = new Map<PowerUpType, THREE.Group[]>();
+
+  function acquireObstacleMesh(kind: ObstacleKind): THREE.Group {
+    const pool = obstaclePools.get(kind);
+    const reused = pool?.pop();
+    if (reused) {
+      reused.visible = true;
+      return reused;
+    }
+    const created = createObstacleMesh(kind, textures);
+    scene.add(created);
+    return created;
+  }
+
+  function releaseObstacleMesh(obs: ActiveObstacle) {
+    obs.mesh.visible = false;
+    let pool = obstaclePools.get(obs.kind);
+    if (!pool) {
+      pool = [];
+      obstaclePools.set(obs.kind, pool);
+    }
+    if (pool.length < 18) {
+      pool.push(obs.mesh);
+    } else {
+      scene.remove(obs.mesh);
+    }
+  }
+
+  function acquireCollectibleMesh(
+    kind: CollectibleKind,
+    powerUpType?: PowerUpType,
+  ): THREE.Group {
+    if (kind === 'sini') {
+      const reused = siniMeshPool.pop();
+      if (reused) {
+        reused.visible = true;
+        const cupRoot = (reused.userData.cupRoot as THREE.Group) ?? reused;
+        const baseCupScale = (reused.userData.baseCupScale as number | undefined) ?? 1.11;
+        cupRoot.rotation.set(0, 0, 0);
+        cupRoot.scale.setScalar(baseCupScale);
+        const shadow = reused.userData.shadow as THREE.Mesh | undefined;
+        if (shadow) {
+          shadow.scale.setScalar(1);
+          (shadow.material as THREE.MeshBasicMaterial).opacity = 0.25;
+        }
+        return reused;
+      }
+      const created = createSiniMesh(textures);
+      scene.add(created);
+      return created;
+    }
+    if (kind === 'rekebot') {
+      const reused = rekebotMeshPool.pop();
+      if (reused) {
+        reused.visible = true;
+        reused.rotation.set(0, 0, 0);
+        return reused;
+      }
+      const created = createRekebotMesh(textures);
+      scene.add(created);
+      return created;
+    }
+    const pType = powerUpType ?? 'buna_magnet';
+    const pool = powerUpPools.get(pType);
+    const reused = pool?.pop();
+    if (reused) {
+      reused.visible = true;
+      reused.rotation.set(0, 0, 0);
+      return reused;
+    }
+    const created = createPowerUpMesh(pType, textures);
+    scene.add(created);
+    return created;
+  }
+
+  function releaseCollectibleMesh(col: ActiveCollectible) {
+    col.mesh.visible = false;
+    if (col.kind === 'sini') {
+      if (siniMeshPool.length < 72) {
+        siniMeshPool.push(col.mesh);
+      } else {
+        scene.remove(col.mesh);
+      }
+      return;
+    }
+    if (col.kind === 'rekebot') {
+      if (rekebotMeshPool.length < 8) {
+        rekebotMeshPool.push(col.mesh);
+      } else {
+        scene.remove(col.mesh);
+      }
+      return;
+    }
+    const pType = col.powerUpType ?? 'buna_magnet';
+    let pool = powerUpPools.get(pType);
+    if (!pool) {
+      pool = [];
+      powerUpPools.set(pType, pool);
+    }
+    if (pool.length < 6) {
+      pool.push(col.mesh);
+    } else {
+      scene.remove(col.mesh);
+    }
+  }
+
+  // Core simulation state
+  let gameState: GameState = 'title';
+  let baseMultiplier = Math.max(1, initialMultiplier);
+  let physics = createInitialRunnerPhysics();
+  let distanceMeters = 0;
+  let coinsCollected = 0;
+  let rekebotsCollected = 0;
+  let powerupsCollected = 0;
+  let jumpsCount = 0;
+  let slidesCount = 0;
+  let powerUpLevels: Record<PowerUpType, number> = {
+    buna_magnet: 0,
+    jebena_boost: 0,
+    teff_shield: 0,
+  };
+  let activePowerUp = activatePowerUp('buna_magnet', 0);
+  activePowerUp = { type: null, remaining: 0, duration: 0 };
+
+  let nextSpawnZ = -42; // Safe distance ahead of start!
+  let nextRekebotDistanceMeters = getRekebotSpawnIntervalMeters(baseMultiplier);
+  let elapsedTime = 0;
+  let runElapsedSeconds = 0;
+  let runCycle = 0;
+  let idleElapsed = 0;
+  let currentEmote: IdleEmoteId | null = null;
+  let emoteTimer = 0;
+  let blushTimer = 0;
+  let introTimer = 0;
+  let loadingPreview = initialLoadingPreview;
+  let wardrobeMode = false;
+  let auntiePursuit: AuntiePursuitState = createInitialAuntiePursuit(0);
+  const auntieObstacleBuffer: AuntieObstacleSnapshot[] = [];
+  let lastWhackBeat = -1;
+  let collisionTimer = 0;
+  let activeCrashScenario: BajajCrashScenario | null = null;
+  let activeCrashSide: -1 | 1 = 1;
+  let activeCrashStartY = 0;
+  let crashedBajaj: ActiveObstacle | null = null;
+  let trauma = 0;
+  let hitstopTimer = 0;
+  let lastHudSync = 0;
+  let prevX = 0;
+
+  function clearDynamicEntities() {
+    for (const o of activeObstacles) releaseObstacleMesh(o);
+    activeObstacles.length = 0;
+    for (const c of activeCollectibles) releaseCollectibleMesh(c);
+    activeCollectibles.length = 0;
+  }
+
+  function resetSegmentPositions() {
+    for (let i = 0; i < segments.length; i++) {
+      segments[i].zStart = 12 - i * SEGMENT_LENGTH;
+      segments[i].group.position.z = segments[i].zStart;
+    }
+    outerGround.position.z = -110;
+    skylineGroup.position.z = 0;
+  }
+
+  function stepOuterTraffic(dt: number, playerWorldMove: number) {
+    for (const v of outerTraffic) {
+      v.z += v.direction * v.speed * dt + playerWorldMove;
+      if (v.z > 24) {
+        let minZ = Infinity;
+        for (const other of outerTraffic) {
+          if (other.laneX === v.laneX && other.z < minZ) minZ = other.z;
+        }
+        v.z = Math.min(-185, minZ - 36);
+      } else if (v.z < -205) {
+        let maxZ = -Infinity;
+        for (const other of outerTraffic) {
+          if (other.laneX === v.laneX && other.z > maxZ) maxZ = other.z;
+        }
+        v.z = Math.max(18, maxZ + 36);
+      }
+      v.mesh.position.z = v.z;
+    }
+  }
+
+  function spawnNextChunk() {
+    const spawnTrackDist = distanceMeters - nextSpawnZ;
+    let shouldSpawnRekebot = false;
+    if (spawnTrackDist >= nextRekebotDistanceMeters) {
+      shouldSpawnRekebot = true;
+      const interval = getRekebotSpawnIntervalMeters(baseMultiplier);
+      while (nextRekebotDistanceMeters <= spawnTrackDist) {
+        nextRekebotDistanceMeters += interval;
+      }
+    }
+    const currentBaseSpeed = getSpeedForRunTime(runElapsedSeconds);
+    const pattern = generateTrackPattern(
+      distanceMeters,
+      Math.random,
+      shouldSpawnRekebot,
+      currentBaseSpeed,
+      runElapsedSeconds,
+    );
+    for (const obsSpec of pattern.obstacles) {
+      const mesh = acquireObstacleMesh(obsSpec.kind);
+      const z = nextSpawnZ + obsSpec.zOffset;
+      mesh.position.set(LANE_POSITIONS[obsSpec.lane], 0, z);
+      activeObstacles.push({
+        mesh,
+        lane: obsSpec.lane,
+        kind: obsSpec.kind,
+        z,
+        smashed: false,
+      });
+    }
+    for (const colSpec of pattern.collectibles) {
+      const mesh = acquireCollectibleMesh(colSpec.kind, colSpec.powerUpType);
+      const z = nextSpawnZ + colSpec.zOffset;
+      const spawnX = colSpec.x ?? LANE_POSITIONS[colSpec.lane];
+      mesh.position.set(spawnX, colSpec.y, z);
+      if (colSpec.kind === 'sini') {
+        const shadow = mesh.userData.shadow as THREE.Mesh | undefined;
+        if (shadow) {
+          shadow.position.y = 0.025 - colSpec.y;
+        }
+      }
+      activeCollectibles.push({
+        mesh,
+        lane: colSpec.lane,
+        kind: colSpec.kind,
+        powerUpType: colSpec.powerUpType,
+        baseY: colSpec.y,
+        z,
+        collected: false,
+        phaseOffset: z * 0.65,
+        siniState: 'idle',
+        magnetElapsed: 0,
+        unlatchDirX: 0,
+        unlatchDirY: 0.4,
+        unlatchDirZ: -0.6,
+        trailIdx: -1,
+        popElapsed: 0,
+        tiltX: 0,
+        tiltZ: 0,
+      });
+    }
+    nextSpawnZ -= getObstacleSpacingForSpeed(currentBaseSpeed, distanceMeters, runElapsedSeconds);
+  }
+
+  function clearSiniEffects() {
+    for (const r of glowRingPool) {
+      r.life = 0;
+      r.mesh.visible = false;
+    }
+    for (const t of magnetTrailPool) {
+      t.active = false;
+      t.attached = false;
+      t.mesh.visible = false;
+    }
+    for (const f of hudFlightPool) {
+      f.active = false;
+      f.mesh.visible = false;
+    }
+    activeHudFlightCount = 0;
+    pendingHudSiniCount = 0;
+  }
+
+  function launchSiniHudFlight(worldX: number, worldY: number, worldZ: number, initialSpinY: number) {
+    _projVec.set(worldX, worldY, worldZ).project(camera);
+    const screenX = THREE.MathUtils.clamp((_projVec.x * 0.5 + 0.5) * viewportW, 24, viewportW - 24);
+    const screenY = THREE.MathUtils.clamp((-_projVec.y * 0.5 + 0.5) * viewportH, 24, viewportH - 24);
+    const camDist = Math.max(2.6, camera.position.distanceTo(_projVec.set(worldX, worldY, worldZ)));
+    const worldToPx =
+      viewportH / (2 * camDist * Math.tan(THREE.MathUtils.degToRad(camera.fov * 0.5)));
+    const reducedMotion =
+      typeof window !== 'undefined' &&
+      window.matchMedia?.('(prefers-reduced-motion: reduce)').matches;
+    const flightDur = reducedMotion ? 0.06 : SINI_FLIGHT_DURATION;
+
+    let slot = hudFlightPool.find((item) => !item.active);
+    if (!slot) {
+      // Bank oldest active proxy cleanly if pool is saturated so zero pickups are ever dropped
+      slot = hudFlightPool[0];
+      coinsCollected += 1;
+      pendingHudSiniCount = Math.max(0, pendingHudSiniCount - 1);
+      callbacks.onSiniArrived?.();
+    } else {
+      activeHudFlightCount += 1;
+    }
+
+    slot.active = true;
+    slot.elapsed = 0;
+    slot.duration = flightDur;
+    slot.p0x = screenX;
+    slot.p0y = screenY;
+    slot.p2x = hudTargetX;
+    slot.p2y = hudTargetY;
+    slot.startScale = THREE.MathUtils.clamp(worldToPx, 28, 72);
+    slot.spinY = initialSpinY;
+    slot.mesh.position.set(screenX, viewportH - screenY, 10);
+    slot.mesh.scale.setScalar(slot.startScale);
+    slot.mesh.rotation.set(0, 0, 0);
+    slot.cupRoot.rotation.set(0.28, initialSpinY, 0);
+    const baseCupScale = (slot.mesh.userData.baseCupScale as number | undefined) ?? 1.11;
+    slot.cupRoot.scale.setScalar(baseCupScale);
+    slot.mesh.visible = true;
+  }
+
+  function flushPendingSiniFlights() {
+    let flushed = 0;
+    for (const col of activeCollectibles) {
+      if (col.kind === 'sini' && col.siniState === 'popping') {
+        col.mesh.visible = false;
+        col.collected = true;
+        col.siniState = 'idle';
+        if (col.trailIdx >= 0) {
+          magnetTrailPool[col.trailIdx].attached = false;
+          col.trailIdx = -1;
+        }
+        flushed += 1;
+      }
+    }
+    for (const f of hudFlightPool) {
+      if (f.active) {
+        f.active = false;
+        f.mesh.visible = false;
+        flushed += 1;
+      }
+    }
+    activeHudFlightCount = 0;
+    const totalToBank = Math.max(flushed, pendingHudSiniCount);
+    if (totalToBank > 0) {
+      coinsCollected += totalToBank;
+      pendingHudSiniCount = 0;
+      callbacks.onSiniArrived?.();
+      callbacks.onHudUpdate(buildSnapshot());
+    }
+  }
+
+  function buildSnapshot(): RunStats {
+    const distInt = Math.floor(distanceMeters);
+    const speed = getSpeedForRunTime(runElapsedSeconds) * (activePowerUp.type === 'jebena_boost' ? 1.42 : 1);
+    return {
+      distance: distInt,
+      multiplierLevel: baseMultiplier,
+      coinsCollected,
+      rekebotsCollected,
+      powerupsCollected,
+      score: calculateFinalScore(distInt, baseMultiplier, coinsCollected, powerupsCollected),
+      jumpsCount,
+      slidesCount,
+      speed,
+      activePowerUp: { ...activePowerUp },
+      hasShield: activePowerUp.type === 'teff_shield',
+      funnyQuip: null,
+    };
+  }
+
+  function setState(next: GameState) {
+    gameState = next;
+    if (next === 'collision') {
+      document.body.dataset.state = 'playing';
+    } else {
+      document.body.dataset.state = next;
+    }
+    callbacks.onStateChange(next);
+  }
+
+  function startRun() {
+    clearDynamicEntities();
+    clearSiniEffects();
+    audioManager.resetSiniStreak();
+    resetSegmentPositions();
+    physics = createInitialRunnerPhysics();
+    runElapsedSeconds = 0;
+    distanceMeters = 0;
+    coinsCollected = 0;
+    rekebotsCollected = 0;
+    powerupsCollected = 0;
+    jumpsCount = 0;
+    slidesCount = 0;
+    activePowerUp = { type: null, remaining: 0, duration: 0 };
+    nextSpawnZ = -26;
+    nextRekebotDistanceMeters = getRekebotSpawnIntervalMeters(baseMultiplier);
+    idleElapsed = 0;
+    currentEmote = null;
+    emoteTimer = 0;
+    blushTimer = 0;
+    loadingPreview = false;
+    runnerRig.root.visible = true;
+    wardrobeMode = false;
+    introTimer = 0.42; // Quick intro celebration animation
+    auntiePursuit = createInitialAuntiePursuit(physics.x);
+    lastWhackBeat = -1;
+    auntieRig.root.visible = true;
+    auntieRig.root.position.set(auntiePursuit.x, 0, auntiePursuit.z);
+    collisionTimer = 0;
+    activeCrashScenario = null;
+    activeCrashSide = 1;
+    activeCrashStartY = 0;
+    crashedBajaj = null;
+    trauma = 0;
+    hitstopTimer = 0;
+    if (camera.fov !== 60) {
+      camera.fov = 60;
+      camera.updateProjectionMatrix();
+      prevCameraFov = 60;
+    }
+
+    for (let i = 0; i < 7; i++) {
+      spawnNextChunk();
+    }
+
+    audioManager.playIntroCelebrate();
+    audioManager.playMusic();
+    setState('playing');
+    callbacks.onHudUpdate(buildSnapshot());
+  }
+
+  function pauseRun() {
+    if (gameState !== 'playing') return;
+    audioManager.pauseMusic();
+    setState('paused');
+  }
+
+  function resumeRun() {
+    if (gameState !== 'paused') return;
+    audioManager.playMusic();
+    setState('playing');
+    callbacks.onHudUpdate(buildSnapshot());
+  }
+
+  function returnToTitle() {
+    clearDynamicEntities();
+    clearSiniEffects();
+    audioManager.resetSiniStreak();
+    resetSegmentPositions();
+    physics = createInitialRunnerPhysics();
+    distanceMeters = 0;
+    coinsCollected = 0;
+    rekebotsCollected = 0;
+    powerupsCollected = 0;
+    activePowerUp = { type: null, remaining: 0, duration: 0 };
+    nextRekebotDistanceMeters = getRekebotSpawnIntervalMeters(baseMultiplier);
+    idleElapsed = 0;
+    currentEmote = null;
+    emoteTimer = 0;
+    blushTimer = 0;
+    introTimer = 0;
+    loadingPreview = false;
+    runnerRig.root.visible = true;
+    auntieRig.root.visible = false;
+    activeCrashScenario = null;
+    activeCrashSide = 1;
+    activeCrashStartY = 0;
+    crashedBajaj = null;
+    collisionTimer = 0;
+    if (camera.fov !== 60) {
+      camera.fov = 60;
+      camera.updateProjectionMatrix();
+      prevCameraFov = 60;
+    }
+    audioManager.pauseMusic();
+    setState('title');
+    callbacks.onHudUpdate(buildSnapshot());
+  }
+
+  function setLoadingPreview(active: boolean) {
+    loadingPreview = active;
+    if (gameState === 'title') {
+      runnerRig.root.visible = !active;
+      if (!active) {
+        idleElapsed = 0;
+        currentEmote = null;
+        emoteTimer = 0;
+      }
+    }
+  }
+
+  function setRunnerCharacter(id: RunnerId, celebrate = true) {
+    if (currentRunnerId === id) return;
+    currentRunnerId = id;
+    blushTimer = 0;
+    const prevPos = runnerRig.root.position.clone();
+    scene.remove(runnerRig.root);
+    const char = RUNNER_CHARACTERS.find((c) => c.id === id) ?? RUNNER_CHARACTERS[0];
+    runnerRig = createRunnerRig(char, textures);
+    runnerRig.root.position.copy(prevPos);
+    scene.add(runnerRig.root);
+    if (celebrate && !wardrobeMode) {
+      introTimer = 0.48; // Celebrate when switching character on lobby!
+      audioManager.playIntroCelebrate();
+    } else {
+      introTimer = 0;
+    }
+  }
+
+  function setWardrobePreview(active: boolean, id?: RunnerId) {
+    wardrobeMode = active;
+    auntieRig.root.visible = false;
+    blushTimer = 0;
+    if (active) {
+      introTimer = 0;
+      if (id && id !== currentRunnerId) {
+        setRunnerCharacter(id, false);
+        // Perform a front-facing emote right after swiping to a new runner
+        currentEmote = pickNextIdleEmote(currentEmote);
+        emoteTimer = 2.4;
+        idleElapsed = 2.8;
+        audioManager.playEmoteCue();
+      } else {
+        currentEmote = null;
+        emoteTimer = 0;
+        idleElapsed = 1.6;
+      }
+    } else {
+      if (id && id !== currentRunnerId) {
+        setRunnerCharacter(id, false);
+      }
+      idleElapsed = 0;
+      currentEmote = null;
+      emoteTimer = 0;
+    }
+  }
+
+  function triggerFlirtReaction() {
+    if (gameState !== 'title') return;
+    introTimer = 0;
+    blushTimer = 3.8;
+    currentEmote = pickNextFlirtyEmote(currentEmote);
+    emoteTimer = 3.2;
+    idleElapsed = wardrobeMode ? 2.8 : IDLE_EMOTE_THRESHOLD_SEC;
+    emitParticles(0, 2.02, -0.05, 0xf43f5e, 10);
+    audioManager.playEmoteCue();
+  }
+
+  function setBaseMultiplier(mult: number) {
+    baseMultiplier = Math.max(1, Math.floor(mult));
+    if (gameState === 'title') {
+      nextRekebotDistanceMeters = getRekebotSpawnIntervalMeters(baseMultiplier);
+    }
+    callbacks.onHudUpdate(buildSnapshot());
+  }
+
+  function setPowerUpLevels(levels: Record<PowerUpType, number>) {
+    powerUpLevels = {
+      buna_magnet: Math.max(0, Math.floor(levels?.buna_magnet ?? 0)),
+      jebena_boost: Math.max(0, Math.floor(levels?.jebena_boost ?? 0)),
+      teff_shield: Math.max(0, Math.floor(levels?.teff_shield ?? 0)),
+    };
+  }
+
+  function setHudSiniTarget(x: number, y: number) {
+    if (Number.isFinite(x) && Number.isFinite(y) && x > 0 && y > 0) {
+      hudTargetX = x;
+      hudTargetY = y;
+    }
+  }
+
+  function inputMoveLeft() {
+    if (gameState !== 'playing') return;
+    if (shiftLane(physics, -1)) {
+      queueAuntieMirroredAction(auntiePursuit, 'lane_left', elapsedTime);
+      audioManager.playLaneSwitch(-1);
+    }
+  }
+
+  function inputMoveRight() {
+    if (gameState !== 'playing') return;
+    if (shiftLane(physics, 1)) {
+      queueAuntieMirroredAction(auntiePursuit, 'lane_right', elapsedTime);
+      audioManager.playLaneSwitch(1);
+    }
+  }
+
+  function inputJump() {
+    if (gameState !== 'playing') return;
+    if (triggerJump(physics)) {
+      queueAuntieMirroredAction(auntiePursuit, 'jump', elapsedTime);
+      jumpsCount += 1;
+      audioManager.playJump();
+      emitParticles(physics.x, 0.1, 0, 0xe7dcc8, 5);
+    }
+  }
+
+  function inputSlide() {
+    if (gameState !== 'playing') return;
+    if (triggerSlide(physics)) {
+      queueAuntieMirroredAction(auntiePursuit, 'slide', elapsedTime);
+      slidesCount += 1;
+      audioManager.playSlide();
+      emitParticles(physics.x, 0.15, 0, 0xd6bfa3, 5);
+    } else if (physics.fastDropping) {
+      queueAuntieMirroredAction(auntiePursuit, 'slide', elapsedTime);
+    }
+  }
+
+  function inputDoubleTap() {
+    if (gameState !== 'playing') return;
+    // Secondary mobile touch action: quick celebratory hop-spin / shield pulse if not mid-jump
+    if (!physics.isJumping) {
+      triggerJump(physics);
+      queueAuntieMirroredAction(auntiePursuit, 'jump', elapsedTime);
+      jumpsCount += 1;
+      audioManager.playJump();
+      emitParticles(physics.x, 0.2, 0, 0xfacc15, 6);
+    }
+  }
+
+  // Pre-warm shaders on hardware GPUs
+  if (!isSoftwareGl) {
+    renderer.compile(scene, camera);
+  }
+
+  let frameId = 0;
+  let disposed = false;
+  let lastTimestamp = performance.now();
+
+  function afterDraw(cb: () => void) {
+    const gl = renderer.getContext() as WebGL2RenderingContext;
+    const sync = gl.fenceSync(gl.SYNC_GPU_COMMANDS_COMPLETE, 0);
+    gl.flush();
+    const poll = () => {
+      if (disposed) return;
+      const state = sync && gl.getSyncParameter(sync, gl.SYNC_STATUS);
+      if (state === gl.UNSIGNALED) {
+        frameId = window.setTimeout(poll, 5);
+      } else {
+        if (sync) gl.deleteSync(sync);
+        frameId = window.setTimeout(cb, 80);
+      }
+    };
+    frameId = window.setTimeout(poll, 5);
+  }
+
+  function tick(now: number) {
+    if (disposed) return;
+
+    const rawDt = (now - lastTimestamp) / 1000;
+    lastTimestamp = now;
+    const dt = Math.min(Math.max(rawDt, 0.001), 0.05);
+    elapsedTime += dt;
+
+    const wd = fpsWatchdog.recordFrame(
+      rawDt,
+      gameState === 'playing' &&
+        !loadingPreview &&
+        (typeof document === 'undefined' || document.visibilityState === 'visible'),
+    );
+    if (wd.changed) {
+      renderer.setPixelRatio(wd.pixelRatio);
+      if (renderer.shadowMap.enabled !== wd.shadowsEnabled) {
+        renderer.shadowMap.enabled = wd.shadowsEnabled;
+        sunLight.castShadow = wd.shadowsEnabled;
+      }
+    }
+
+    // Subtle spatial drift (Section 10.1)
+    audioManager.tickSpatialDrift(dt);
+
+    // Update particles regardless of hitstop so bursts stay crisp
+    for (const p of particlePool) {
+      if (!p.mesh.visible) continue;
+      p.life -= dt;
+      if (p.life <= 0) {
+        p.mesh.visible = false;
+        continue;
+      }
+      p.mesh.position.x += p.vx * dt;
+      p.mesh.position.y += p.vy * dt;
+      p.mesh.position.z += p.vz * dt;
+      if (p.isDust) {
+        p.vy -= 2.2 * dt;
+        const r = Math.max(0.08, p.life / p.maxLife);
+        p.mesh.scale.set(0.58 * r, 0.32 * r, 0.58 * r);
+      } else {
+        p.vy -= 14 * dt;
+        p.mesh.scale.setScalar(Math.max(0.1, p.life / p.maxLife));
+      }
+    }
+
+    if (trauma > 0) {
+      trauma = Math.max(0, trauma - dt * 1.9);
+    }
+
+    // Advance additive contact rings, magnet ribbon trails, and HUD Bezier flights (frozen when paused)
+    if (gameState !== 'paused') {
+      for (const ring of glowRingPool) {
+        if (ring.life <= 0) continue;
+        ring.life -= dt;
+        if (ring.life <= 0) {
+          ring.mesh.visible = false;
+          continue;
+        }
+        const t = 1 - ring.life / ring.maxLife;
+        ring.mesh.quaternion.copy(camera.quaternion);
+        ring.mesh.scale.setScalar(0.65 + t * 1.55);
+        ring.material.opacity = 0.92 * (1 - t * t);
+      }
+
+      for (const trail of magnetTrailPool) {
+        if (!trail.active) continue;
+        if (!trail.attached) {
+          trail.fadeLife -= dt;
+          if (trail.fadeLife <= 0) {
+            trail.active = false;
+            trail.mesh.visible = false;
+            continue;
+          }
+          trail.material.opacity = 0.72 * (trail.fadeLife / trail.maxFadeLife);
+        }
+        updateMagnetTrailGeometry(trail);
+      }
+
+      let arrivedCount = 0;
+      for (const flight of hudFlightPool) {
+        if (!flight.active) continue;
+        flight.elapsed += dt;
+        const progress = Math.min(1, flight.elapsed / flight.duration);
+        const pt = evaluateSiniFlightBezier(
+          flight.p0x,
+          flight.p0y,
+          flight.p2x,
+          flight.p2y,
+          progress,
+          1,
+          viewportW,
+          viewportH,
+        );
+        flight.spinY += dt * Math.PI * 5.2; // Rapid Y-axis spin during transit (~936 deg/s)
+        flight.mesh.position.set(pt.x, viewportH - pt.y, 12);
+        flight.mesh.scale.setScalar(flight.startScale * pt.scale);
+        flight.mesh.rotation.z = pt.tiltZ;
+        flight.cupRoot.rotation.y = flight.spinY;
+
+        if (progress >= 1) {
+          flight.active = false;
+          flight.mesh.visible = false;
+          activeHudFlightCount = Math.max(0, activeHudFlightCount - 1);
+          arrivedCount += 1;
+        }
+      }
+      if (arrivedCount > 0) {
+        coinsCollected += arrivedCount;
+        pendingHudSiniCount = Math.max(0, pendingHudSiniCount - arrivedCount);
+        callbacks.onSiniArrived?.();
+        callbacks.onHudUpdate(buildSnapshot());
+      }
+    }
+
+    if (gameState === 'title') {
+      auntieRig.root.visible = false;
+
+      if (loadingPreview) {
+        // Loading Screen Boulevard Glide: open center street, slow forward motion, moving outer traffic
+        runnerRig.root.visible = false;
+        const glideDist = 4.6 * dt;
+        for (const seg of segments) {
+          seg.zStart += glideDist;
+          if (seg.zStart > SEGMENT_LENGTH + 14) {
+            let minZ = Infinity;
+            for (const s of segments) if (s.zStart < minZ) minZ = s.zStart;
+            seg.zStart = minZ - SEGMENT_LENGTH;
+          }
+          seg.group.position.z = seg.zStart;
+        }
+        stepOuterTraffic(dt, glideDist);
+
+        _camTargetPos.set(
+          Math.sin(elapsedTime * 0.28) * 0.36,
+          2.55 + Math.sin(elapsedTime * 0.42) * 0.08,
+          6.2,
+        );
+        _camTargetLook.set(Math.sin(elapsedTime * 0.22) * 0.25, 1.95, -14);
+        camera.position.lerp(_camTargetPos, 1 - Math.exp(-3.0 * dt));
+        _camLook.lerp(_camTargetLook, 1 - Math.exp(-3.0 * dt));
+        camera.lookAt(_camLook);
+      } else {
+        runnerRig.root.visible = true;
+        if (blushTimer > 0) {
+          blushTimer = Math.max(0, blushTimer - dt);
+        }
+        const blushAmount = Math.min(1, blushTimer / 0.45);
+
+        // Idle behavior + random funny emotes after 10s (Section 8.1)
+        if (introTimer > 0) {
+          introTimer = Math.max(0, introTimer - dt);
+          animateRunnerRig(runnerRig, {
+            mode: 'intro',
+            emoteId: null,
+            time: elapsedTime,
+            runCycle: 0,
+            laneVelocity: 0,
+            runnerY: 0,
+            collisionElapsed: 0,
+            introProgress: 1 - introTimer / 0.48,
+            blushAmount,
+            hasShield: false,
+            hasNitro: false,
+          });
+        } else {
+          idleElapsed += dt;
+          const emoteThreshold = wardrobeMode ? 2.8 : IDLE_EMOTE_THRESHOLD_SEC;
+          if (idleElapsed >= emoteThreshold) {
+            if (emoteTimer <= 0) {
+              currentEmote = pickNextIdleEmote(currentEmote);
+              emoteTimer = 3.2;
+              audioManager.playEmoteCue();
+            } else {
+              emoteTimer -= dt;
+              if (emoteTimer <= 0) {
+                idleElapsed = wardrobeMode ? 0.4 : 6.5; // Short breath before next funny emote
+                currentEmote = null;
+              }
+            }
+          }
+          animateRunnerRig(runnerRig, {
+            mode: currentEmote ? 'emote' : 'idle',
+            emoteId: currentEmote,
+            time: elapsedTime,
+            runCycle: 0,
+            laneVelocity: 0,
+            runnerY: 0,
+            collisionElapsed: 0,
+            introProgress: 0,
+            blushAmount,
+            hasShield: false,
+            hasNitro: false,
+          });
+        }
+
+        // Idle moving background Addis traffic in the outer lanes
+        stepOuterTraffic(dt, 0);
+
+        runnerRig.root.position.set(0, 0, 0);
+        if (wardrobeMode) {
+          // Dedicated full-body character showcase framing inside the "Me" menu
+          const sway = Math.sin(elapsedTime * 0.6) * 0.35;
+          _camTargetPos.set(sway, 1.58, 4.45);
+          _camTargetLook.set(0.0, 0.92, -0.5);
+        } else {
+          // Scenic Addis Corridor title camera framing the runner, skyline, lotus lamps & moving outer traffic
+          const isNarrow = camera.aspect < 0.85;
+          const sway = Math.sin(elapsedTime * 0.4) * (isNarrow ? 0.1 : 0.25);
+          _camTargetPos.set(
+            (isNarrow ? 0.22 : 1.55) + sway,
+            isNarrow ? 1.72 : 1.78,
+            isNarrow ? 5.25 : 4.15,
+          );
+          _camTargetLook.set(
+            isNarrow ? 0.0 : 0.35,
+            isNarrow ? 1.38 : 1.42,
+            isNarrow ? -2.5 : -3.2,
+          );
+        }
+        camera.position.lerp(_camTargetPos, 1 - Math.exp(-3.5 * dt));
+        _camLook.lerp(_camTargetLook, 1 - Math.exp(-3.5 * dt));
+        camera.lookAt(_camLook);
+      }
+    } else if (gameState === 'playing') {
+      if (hitstopTimer > 0) {
+        hitstopTimer -= dt;
+      } else {
+        const hadPowerup = activePowerUp.type;
+        activePowerUp = tickPowerUp(activePowerUp, dt);
+        if (hadPowerup && !activePowerUp.type) {
+          audioManager.playPowerupExpire();
+          callbacks.onHudUpdate(buildSnapshot());
+        }
+
+        runElapsedSeconds += dt;
+        const speedBoost = activePowerUp.type === 'jebena_boost' ? 1.42 : 1.0;
+        const speed = getSpeedForRunTime(runElapsedSeconds) * speedBoost;
+        const moveDist = speed * dt;
+        distanceMeters += moveDist;
+        const speedNorm = THREE.MathUtils.clamp(
+          (speed - BASE_SPEED) / (32.0 * 1.42 - BASE_SPEED),
+          0,
+          1,
+        );
+        const stridePeriodSec = THREE.MathUtils.lerp(0.6, 0.45, speedNorm);
+        const prevCycleU = ((runCycle / (Math.PI * 2)) % 1 + 1) % 1;
+        runCycle += dt * ((Math.PI * 2) / stridePeriodSec);
+        const currCycleU = ((runCycle / (Math.PI * 2)) % 1 + 1) % 1;
+
+        if (introTimer > 0) {
+          introTimer = Math.max(0, introTimer - dt);
+        }
+
+        const physEvents = stepRunnerPhysics(physics, dt);
+        if (physEvents.jumpedFromBuffer) {
+          jumpsCount += 1;
+          audioManager.playJump();
+        }
+        if (physEvents.slidFromBuffer) {
+          slidesCount += 1;
+          audioManager.playSlide();
+        }
+
+        if (physEvents.landed) {
+          emitFootDust(physics.x, -0.08, 1, 1.35 * speedBoost);
+          emitFootDust(physics.x, -0.08, -1, 1.35 * speedBoost);
+        }
+        if (physEvents.rollEnded) {
+          emitFootDust(physics.x, 0.14, 1, 1.15 * speedBoost);
+          emitFootDust(physics.x, 0.14, -1, 1.15 * speedBoost);
+        }
+
+        const laneVel = (physics.x - prevX) / dt;
+        prevX = physics.x;
+        runnerRig.root.position.set(physics.x, physics.y, 0);
+
+        const animMode =
+          introTimer > 0
+            ? 'intro'
+            : physics.isSliding
+              ? 'slide'
+              : physics.isJumping
+                ? 'jump'
+                : 'run';
+
+        const stumbleElapsed = physics.stumbleTimer > 0 ? STUMBLE_DURATION - physics.stumbleTimer : 0;
+        const stumbleProgress = physics.stumbleTimer > 0 ? stumbleElapsed / STUMBLE_DURATION : 0;
+        const stumbleJitter =
+          physics.stumbleTimer > 0 && stumbleElapsed < STUMBLE_JITTER_DURATION
+            ? 1 - stumbleElapsed / STUMBLE_JITTER_DURATION
+            : 0;
+
+        animateRunnerRig(runnerRig, {
+          mode: animMode,
+          emoteId: null,
+          time: elapsedTime,
+          runCycle,
+          laneVelocity: laneVel,
+          runnerY: physics.y,
+          collisionElapsed: 0,
+          introProgress: introTimer > 0 ? 1 - introTimer / 0.42 : 0,
+          hasShield: activePowerUp.type === 'teff_shield',
+          hasNitro: activePowerUp.type === 'jebena_boost',
+          jumpElapsed: physics.jumpElapsed,
+          jumpAirDuration: physics.jumpAirDuration,
+          vy: physics.vy,
+          landRecovery:
+            physics.landRecoveryTimer > 0 ? physics.landRecoveryTimer / LAND_RECOVERY_DURATION : 0,
+          slideProgress: physics.isSliding ? 1 - physics.slideTimer / SLIDE_DURATION : 0,
+          fastDropping: physics.fastDropping,
+          dodgeProgress: physics.dodgeDir !== 0 ? physics.dodgeElapsed / DODGE_DURATION : 0,
+          dodgeDir: physics.dodgeDir,
+          dodgeSettle:
+            physics.dodgeSettleTimer > 0 ? physics.dodgeSettleTimer / DODGE_SETTLE_DURATION : 0,
+          stumbleProgress,
+          stumbleSide: physics.stumbleSide,
+          stumbleJitter,
+        });
+
+        // Chasing Auntie: obstacle-aware dodging/jumping/sliding with delayed safe player mirroring
+        auntieObstacleBuffer.length = 0;
+        for (const obs of activeObstacles) {
+          if (obs.smashed && !obs.mesh.visible) continue;
+          auntieObstacleBuffer.push({
+            lane: obs.lane,
+            x: obs.mesh.position.x,
+            z: obs.z,
+            kind: obs.kind,
+          });
+        }
+        const prevAuntieY = auntiePursuit.y;
+        stepAuntiePursuit(auntiePursuit, physics.x, elapsedTime, dt, auntieObstacleBuffer, speed);
+        auntieRig.root.visible = auntiePursuit.z < 8.4;
+        auntieRig.root.position.set(auntiePursuit.x, auntiePursuit.y, auntiePursuit.z);
+        animateChasingAuntieRig(auntieRig, elapsedTime, runCycle, false, {
+          mood: auntiePursuit.mood,
+          laneVelocity: auntiePursuit.laneVelocity,
+          isJumping: auntiePursuit.isJumping,
+          jumpElapsed: auntiePursuit.jumpElapsed,
+          jumpAirDuration: auntiePursuit.jumpAirDuration,
+          vy: auntiePursuit.vy,
+          landRecovery:
+            auntiePursuit.landRecoveryTimer > 0
+              ? auntiePursuit.landRecoveryTimer / AUNTIE_LAND_RECOVERY_DURATION
+              : 0,
+          isSliding: auntiePursuit.isSliding,
+          slideProgress: auntiePursuit.isSliding
+            ? 1 - auntiePursuit.slideTimer / AUNTIE_SLIDE_DURATION
+            : 0,
+          fastDropping: auntiePursuit.fastDropping,
+          dodgeDir: auntiePursuit.dodgeDir,
+          dodgeProgress:
+            auntiePursuit.dodgeDir !== 0 ? auntiePursuit.dodgeElapsed / AUNTIE_DODGE_DURATION : 0,
+          dodgeSettle:
+            auntiePursuit.dodgeSettleTimer > 0
+              ? auntiePursuit.dodgeSettleTimer / AUNTIE_DODGE_SETTLE_DURATION
+              : 0,
+          isSurging: auntiePursuit.surgeTimer > 0,
+        });
+
+        // Emit subtle street-dust puffs on forefoot strike & toe-off launch
+        const crossed = (mark: number) =>
+          currCycleU >= prevCycleU
+            ? prevCycleU < mark && currCycleU >= mark
+            : prevCycleU < mark || currCycleU >= mark;
+
+        if (animMode === 'run') {
+          if (crossed(0.01) || crossed(0.23)) {
+            emitFootDust(physics.x, crossed(0.01) ? -0.18 : 0.22, 1, speedBoost);
+          } else if (crossed(0.51) || crossed(0.73)) {
+            emitFootDust(physics.x, crossed(0.51) ? -0.18 : 0.22, -1, speedBoost);
+          }
+        }
+        if (auntieRig.root.visible) {
+          if (prevAuntieY > 0.05 && auntiePursuit.y === 0) {
+            emitFootDust(auntiePursuit.x, auntiePursuit.z, 1, 1.0);
+            emitFootDust(auntiePursuit.x, auntiePursuit.z, -1, 1.0);
+          } else if (auntiePursuit.isSliding && Math.random() < 0.35) {
+            emitFootDust(auntiePursuit.x, auntiePursuit.z + 0.12, Math.random() < 0.5 ? -1 : 1, 0.72);
+          } else if (!auntiePursuit.isJumping && !auntiePursuit.isSliding) {
+            if (crossed(0.01)) emitFootDust(auntiePursuit.x, auntiePursuit.z - 0.16, 1, 0.75);
+            else if (crossed(0.51)) emitFootDust(auntiePursuit.x, auntiePursuit.z - 0.16, -1, 0.75);
+          }
+        }
+
+        // Move world segments toward camera (+Z) so runner stays near Z = 0
+        for (const seg of segments) {
+          seg.zStart += moveDist;
+          if (seg.zStart > SEGMENT_LENGTH + 14) {
+            // Recycle far behind the farthest segment
+            let minZ = Infinity;
+            for (const s of segments) if (s.zStart < minZ) minZ = s.zStart;
+            seg.zStart = minZ - SEGMENT_LENGTH;
+          }
+          seg.group.position.z = seg.zStart;
+        }
+
+        // Advance outer parallel avenue traffic smoothly relative to player motion
+        stepOuterTraffic(dt, moveDist);
+
+        // Advance obstacle/collectible spawn cursor with world motion
+        nextSpawnZ += moveDist;
+        while (nextSpawnZ > -155) {
+          spawnNextChunk();
+        }
+
+        // Move & check obstacles
+        for (let i = activeObstacles.length - 1; i >= 0; i--) {
+          const obs = activeObstacles[i];
+          obs.z += moveDist;
+          obs.mesh.position.z = obs.z;
+
+          if (!obs.smashed && Math.abs(obs.z) < 2.2) {
+            const hit = doesRunnerCollideWithObstacle(
+              physics.x,
+              physics.y,
+              physics.isSliding,
+              obs.lane,
+              obs.kind,
+              obs.z,
+            );
+            if (hit) {
+              if (obs.kind === 'bajaj_parked') {
+                const bajajOutcome = resolveBajajHitOutcome(
+                  activePowerUp.type === 'jebena_boost',
+                  activePowerUp.type === 'teff_shield',
+                );
+                if (bajajOutcome === 'phase_through') {
+                  // Translucent Jebena Nitro ghosts straight through parked Bajajs intact!
+                  obs.smashed = true;
+                  emitParticles(physics.x, Math.max(0.8, physics.y + 0.6), 0, 0xf97316, 5);
+                } else if (bajajOutcome === 'shield_block') {
+                  // Gasha / Teff Shield blocks one Bajaj crash cleanly
+                  obs.smashed = true;
+                  obs.mesh.visible = false;
+                  activePowerUp = { type: null, remaining: 0, duration: 0 };
+                  hitstopTimer = 0.055;
+                  trauma = 0.72;
+                  emitParticles(physics.x, 1.1, 0, 0x38bdf8, 20);
+                  audioManager.playShieldBounce();
+                  callbacks.onHudUpdate(buildSnapshot());
+                } else {
+                  // Instant Game Over! Classify 1 of 4 scenario ground-fall animations & keep Bajaj visible
+                  const crash = classifyBajajCrashScenario({
+                    runnerX: physics.x,
+                    runnerY: physics.y,
+                    bajajX: obs.mesh.position.x,
+                    isJumping: physics.isJumping,
+                    isSliding: physics.isSliding,
+                    fastDropping: physics.fastDropping,
+                    dodgeDir: physics.dodgeDir,
+                    laneVelocity: laneVel,
+                  });
+                  activeCrashScenario = crash.scenario;
+                  activeCrashSide = crash.side;
+                  activeCrashStartY = physics.y;
+                  crashedBajaj = obs;
+                  obs.smashed = true;
+                  obs.mesh.visible = true;
+                  // Keep runner visible right in front/beside the parked Bajaj for clear crash framing
+                  runnerRig.root.position.set(physics.x, 0, 0);
+                  hitstopTimer = 0.065;
+                  trauma = 1.0;
+                  collisionTimer = 0;
+                  lastWhackBeat = -1;
+                  audioManager.playCollision();
+                  audioManager.pauseMusic();
+                  emitParticles(physics.x, Math.max(0.7, physics.y + 0.5), -0.35, 0xd6bfa3, 18);
+                  emitParticles(physics.x, Math.max(0.7, physics.y + 0.5), -0.35, 0xfacc15, 14);
+                  setState('collision');
+                  callbacks.onHudUpdate(buildSnapshot());
+                  break;
+                }
+              } else if (activePowerUp.type === 'jebena_boost') {
+                // Smash obstacle cleanly during Jebena Nitro!
+                obs.smashed = true;
+                obs.mesh.visible = false;
+                trauma = 0.45;
+                emitParticles(obs.mesh.position.x, 1.0, obs.z, 0xf97316, 16);
+                audioManager.playShieldBounce();
+              } else if (activePowerUp.type === 'teff_shield') {
+                // Absorb 1 collision with Gasha Shield cleanly (Auntie stays outpaced!)
+                obs.smashed = true;
+                obs.mesh.visible = false;
+                activePowerUp = { type: null, remaining: 0, duration: 0 };
+                hitstopTimer = 0.05;
+                trauma = 0.65;
+                emitParticles(physics.x, 1.1, 0, 0x38bdf8, 18);
+                audioManager.playShieldBounce();
+                callbacks.onHudUpdate(buildSnapshot());
+              } else {
+                const hitOutcome = resolveUnshieldedObstacleHit(auntiePursuit);
+                if (hitOutcome === 'surge') {
+                  // Stumble without shield while Auntie was outpaced -> keep obstacle visible,
+                  // apply runner-local 2-3 frame hit-stop jitter + camera shake while world keeps flowing!
+                  obs.smashed = true;
+                  const side: -1 | 1 = obs.mesh.position.x >= physics.x ? 1 : -1;
+                  triggerStumble(physics, side);
+                  trauma = 0.68;
+                  emitParticles(physics.x, 0.9, 0, 0xf59e0b, 14);
+                  audioManager.playWoodenWhack();
+                } else {
+                  // Auntie is close enough to catch the player -> GameOver collision + ማማሰያ scolding!
+                  activeCrashScenario = null;
+                  crashedBajaj = null;
+                  hitstopTimer = 0.055;
+                  trauma = 0.9;
+                  collisionTimer = 0;
+                  lastWhackBeat = -1;
+                  audioManager.playCollision();
+                  audioManager.pauseMusic();
+                  emitParticles(physics.x, 0.8, 0, 0xf59e0b, 20);
+                  setState('collision');
+                  callbacks.onHudUpdate(buildSnapshot());
+                  break;
+                }
+              }
+            }
+          }
+
+          if (obs.z > 14) {
+            releaseObstacleMesh(obs);
+            activeObstacles.splice(i, 1);
+          }
+        }
+
+        // Move & check collectibles
+        const runnerChestY = physics.y + 0.88;
+        for (let i = activeCollectibles.length - 1; i >= 0; i--) {
+          const col = activeCollectibles[i];
+
+          if (col.kind === 'sini') {
+            const cupRoot = (col.mesh.userData.cupRoot as THREE.Group) ?? col.mesh;
+            const shadow = col.mesh.userData.shadow as THREE.Mesh | undefined;
+            const baseCupScale = (col.mesh.userData.baseCupScale as number | undefined) ?? 1.11;
+
+            if (col.siniState === 'popping') {
+              col.z += moveDist * 0.14;
+              col.popElapsed += dt;
+              const popT = Math.min(1, col.popElapsed / SINI_POP_DURATION);
+              const popScale = evaluateSiniPopScale(popT);
+              col.mesh.position.z = col.z;
+              cupRoot.rotation.y += SINI_SPIN_SPEED_RAD * 2.8 * dt;
+              cupRoot.scale.setScalar(baseCupScale * popScale);
+              if (shadow) {
+                shadow.position.y = 0.025 - col.mesh.position.y;
+                (shadow.material as THREE.MeshBasicMaterial).opacity = 0.25 * (1 - popT);
+              }
+              if (popT >= 1) {
+                col.collected = true;
+                col.mesh.visible = false;
+                if (col.trailIdx >= 0) {
+                  magnetTrailPool[col.trailIdx].attached = false;
+                  col.trailIdx = -1;
+                }
+                launchSiniHudFlight(
+                  col.mesh.position.x,
+                  col.mesh.position.y,
+                  col.z,
+                  cupRoot.rotation.y,
+                );
+                releaseCollectibleMesh(col);
+                activeCollectibles.splice(i, 1);
+              }
+              continue;
+            }
+
+            col.z += moveDist;
+            const dxToChest = physics.x - col.mesh.position.x;
+            const dyToChest = runnerChestY - col.mesh.position.y;
+            const dzToChest = 0 - col.z;
+            const distToChest = Math.hypot(dxToChest, dyToChest, dzToChest);
+
+            if (
+              activePowerUp.type === 'buna_magnet' &&
+              (col.siniState === 'magnet_pull' || distToChest <= SINI_MAGNET_RADIUS)
+            ) {
+              if (col.siniState !== 'magnet_pull') {
+                col.siniState = 'magnet_pull';
+                col.magnetElapsed = 0;
+                const invD = 1 / Math.max(0.25, distToChest);
+                // Slight outward unlatch vector opposite runner direction
+                col.unlatchDirX = -dxToChest * invD;
+                col.unlatchDirY = 0.55;
+                col.unlatchDirZ = -dzToChest * invD * 0.5;
+                col.trailIdx = claimMagnetTrail(col.mesh.position.x, col.mesh.position.y, col.z);
+              }
+              col.magnetElapsed += dt;
+              const pullStep = stepSiniMagnetMotion({
+                x: col.mesh.position.x,
+                y: col.mesh.position.y,
+                z: col.z,
+                unlatchDirX: col.unlatchDirX,
+                unlatchDirY: col.unlatchDirY,
+                unlatchDirZ: col.unlatchDirZ,
+                magnetElapsed: col.magnetElapsed,
+                targetX: physics.x,
+                targetY: runnerChestY,
+                targetZ: 0,
+                dt,
+              });
+              col.mesh.position.set(pullStep.x, pullStep.y, pullStep.z);
+              col.z = pullStep.z;
+              cupRoot.rotation.y += SINI_SPIN_SPEED_RAD * pullStep.spinSpeedMultiplier * dt;
+              col.tiltX += (pullStep.tiltX - col.tiltX) * (1 - Math.exp(-16 * dt));
+              col.tiltZ += (pullStep.tiltZ - col.tiltZ) * (1 - Math.exp(-16 * dt));
+              cupRoot.rotation.x = col.tiltX;
+              cupRoot.rotation.z = col.tiltZ;
+
+              if (shadow) {
+                const heightAboveLow = Math.max(0, pullStep.y - 0.65);
+                const shScale = THREE.MathUtils.clamp(1.04 - heightAboveLow * 0.26, 0.4, 1.06);
+                shadow.position.y = 0.025 - pullStep.y;
+                shadow.scale.setScalar(shScale);
+                (shadow.material as THREE.MeshBasicMaterial).opacity = THREE.MathUtils.clamp(
+                  0.42 - heightAboveLow * 0.12,
+                  0.14,
+                  0.44,
+                );
+              }
+
+              if (col.trailIdx >= 0) {
+                const trail = magnetTrailPool[col.trailIdx];
+                for (let k = MAGNET_TRAIL_POINTS - 1; k > 0; k--) {
+                  trail.positions[k].copy(trail.positions[k - 1]);
+                }
+                trail.positions[0].set(pullStep.x, pullStep.y, pullStep.z);
+              }
+
+              if (pullStep.arrived) {
+                col.siniState = 'popping';
+                col.popElapsed = 0;
+                pendingHudSiniCount += 1;
+                if (col.trailIdx >= 0) {
+                  magnetTrailPool[col.trailIdx].attached = false;
+                  col.trailIdx = -1;
+                }
+                audioManager.playSiniPickup(col.lane);
+                emitSiniGlints(pullStep.x, pullStep.y, pullStep.z);
+                triggerGlowRing(pullStep.x, pullStep.y, pullStep.z);
+              }
+            } else {
+              // Idle World-Space State: continuous Y rotation, Z-phased wave bobbing & ground drop shadow
+              const idlePose = computeSiniIdlePose(col.baseY, elapsedTime, col.phaseOffset, dt);
+              col.mesh.position.y = idlePose.y;
+              col.mesh.position.z = col.z;
+              cupRoot.rotation.y += idlePose.spinDelta;
+              col.tiltX += (0 - col.tiltX) * (1 - Math.exp(-10 * dt));
+              col.tiltZ += (0 - col.tiltZ) * (1 - Math.exp(-10 * dt));
+              cupRoot.rotation.x = col.tiltX;
+              cupRoot.rotation.z = col.tiltZ;
+
+              if (shadow) {
+                shadow.position.y = 0.025 - idlePose.y;
+                shadow.scale.setScalar(idlePose.shadowScale);
+                (shadow.material as THREE.MeshBasicMaterial).opacity = idlePose.shadowOpacity;
+              }
+
+              const dx = Math.abs(col.mesh.position.x - physics.x);
+              const dz = Math.abs(col.z);
+              if (canCollectItem('sini', physics.y, physics.isJumping, col.mesh.position.y, dx, dz)) {
+                col.siniState = 'popping';
+                col.popElapsed = 0;
+                pendingHudSiniCount += 1;
+                audioManager.playSiniPickup(col.lane);
+                emitSiniGlints(col.mesh.position.x, col.mesh.position.y, col.z);
+                triggerGlowRing(col.mesh.position.x, col.mesh.position.y, col.z);
+              }
+            }
+
+            if (col.z > 14 && col.siniState !== 'popping') {
+              if (col.trailIdx >= 0) {
+                magnetTrailPool[col.trailIdx].attached = false;
+                col.trailIdx = -1;
+              }
+              releaseCollectibleMesh(col);
+              activeCollectibles.splice(i, 1);
+            }
+            continue;
+          }
+
+          col.z += moveDist;
+
+          // Buna Magnet pulls high Rekebots only when jumping toward runner
+          if (
+            !col.collected &&
+            activePowerUp.type === 'buna_magnet' &&
+            col.kind === 'rekebot' &&
+            (physics.isJumping || physics.y > 0.3) &&
+            Math.abs(col.z) < 11
+          ) {
+            const pull = 1 - Math.exp(-10 * dt);
+            col.mesh.position.x += (physics.x - col.mesh.position.x) * pull;
+            col.mesh.position.y += (physics.y + 0.85 - col.mesh.position.y) * pull;
+            col.z += (0 - col.z) * pull * 0.4;
+          }
+
+          col.mesh.position.z = col.z;
+          col.mesh.rotation.y += dt * (col.kind === 'rekebot' ? 1.8 : 2.6);
+          if (col.kind === 'rekebot') {
+            const pulse = 1 + Math.sin(elapsedTime * 4.5 + i) * 0.08;
+            const glowSprite = col.mesh.userData.glowSprite as THREE.Sprite | undefined;
+            if (glowSprite) {
+              glowSprite.scale.set(1.95 * pulse, 1.95 * pulse, 1);
+            }
+            const rimRing = col.mesh.userData.rimRing as THREE.Mesh | undefined;
+            if (rimRing) {
+              rimRing.rotation.z += dt * 1.4;
+              rimRing.scale.setScalar(0.96 + Math.sin(elapsedTime * 4.5 + i) * 0.06);
+            }
+          }
+          if (
+            activePowerUp.type !== 'buna_magnet' ||
+            col.kind === 'powerup' ||
+            (col.kind === 'rekebot' && !physics.isJumping && physics.y <= 0.3)
+          ) {
+            col.mesh.position.y = col.baseY + Math.sin(elapsedTime * 3.5 + i) * 0.08;
+          }
+          if (col.kind === 'powerup') {
+            const haloRing = col.mesh.userData.haloRing as THREE.Mesh | undefined;
+            if (haloRing) {
+              haloRing.rotation.z += dt * 1.6;
+              haloRing.scale.setScalar(0.95 + Math.sin(elapsedTime * 4.5 + i) * 0.07);
+            }
+            const powerShadow = col.mesh.userData.shadow as THREE.Mesh | undefined;
+            if (powerShadow) {
+              powerShadow.position.y = 0.025 - col.mesh.position.y;
+            }
+          }
+
+          if (!col.collected) {
+            const dx = Math.abs(col.mesh.position.x - physics.x);
+            const dz = Math.abs(col.z);
+            if (
+              canCollectItem(
+                col.kind,
+                physics.y,
+                physics.isJumping,
+                col.mesh.position.y,
+                dx,
+                dz,
+                col.powerUpType,
+              )
+            ) {
+              col.collected = true;
+              col.mesh.visible = false;
+
+              if (col.kind === 'rekebot') {
+                rekebotsCollected += 1;
+                audioManager.playRekebotPickup(col.lane);
+                emitParticles(col.mesh.position.x, col.mesh.position.y, col.z, 0xfbbf24, 14);
+              } else if (col.kind === 'powerup') {
+                powerupsCollected += 1;
+                const pType = col.powerUpType ?? 'buna_magnet';
+                const duration = getPowerUpDuration(pType, powerUpLevels[pType] ?? 0);
+                activePowerUp = activatePowerUp(pType, duration);
+                audioManager.playPowerupStart();
+                emitParticles(col.mesh.position.x, col.mesh.position.y, col.z, 0x38bdf8, 14);
+              }
+              callbacks.onHudUpdate(buildSnapshot());
+            }
+          }
+
+          if (col.z > 14) {
+            releaseCollectibleMesh(col);
+            activeCollectibles.splice(i, 1);
+          }
+        }
+      }
+
+      // Smooth damped chase camera with dynamic speed FOV & trauma shake (dirty-checked projection)
+      const targetFov = activePowerUp.type === 'jebena_boost' ? 68 : 60;
+      if (Math.abs(targetFov - camera.fov) > 0.01) {
+        camera.fov += (targetFov - camera.fov) * (1 - Math.exp(-6 * dt));
+        if (Math.abs(targetFov - camera.fov) <= 0.01) {
+          camera.fov = targetFov;
+        }
+      }
+      if (Math.abs(camera.fov - prevCameraFov) > 0.005) {
+        camera.updateProjectionMatrix();
+        prevCameraFov = camera.fov;
+      }
+
+      const shake = trauma * trauma;
+      const shakeX = (Math.random() - 0.5) * shake * 0.45;
+      const shakeY = (Math.random() - 0.5) * shake * 0.35;
+
+      _camTargetPos.set(physics.x * 0.55 + shakeX, 3.55 + physics.y * 0.35 + shakeY, 7.15);
+      _camTargetLook.set(physics.x * 0.4, 1.15 + physics.y * 0.25, -14);
+      camera.position.lerp(_camTargetPos, 1 - Math.exp(-10 * dt));
+      _camLook.lerp(_camTargetLook, 1 - Math.exp(-12 * dt));
+      camera.lookAt(_camLook);
+
+      if (now - lastHudSync > 90) {
+        lastHudSync = now;
+        callbacks.onHudUpdate(buildSnapshot());
+      }
+    } else if (gameState === 'collision') {
+      // Comedic floor-drag or Bajaj ground-fall failure animation before showing Results screen
+      if (hitstopTimer > 0) {
+        hitstopTimer -= dt;
+      } else {
+        collisionTimer += dt;
+        const isBajajCrash = activeCrashScenario !== null;
+        const dragSpeed = isBajajCrash
+          ? Math.max(0, 4.2 * (1 - collisionTimer / 0.36))
+          : Math.max(0, 12 * (1 - collisionTimer / 0.9));
+        const dragDist = dragSpeed * dt;
+        for (const seg of segments) {
+          seg.zStart += dragDist;
+          seg.group.position.z = seg.zStart;
+        }
+        for (const obs of activeObstacles) {
+          if (obs === crashedBajaj) {
+            // Keep crashed Bajaj clearly visible right behind/beside the fallen runner
+            obs.mesh.visible = true;
+            obs.z = Math.min(obs.z + dragDist * 0.25, -2.28);
+            obs.mesh.position.z = obs.z;
+            continue;
+          }
+          obs.z += dragDist;
+          obs.mesh.position.z = obs.z;
+          const trailingZ = obs.z + (obs.kind === 'bajaj_parked' ? 2.0 : 0.85);
+          if (trailingZ > 0.25 && obs.z < 5.5) {
+            obs.mesh.visible = false;
+          }
+        }
+        if (dragSpeed > 1.8 && Math.random() < 0.45) {
+          emitParticles(physics.x, 0.2, 0, 0xd6bfa3, 2);
+        }
+
+        runnerRig.root.position.set(physics.x, 0, 0);
+        animateRunnerRig(runnerRig, {
+          mode: 'collision',
+          emoteId: null,
+          time: elapsedTime,
+          runCycle,
+          laneVelocity: 0,
+          runnerY: isBajajCrash ? activeCrashStartY : 0,
+          collisionElapsed: collisionTimer,
+          introProgress: 0,
+          hasShield: false,
+          hasNitro: false,
+          crashScenario: activeCrashScenario,
+          crashSide: activeCrashSide,
+        });
+
+        auntieRig.root.visible = true;
+        const targetAuntieX = isBajajCrash
+          ? THREE.MathUtils.clamp(
+              physics.x + (activeCrashSide > 0 ? 0.95 : -0.95),
+              -2.75,
+              2.75,
+            )
+          : physics.x + 0.62;
+        const targetAuntieZ = isBajajCrash ? 0.42 : 0.18;
+        auntiePursuit.x += (targetAuntieX - auntiePursuit.x) * (1 - Math.exp(-9 * dt));
+        auntiePursuit.y += (0 - auntiePursuit.y) * (1 - Math.exp(-14 * dt));
+        auntiePursuit.z += (targetAuntieZ - auntiePursuit.z) * (1 - Math.exp(-9 * dt));
+        auntiePursuit.isJumping = false;
+        auntiePursuit.isSliding = false;
+        auntiePursuit.fastDropping = false;
+        auntiePursuit.mood = 'scold';
+        auntieRig.root.position.set(auntiePursuit.x, auntiePursuit.y, auntiePursuit.z);
+        animateChasingAuntieRig(auntieRig, elapsedTime, runCycle, true);
+
+        // Trigger wooden whack sparks & thwack sound at bottom of each ማማሰያ strike
+        const beatIndex = Math.floor((elapsedTime * 13.5) / (Math.PI * 2));
+        if (Math.sin(elapsedTime * 13.5) > 0.84 && beatIndex !== lastWhackBeat) {
+          lastWhackBeat = beatIndex;
+          emitParticles(physics.x + 0.08, isBajajCrash ? 0.34 : 0.42, 0.06, 0xfacc15, 7);
+          audioManager.playWoodenWhack();
+          trauma = Math.max(trauma, 0.3);
+        }
+
+        // Pull camera into 3/4 view — slightly wider for Bajaj crashes so Bajaj + fallen runner + Auntie all read cleanly
+        const shake = trauma * trauma;
+        if (isBajajCrash) {
+          _camTargetPos.set(
+            physics.x * 0.55 + (activeCrashSide > 0 ? -1.45 : 1.45) + (Math.random() - 0.5) * shake * 0.24,
+            2.15 + (Math.random() - 0.5) * shake * 0.18,
+            4.95,
+          );
+          _camTargetLook.set(physics.x * 0.75, 0.72, -0.55);
+        } else {
+          _camTargetPos.set(
+            physics.x * 0.65 - 0.85 + (Math.random() - 0.5) * shake * 0.24,
+            2.05 + (Math.random() - 0.5) * shake * 0.2,
+            3.55,
+          );
+          _camTargetLook.set(physics.x * 0.85 + 0.25, 0.9, 0.05);
+        }
+        camera.position.lerp(_camTargetPos, 1 - Math.exp(-7 * dt));
+        _camLook.lerp(_camTargetLook, 1 - Math.exp(-9 * dt));
+        camera.lookAt(_camLook);
+
+        const endDelay = isBajajCrash ? 1.65 : 1.35;
+        if (collisionTimer >= endDelay) {
+          flushPendingSiniFlights();
+          const finalSnap = buildSnapshot();
+          setState('gameover');
+          callbacks.onRunEnded(finalSnap);
+        }
+      }
+    } else if (gameState === 'gameover') {
+      // Keep fallen runner settled on the ground + Auntie scolding behind the Results card
+      if (activeCrashScenario) {
+        animateRunnerRig(runnerRig, {
+          mode: 'collision',
+          emoteId: null,
+          time: elapsedTime,
+          runCycle,
+          laneVelocity: 0,
+          runnerY: activeCrashStartY,
+          collisionElapsed: Math.max(1.65, collisionTimer),
+          introProgress: 0,
+          hasShield: false,
+          hasNitro: false,
+          crashScenario: activeCrashScenario,
+          crashSide: activeCrashSide,
+        });
+      }
+      auntiePursuit.y = 0;
+      auntieRig.root.visible = true;
+      auntieRig.root.position.set(auntiePursuit.x, 0, auntiePursuit.z);
+      animateChasingAuntieRig(auntieRig, elapsedTime, runCycle, true);
+    }
+    // When 'paused': simulation & timers remain completely frozen!
+
+    renderer.clear();
+    renderer.render(scene, camera);
+    if (activeHudFlightCount > 0) {
+      renderer.clearDepth();
+      renderer.render(hudFlightScene, hudFlightCamera);
+    }
+
+    if (isSoftwareGl) {
+      afterDraw(() => tick(performance.now()));
+    } else {
+      frameId = requestAnimationFrame(tick);
+    }
+  }
+
+  function handleResize() {
+    if (disposed) return;
+    const w = container.clientWidth || window.innerWidth;
+    const h = container.clientHeight || window.innerHeight;
+    viewportW = w;
+    viewportH = h;
+    hudFlightCamera.left = 0;
+    hudFlightCamera.right = w;
+    hudFlightCamera.top = h;
+    hudFlightCamera.bottom = 0;
+    hudFlightCamera.updateProjectionMatrix();
+    camera.aspect = w / h;
+    camera.updateProjectionMatrix();
+    prevCameraFov = camera.fov;
+    if (gameState === 'title') {
+      if (loadingPreview) {
+        camera.position.set(0, 2.55, 6.2);
+        _camLook.set(0, 1.95, -14);
+      } else if (wardrobeMode) {
+        camera.position.set(0.0, 1.58, 4.45);
+        _camLook.set(0.0, 0.92, -0.5);
+      } else if (camera.aspect < 0.85) {
+        camera.position.set(0.22, 1.72, 5.25);
+        _camLook.set(0.0, 1.38, -2.5);
+      } else {
+        camera.position.set(1.55, 1.78, 4.15);
+        _camLook.set(0.35, 1.42, -3.2);
+      }
+      camera.lookAt(_camLook);
+    }
+    renderer.setSize(w, h);
+    const targetDpr = fpsWatchdog.setNativeDpr(
+      typeof window !== 'undefined' ? window.devicePixelRatio || 1 : 1,
+    );
+    renderer.setPixelRatio(targetDpr);
+    renderer.clear();
+    renderer.render(scene, camera);
+    if (activeHudFlightCount > 0) {
+      renderer.clearDepth();
+      renderer.render(hudFlightScene, hudFlightCamera);
+    }
+  }
+
+  const resizeObserver = new ResizeObserver(handleResize);
+  resizeObserver.observe(container);
+  window.addEventListener('resize', handleResize);
+
+  // Lobby & "Me" raycasting so clicking the character triggers blushing + flirty emotes
+  const raycaster = new THREE.Raycaster();
+  const pointerNdc = new THREE.Vector2();
+  let pointerDownPos: { x: number; y: number } | null = null;
+
+  const isInteractiveOverlayTarget = (target: EventTarget | null): boolean => {
+    if (!(target instanceof Element)) return false;
+    return Boolean(
+      target.closest('button, a, input, select, textarea, [role="dialog"]:not([data-testid="me-wardrobe-overlay"])'),
+    );
+  };
+
+  const raycastRunnerAtClientPos = (clientX: number, clientY: number): boolean => {
+    const rect = renderer.domElement.getBoundingClientRect();
+    if (
+      rect.width <= 0 ||
+      rect.height <= 0 ||
+      clientX < rect.left ||
+      clientX > rect.right ||
+      clientY < rect.top ||
+      clientY > rect.bottom
+    ) {
+      return false;
+    }
+    pointerNdc.x = ((clientX - rect.left) / rect.width) * 2 - 1;
+    pointerNdc.y = -((clientY - rect.top) / rect.height) * 2 + 1;
+    raycaster.setFromCamera(pointerNdc, camera);
+    return raycaster.intersectObject(runnerRig.root, true).length > 0;
+  };
+
+  const onWindowPointerDown = (e: PointerEvent) => {
+    if (gameState !== 'title' || loadingPreview || isInteractiveOverlayTarget(e.target)) {
+      pointerDownPos = null;
+      return;
+    }
+    pointerDownPos = { x: e.clientX, y: e.clientY };
+  };
+
+  const onWindowPointerUp = (e: PointerEvent) => {
+    if (!pointerDownPos) return;
+    const dx = e.clientX - pointerDownPos.x;
+    const dy = e.clientY - pointerDownPos.y;
+    pointerDownPos = null;
+    if (Math.hypot(dx, dy) >= 12) return;
+    if (gameState !== 'title' || loadingPreview || isInteractiveOverlayTarget(e.target)) return;
+    if (raycastRunnerAtClientPos(e.clientX, e.clientY)) {
+      triggerFlirtReaction();
+    }
+  };
+
+  let lastPointerMoveRaycastMs = 0;
+  let lastCursorStyle = '';
+  const setCanvasCursor = (next: string) => {
+    if (lastCursorStyle !== next) {
+      lastCursorStyle = next;
+      renderer.domElement.style.cursor = next;
+    }
+  };
+
+  const onWindowPointerMove = (e: PointerEvent) => {
+    if (gameState !== 'title' || loadingPreview || isInteractiveOverlayTarget(e.target)) {
+      setCanvasCursor('');
+      return;
+    }
+    const nowMs = performance.now();
+    if (nowMs - lastPointerMoveRaycastMs < 55) return;
+    lastPointerMoveRaycastMs = nowMs;
+    setCanvasCursor(raycastRunnerAtClientPos(e.clientX, e.clientY) ? 'pointer' : '');
+  };
+
+  window.addEventListener('pointerdown', onWindowPointerDown);
+  window.addEventListener('pointerup', onWindowPointerUp);
+  window.addEventListener('pointermove', onWindowPointerMove);
+
+  // Kick off render loop
+  if (isSoftwareGl) {
+    tick(performance.now());
+  } else {
+    frameId = requestAnimationFrame(tick);
+  }
+
+  return {
+    startRun,
+    pauseRun,
+    resumeRun,
+    returnToTitle,
+    setLoadingPreview,
+    setRunnerCharacter,
+    setWardrobePreview,
+    setPowerUpLevels,
+    triggerFlirtReaction,
+    setBaseMultiplier,
+    setHudSiniTarget,
+    inputMoveLeft,
+    inputMoveRight,
+    inputJump,
+    inputSlide,
+    inputDoubleTap,
+    getState: () => gameState,
+    getSnapshot: buildSnapshot,
+    dispose: () => {
+      disposed = true;
+      cancelAnimationFrame(frameId);
+      clearTimeout(frameId);
+      resizeObserver.disconnect();
+      window.removeEventListener('resize', handleResize);
+      window.removeEventListener('pointerdown', onWindowPointerDown);
+      window.removeEventListener('pointerup', onWindowPointerUp);
+      window.removeEventListener('pointermove', onWindowPointerMove);
+      renderer.dispose();
+    },
+  };
+}

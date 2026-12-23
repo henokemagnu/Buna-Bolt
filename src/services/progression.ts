@@ -1,0 +1,665 @@
+import {
+  createEmptyMissionStats,
+  evaluateMissions,
+  getActiveMissionSet,
+  getMissionsForSet,
+  isValidMissionId,
+} from '../game/missions';
+import {
+  getPowerUpUpgradeCost,
+  POWERUP_MAX_LEVEL,
+  rollSurpriseBoxReward,
+  SURPRISE_BOX_COST_SINI,
+} from '../game/rules';
+import type {
+  LeaderboardEntry,
+  MissionDefinition,
+  PlayerProfile,
+  PowerUpType,
+  RunnerId,
+  RunStats,
+  SurpriseBoxReward,
+} from '../game/types';
+import { fetchWithTimeout } from './network';
+
+const LOCAL_PROFILE_KEY = 'buna_bolt_profile_v1';
+const PENDING_PROFILE_SYNC_KEY = 'buna_bolt_pending_profile_v1';
+const PENDING_RUNS_SYNC_KEY = 'buna_bolt_pending_runs_v1';
+const LEADERBOARD_CACHE_KEY = 'buna_bolt_leaderboard_cache_v1';
+const MAX_QUEUED_RUNS = 25;
+const VALID_RUNNERS: RunnerId[] = ['abebe', 'selam', 'dawit'];
+
+export interface PendingLeaderboardRun {
+  uid: string;
+  runnerName: string;
+  distance: number;
+  multiplier: number;
+  sini: number;
+  powerups: number;
+  rekebots: number;
+  characterId: RunnerId;
+  queuedAt: number;
+}
+
+function getStorage(): Storage | null {
+  try {
+    return typeof localStorage !== 'undefined' ? localStorage : null;
+  } catch {
+    return null;
+  }
+}
+
+function safeReadJson<T>(key: string): T | null {
+  const store = getStorage();
+  if (!store) return null;
+  try {
+    const raw = store.getItem(key);
+    if (!raw) return null;
+    return JSON.parse(raw) as T;
+  } catch {
+    return null;
+  }
+}
+
+function safeWriteJson(key: string, value: unknown): void {
+  const store = getStorage();
+  if (!store) return;
+  try {
+    store.setItem(key, JSON.stringify(value));
+  } catch {
+    // Ignore storage quota errors
+  }
+}
+
+function safeRemoveKey(key: string): void {
+  const store = getStorage();
+  if (!store) return;
+  try {
+    store.removeItem(key);
+  } catch {
+    // Ignore storage errors
+  }
+}
+
+function isBrowserOffline(): boolean {
+  return typeof navigator !== 'undefined' && navigator.onLine === false;
+}
+
+export function createDefaultProfile(uid = 'local_runner', displayName = 'Addis Runner'): PlayerProfile {
+  return {
+    uid,
+    displayName: sanitizeDisplayName(displayName, 40),
+    totalSini: 0,
+    totalRekebots: 0,
+    bestScore: 0,
+    bestDistance: 0,
+    runsCompleted: 0,
+    selectedRunner: 'abebe',
+    unlockedRunners: ['abebe'],
+    completedMissionIds: [],
+    missionStats: {
+      totalDistance: 0,
+      totalSini: 0,
+      totalRekebots: 0,
+      totalPowerups: 0,
+      totalSlides: 0,
+      totalJumps: 0,
+      bestRunScore: 0,
+    },
+    powerUpLevels: {
+      buna_magnet: 0,
+      jebena_boost: 0,
+      teff_shield: 0,
+    },
+  };
+}
+
+export function sanitizeDisplayName(raw: string | null | undefined, maxLen: number): string {
+  const cleaned = (raw || 'Addis Runner').trim().replace(/\s+/g, ' ');
+  return (cleaned.length > 0 ? cleaned : 'Addis Runner').slice(0, maxLen);
+}
+
+function sanitizeProfilePayload(profile: PlayerProfile): PlayerProfile {
+  const runners = Array.from(
+    new Set(profile.unlockedRunners.filter((r): r is RunnerId => VALID_RUNNERS.includes(r))),
+  );
+  if (!runners.includes('abebe')) runners.unshift('abebe');
+
+  const selectedRunner = runners.includes(profile.selectedRunner)
+    ? profile.selectedRunner
+    : 'abebe';
+
+  const completedMissionIds = Array.from(
+    new Set(profile.completedMissionIds.filter((id) => isValidMissionId(id))),
+  );
+
+  const rawLevels = profile.powerUpLevels || ({} as Record<PowerUpType, number>);
+  const powerUpLevels: Record<PowerUpType, number> = {
+    buna_magnet: Math.max(0, Math.min(POWERUP_MAX_LEVEL, Math.floor(rawLevels.buna_magnet ?? 0))),
+    jebena_boost: Math.max(0, Math.min(POWERUP_MAX_LEVEL, Math.floor(rawLevels.jebena_boost ?? 0))),
+    teff_shield: Math.max(0, Math.min(POWERUP_MAX_LEVEL, Math.floor(rawLevels.teff_shield ?? 0))),
+  };
+
+  return {
+    ...profile,
+    displayName: sanitizeDisplayName(profile.displayName, 40),
+    totalSini: Math.max(0, Math.floor(profile.totalSini)),
+    totalRekebots: Math.max(0, Math.floor(profile.totalRekebots)),
+    bestScore: Math.max(0, Math.floor(profile.bestScore)),
+    bestDistance: Math.max(0, Math.floor(profile.bestDistance)),
+    runsCompleted: Math.max(0, Math.floor(profile.runsCompleted)),
+    selectedRunner,
+    unlockedRunners: runners.slice(0, 10),
+    completedMissionIds,
+    missionStats: {
+      totalDistance: Math.max(0, Math.floor(profile.missionStats.totalDistance)),
+      totalSini: Math.max(0, Math.floor(profile.missionStats.totalSini)),
+      totalRekebots: Math.max(0, Math.floor(profile.missionStats.totalRekebots)),
+      totalPowerups: Math.max(0, Math.floor(profile.missionStats.totalPowerups)),
+      totalSlides: Math.max(0, Math.floor(profile.missionStats.totalSlides)),
+      totalJumps: Math.max(0, Math.floor(profile.missionStats.totalJumps)),
+      bestRunScore: Math.max(0, Math.floor(profile.missionStats.bestRunScore)),
+    },
+    powerUpLevels,
+  };
+}
+
+export function loadLocalProfile(): PlayerProfile {
+  try {
+    const raw = localStorage.getItem(LOCAL_PROFILE_KEY);
+    if (!raw) return createDefaultProfile();
+    const parsed = JSON.parse(raw) as Partial<PlayerProfile>;
+    return sanitizeProfilePayload({
+      ...createDefaultProfile(),
+      ...parsed,
+      missionStats: {
+        ...createDefaultProfile().missionStats,
+        ...(parsed.missionStats || {}),
+      },
+    });
+  } catch {
+    return createDefaultProfile();
+  }
+}
+
+export function saveLocalProfile(profile: PlayerProfile): PlayerProfile {
+  const clean = sanitizeProfilePayload(profile);
+  try {
+    localStorage.setItem(LOCAL_PROFILE_KEY, JSON.stringify(clean));
+  } catch {
+    // Ignore storage quota errors
+  }
+  return clean;
+}
+
+export function getPendingProfileSync(): PlayerProfile | null {
+  const raw = safeReadJson<PlayerProfile>(PENDING_PROFILE_SYNC_KEY);
+  if (!raw || !raw.uid || !raw.uid.startsWith('tg_')) return null;
+  return sanitizeProfilePayload(raw);
+}
+
+export function queuePendingProfileSync(profile: PlayerProfile): void {
+  const clean = sanitizeProfilePayload(profile);
+  if (!clean.uid.startsWith('tg_')) return;
+  safeWriteJson(PENDING_PROFILE_SYNC_KEY, clean);
+}
+
+export function getQueuedPendingRuns(): PendingLeaderboardRun[] {
+  const raw = safeReadJson<PendingLeaderboardRun[]>(PENDING_RUNS_SYNC_KEY);
+  return Array.isArray(raw) ? raw : [];
+}
+
+export function queuePendingRunSubmission(item: PendingLeaderboardRun): void {
+  if (!item.uid.startsWith('tg_')) return;
+  const current = getQueuedPendingRuns();
+  current.push(item);
+  const trimmed = current.length > MAX_QUEUED_RUNS ? current.slice(-MAX_QUEUED_RUNS) : current;
+  safeWriteJson(PENDING_RUNS_SYNC_KEY, trimmed);
+}
+
+export function loadCachedLeaderboard(): LeaderboardEntry[] {
+  const raw = safeReadJson<LeaderboardEntry[]>(LEADERBOARD_CACHE_KEY);
+  return Array.isArray(raw) ? raw : [];
+}
+
+export function saveCachedLeaderboard(entries: LeaderboardEntry[]): void {
+  if (!Array.isArray(entries)) return;
+  safeWriteJson(LEADERBOARD_CACHE_KEY, entries.slice(0, 100));
+}
+
+export async function loadOrCreateCloudProfile(
+  uid: string,
+  displayName: string,
+  localFallback: PlayerProfile,
+): Promise<PlayerProfile> {
+  if (!uid.startsWith('tg_')) {
+    return sanitizeProfilePayload({
+      ...localFallback,
+      uid,
+      displayName: sanitizeDisplayName(displayName, 40),
+    });
+  }
+
+  const resp = await fetchWithTimeout('/api/profile', { credentials: 'include' }, 4500);
+  if (!resp.ok) {
+    throw new Error('Unable to load Telegram cloud profile');
+  }
+  const { profile: serverProfile } = (await resp.json()) as { profile: PlayerProfile };
+  const serverHasProgress =
+    serverProfile.runsCompleted > 0 || serverProfile.totalSini > 0 || serverProfile.bestScore > 0;
+  const localHasProgress =
+    localFallback.runsCompleted > 0 || localFallback.totalSini > 0 || localFallback.bestScore > 0;
+
+  const pendingProfile = getPendingProfileSync();
+  const hasUnsyncedLocalLead =
+    (pendingProfile && pendingProfile.uid === uid) ||
+    localFallback.runsCompleted > serverProfile.runsCompleted ||
+    localFallback.bestScore > serverProfile.bestScore ||
+    localFallback.bestDistance > serverProfile.bestDistance;
+
+  if ((!serverHasProgress && localHasProgress) || hasUnsyncedLocalLead) {
+    const mergedSource =
+      pendingProfile && pendingProfile.uid === uid && pendingProfile.runsCompleted >= localFallback.runsCompleted
+        ? pendingProfile
+        : localFallback;
+    const merged = sanitizeProfilePayload({
+      ...mergedSource,
+      uid,
+      displayName: sanitizeDisplayName(displayName, 40),
+    });
+    await saveCloudProfileWithQueue(merged);
+    return merged;
+  }
+
+  return sanitizeProfilePayload({
+    ...serverProfile,
+    uid,
+    displayName: sanitizeDisplayName(displayName || serverProfile.displayName, 40),
+  });
+}
+
+export async function saveCloudProfile(profile: PlayerProfile): Promise<void> {
+  const clean = sanitizeProfilePayload(profile);
+  if (!clean.uid.startsWith('tg_')) {
+    return;
+  }
+
+  const resp = await fetchWithTimeout(
+    '/api/profile',
+    {
+      method: 'PUT',
+      credentials: 'include',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(clean),
+    },
+    4500,
+  );
+  if (!resp.ok) {
+    throw new Error('Failed to save Telegram cloud profile');
+  }
+}
+
+export async function saveCloudProfileWithQueue(
+  profile: PlayerProfile,
+): Promise<'synced' | 'queued' | 'local'> {
+  const clean = sanitizeProfilePayload(profile);
+  if (!clean.uid.startsWith('tg_')) {
+    return 'local';
+  }
+  if (isBrowserOffline()) {
+    queuePendingProfileSync(clean);
+    return 'queued';
+  }
+  try {
+    await saveCloudProfile(clean);
+    const pending = getPendingProfileSync();
+    if (pending && pending.uid === clean.uid && pending.runsCompleted <= clean.runsCompleted) {
+      safeRemoveKey(PENDING_PROFILE_SYNC_KEY);
+    }
+    return 'synced';
+  } catch {
+    queuePendingProfileSync(clean);
+    return 'queued';
+  }
+}
+
+export async function resetProgressProfile(
+  uid?: string,
+  displayName?: string,
+): Promise<PlayerProfile> {
+  const fresh = createDefaultProfile(uid || 'local_runner', displayName || 'Addis Runner');
+  saveLocalProfile(fresh);
+  safeRemoveKey(PENDING_PROFILE_SYNC_KEY);
+  safeRemoveKey(PENDING_RUNS_SYNC_KEY);
+
+  if (uid && uid.startsWith('tg_')) {
+    const resp = await fetchWithTimeout(
+      '/api/profile/reset',
+      {
+        method: 'POST',
+        credentials: 'include',
+      },
+      4500,
+    );
+    if (!resp.ok) {
+      throw new Error('Failed to reset Telegram cloud profile');
+    }
+    return fresh;
+  }
+
+  return fresh;
+}
+
+export async function fetchGlobalLeaderboard(): Promise<LeaderboardEntry[]> {
+  const resp = await fetchWithTimeout('/api/leaderboard', { credentials: 'include' }, 4500);
+  if (!resp.ok) {
+    throw new Error('Unable to load global leaderboard.');
+  }
+  const data = (await resp.json()) as { entries?: LeaderboardEntry[] };
+  const entries = Array.isArray(data.entries) ? data.entries : [];
+  saveCachedLeaderboard(entries);
+  return entries;
+}
+
+function buildPendingRunPayload(
+  uid: string,
+  runnerName: string,
+  characterId: RunnerId,
+  runStats: RunStats,
+): PendingLeaderboardRun {
+  return {
+    uid,
+    runnerName: sanitizeDisplayName(runnerName, 32),
+    distance: Math.max(0, Math.floor(runStats.distance)),
+    multiplier: Math.max(1, Math.min(100, Math.floor(runStats.multiplierLevel))),
+    sini: Math.max(0, Math.floor(runStats.coinsCollected)),
+    powerups: Math.max(0, Math.floor(runStats.powerupsCollected)),
+    rekebots: Math.max(0, Math.floor(runStats.rekebotsCollected)),
+    characterId,
+    queuedAt: Date.now(),
+  };
+}
+
+async function postLeaderboardPayload(
+  payload: PendingLeaderboardRun,
+): Promise<{ submitted: boolean; isNewBest: boolean }> {
+  const resp = await fetchWithTimeout(
+    '/api/leaderboard',
+    {
+      method: 'POST',
+      credentials: 'include',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        runnerName: payload.runnerName,
+        distance: payload.distance,
+        multiplier: payload.multiplier,
+        sini: payload.sini,
+        powerups: payload.powerups,
+        rekebots: payload.rekebots,
+        characterId: payload.characterId,
+      }),
+    },
+    4500,
+  );
+  if (!resp.ok) {
+    throw new Error('Failed to post run to Telegram leaderboard');
+  }
+  return (await resp.json()) as { submitted: boolean; isNewBest: boolean };
+}
+
+export async function submitLeaderboardRun(
+  uid: string,
+  runnerName: string,
+  characterId: RunnerId,
+  runStats: RunStats,
+): Promise<{ submitted: boolean; isNewBest: boolean }> {
+  const payload = buildPendingRunPayload(uid, runnerName, characterId, runStats);
+  if (!uid.startsWith('tg_')) {
+    return { submitted: false, isNewBest: false };
+  }
+  return postLeaderboardPayload(payload);
+}
+
+export async function submitLeaderboardRunWithQueue(
+  uid: string,
+  runnerName: string,
+  characterId: RunnerId,
+  runStats: RunStats,
+): Promise<{ submitted: boolean; isNewBest: boolean; queued: boolean }> {
+  if (!uid.startsWith('tg_')) {
+    return { submitted: false, isNewBest: false, queued: false };
+  }
+  const payload = buildPendingRunPayload(uid, runnerName, characterId, runStats);
+  if (isBrowserOffline()) {
+    queuePendingRunSubmission(payload);
+    return { submitted: false, isNewBest: false, queued: true };
+  }
+  try {
+    const res = await postLeaderboardPayload(payload);
+    return { ...res, queued: false };
+  } catch {
+    queuePendingRunSubmission(payload);
+    return { submitted: false, isNewBest: false, queued: true };
+  }
+}
+
+let inFlightFlush: Promise<{ syncedProfile: boolean; syncedRuns: number }> | null = null;
+
+export async function flushPendingCloudSync(
+  currentUid?: string,
+): Promise<{ syncedProfile: boolean; syncedRuns: number }> {
+  if (isBrowserOffline()) {
+    return { syncedProfile: false, syncedRuns: 0 };
+  }
+  if (inFlightFlush) {
+    return inFlightFlush;
+  }
+
+  inFlightFlush = (async () => {
+    let syncedProfile = false;
+    let syncedRuns = 0;
+
+    const pendingProfile = getPendingProfileSync();
+    if (pendingProfile && (!currentUid || pendingProfile.uid === currentUid)) {
+      try {
+        await saveCloudProfile(pendingProfile);
+        safeRemoveKey(PENDING_PROFILE_SYNC_KEY);
+        syncedProfile = true;
+      } catch {
+        // Keep pending profile queued for the next online retry
+      }
+    }
+
+    const pendingRuns = getQueuedPendingRuns();
+    if (pendingRuns.length > 0) {
+      const remaining: PendingLeaderboardRun[] = [];
+      let stopFlushingRuns = false;
+      for (let i = 0; i < pendingRuns.length; i++) {
+        const item = pendingRuns[i];
+        if (stopFlushingRuns || (currentUid && item.uid !== currentUid)) {
+          remaining.push(item);
+          continue;
+        }
+        try {
+          await postLeaderboardPayload(item);
+          syncedRuns += 1;
+        } catch {
+          remaining.push(item);
+          stopFlushingRuns = true;
+        }
+      }
+      if (remaining.length === 0) {
+        safeRemoveKey(PENDING_RUNS_SYNC_KEY);
+      } else {
+        safeWriteJson(PENDING_RUNS_SYNC_KEY, remaining);
+      }
+    }
+
+    return { syncedProfile, syncedRuns };
+  })();
+
+  try {
+    return await inFlightFlush;
+  } finally {
+    inFlightFlush = null;
+  }
+}
+
+export function applyRunToProfile(
+  profile: PlayerProfile,
+  run: RunStats,
+  lockedSetNumber?: number,
+): {
+  updatedProfile: PlayerProfile;
+  newlyCompletedMissions: MissionDefinition[];
+  setCompleted: boolean;
+  bonusRekebots: number;
+} {
+  const activeMissions =
+    lockedSetNumber !== undefined
+      ? getMissionsForSet(lockedSetNumber)
+      : getActiveMissionSet(profile.completedMissionIds).missions;
+  const activeKeys = new Set(activeMissions.map((m) => m.statKey));
+  const nextStats = {
+    totalDistance:
+      profile.missionStats.totalDistance +
+      (activeKeys.has('totalDistance') ? Math.floor(run.distance) : 0),
+    totalSini:
+      profile.missionStats.totalSini +
+      (activeKeys.has('totalSini') ? Math.floor(run.coinsCollected) : 0),
+    totalRekebots:
+      profile.missionStats.totalRekebots +
+      (activeKeys.has('totalRekebots') ? Math.floor(run.rekebotsCollected) : 0),
+    totalPowerups:
+      profile.missionStats.totalPowerups +
+      (activeKeys.has('totalPowerups') ? Math.floor(run.powerupsCollected) : 0),
+    totalSlides:
+      profile.missionStats.totalSlides +
+      (activeKeys.has('totalSlides') ? Math.floor(run.slidesCount) : 0),
+    totalJumps:
+      profile.missionStats.totalJumps +
+      (activeKeys.has('totalJumps') ? Math.floor(run.jumpsCount) : 0),
+    bestRunScore: activeKeys.has('bestRunScore')
+      ? Math.max(profile.missionStats.bestRunScore, Math.floor(run.score))
+      : profile.missionStats.bestRunScore,
+  };
+
+  const evalRes = evaluateMissions(nextStats, profile.completedMissionIds, lockedSetNumber);
+  const finalMissionStats = evalRes.resetMissionStatsForNextSet
+    ? createEmptyMissionStats()
+    : nextStats;
+
+  const updatedProfile = sanitizeProfilePayload({
+    ...profile,
+    totalSini: profile.totalSini + Math.floor(run.coinsCollected),
+    totalRekebots:
+      profile.totalRekebots + Math.floor(run.rekebotsCollected) + evalRes.bonusRekebots,
+    bestScore: Math.max(profile.bestScore, Math.floor(run.score)),
+    bestDistance: Math.max(profile.bestDistance, Math.floor(run.distance)),
+    runsCompleted: profile.runsCompleted + 1,
+    completedMissionIds: evalRes.allCompletedIds,
+    missionStats: finalMissionStats,
+  });
+
+  return {
+    updatedProfile,
+    newlyCompletedMissions: evalRes.newlyCompleted,
+    setCompleted: evalRes.setCompleted,
+    bonusRekebots: evalRes.bonusRekebots,
+  };
+}
+
+export function upgradePowerUp(
+  profile: PlayerProfile,
+  type: PowerUpType,
+): {
+  success: boolean;
+  updatedProfile: PlayerProfile;
+  cost: number;
+  error?: string;
+} {
+  const currentLevel = profile.powerUpLevels?.[type] ?? 0;
+  if (currentLevel >= POWERUP_MAX_LEVEL) {
+    return {
+      success: false,
+      updatedProfile: profile,
+      cost: 0,
+      error: 'Max level reached',
+    };
+  }
+
+  const cost = getPowerUpUpgradeCost(currentLevel);
+  if (cost === null || profile.totalSini < cost) {
+    return {
+      success: false,
+      updatedProfile: profile,
+      cost: cost ?? 0,
+      error: 'Not enough Sini',
+    };
+  }
+
+  const nextLevels = {
+    ...profile.powerUpLevels,
+    [type]: currentLevel + 1,
+  };
+
+  const updatedProfile = sanitizeProfilePayload({
+    ...profile,
+    totalSini: profile.totalSini - cost,
+    powerUpLevels: nextLevels,
+  });
+
+  saveLocalProfile(updatedProfile);
+  if (updatedProfile.uid.startsWith('tg_')) {
+    void saveCloudProfileWithQueue(updatedProfile);
+  }
+
+  return {
+    success: true,
+    updatedProfile,
+    cost,
+  };
+}
+
+export function purchaseSurpriseBox(
+  profile: PlayerProfile,
+  rng: () => number = Math.random,
+): {
+  success: boolean;
+  updatedProfile: PlayerProfile;
+  reward?: SurpriseBoxReward;
+  error?: string;
+} {
+  if (profile.totalSini < SURPRISE_BOX_COST_SINI) {
+    return {
+      success: false,
+      updatedProfile: profile,
+      error: 'Not enough Sini to open Surprise Box',
+    };
+  }
+
+  const reward = rollSurpriseBoxReward(rng);
+  const nextSini =
+    profile.totalSini -
+    SURPRISE_BOX_COST_SINI +
+    (reward.type === 'sini' ? reward.amount : 0);
+  const nextRekebots =
+    profile.totalRekebots + (reward.type === 'rekebot' ? reward.amount : 0);
+
+  const updatedProfile = sanitizeProfilePayload({
+    ...profile,
+    totalSini: nextSini,
+    totalRekebots: nextRekebots,
+  });
+
+  saveLocalProfile(updatedProfile);
+  if (updatedProfile.uid.startsWith('tg_')) {
+    void saveCloudProfileWithQueue(updatedProfile);
+  }
+
+  return {
+    success: true,
+    updatedProfile,
+    reward,
+  };
+}

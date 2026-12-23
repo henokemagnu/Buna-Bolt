@@ -1,0 +1,507 @@
+import type { LaneIndex } from './types';
+
+export interface MusicSlotStatus {
+  loaded: boolean;
+  label: string | null;
+  playing: boolean;
+  volume: number;
+}
+
+class BunaAudioManager {
+  private ctx: AudioContext | null = null;
+  private masterGain: GainNode | null = null;
+  private sfxGain: GainNode | null = null;
+  private pannerCache = new Map<number, StereoPannerNode>();
+  private ambientPanner: StereoPannerNode | null = null;
+  private ambientTimer = 0;
+  private muted = false;
+  private sfxVolume = 0.75;
+  private siniStreak = 0;
+  private lastSiniPickupMs = 0;
+  private lastSiniAudioMs = 0;
+
+  // Developer/Player-supplied Background Music integration (Section 10.3)
+  // Does NOT synthesize or invent replacement music.
+  private musicAudio: HTMLAudioElement | null = null;
+  private musicLabel: string | null = null;
+  private musicVolume = 0.5;
+  private onStatusChange: ((status: MusicSlotStatus) => void) | null = null;
+
+  private ensureContext(): AudioContext | null {
+    if (typeof window === 'undefined') return null;
+    if (!this.ctx) {
+      const AudioCtx = window.AudioContext || (window as unknown as { webkitAudioContext: typeof AudioContext }).webkitAudioContext;
+      if (!AudioCtx) return null;
+      this.ctx = new AudioCtx();
+      this.masterGain = this.ctx.createGain();
+      this.masterGain.gain.value = this.muted ? 0 : 1;
+      this.masterGain.connect(this.ctx.destination);
+
+      this.sfxGain = this.ctx.createGain();
+      this.sfxGain.gain.value = this.sfxVolume;
+      this.sfxGain.connect(this.masterGain);
+
+      if (typeof this.ctx.createStereoPanner === 'function') {
+        this.ambientPanner = this.ctx.createStereoPanner();
+        this.ambientPanner.connect(this.sfxGain);
+      }
+    }
+    if (this.ctx.state === 'suspended') {
+      this.ctx.resume().catch(() => {});
+    }
+    return this.ctx;
+  }
+
+  private laneToPan(laneOrX: LaneIndex | number): number {
+    // Subtle horizontal spatial positioning capped at ~15 degrees (approx ±0.26 stereo pan)
+    const maxPan = Math.sin((15 * Math.PI) / 180); // ~0.2588
+    if (laneOrX === 0) return -maxPan;
+    if (laneOrX === 2) return maxPan;
+    if (laneOrX === 1) return 0;
+    return Math.max(-maxPan, Math.min(maxPan, laneOrX * maxPan));
+  }
+
+  private createPannedNode(pan: number): AudioNode | null {
+    const ctx = this.ensureContext();
+    if (!ctx || !this.sfxGain) return null;
+    if (typeof ctx.createStereoPanner === 'function') {
+      const clamped = Math.max(-0.26, Math.min(0.26, pan));
+      const bucket = Math.round(clamped * 20) / 20; // <= 11 reusable nodes
+      let panner = this.pannerCache.get(bucket);
+      if (!panner) {
+        panner = ctx.createStereoPanner();
+        panner.pan.setValueAtTime(bucket, ctx.currentTime);
+        panner.connect(this.sfxGain);
+        this.pannerCache.set(bucket, panner);
+      }
+      return panner;
+    }
+    return this.sfxGain;
+  }
+
+  public setMuted(muted: boolean) {
+    this.muted = muted;
+    if (this.masterGain && this.ctx) {
+      this.masterGain.gain.setValueAtTime(muted ? 0 : 1, this.ctx.currentTime);
+    }
+    if (this.musicAudio) {
+      this.musicAudio.muted = muted;
+    }
+  }
+
+  public isMuted(): boolean {
+    return this.muted;
+  }
+
+  public setSfxVolume(vol: number) {
+    this.sfxVolume = Math.max(0, Math.min(1, vol));
+    if (this.sfxGain && this.ctx) {
+      this.sfxGain.gain.setValueAtTime(this.sfxVolume, this.ctx.currentTime);
+    }
+  }
+
+  public getSfxVolume(): number {
+    return this.sfxVolume;
+  }
+
+  /**
+   * Slowly drifts subtle ambient street-life spatial pan within +/- 15 degrees (Section 10.1).
+   */
+  public tickSpatialDrift(dt: number) {
+    this.ambientTimer += dt;
+    if (this.ambientPanner && this.ctx) {
+      const maxPan = Math.sin((15 * Math.PI) / 180);
+      const pan = Math.sin(this.ambientTimer * 0.35) * maxPan;
+      this.ambientPanner.pan.setValueAtTime(pan, this.ctx.currentTime);
+    }
+  }
+
+  public resetSiniStreak() {
+    this.siniStreak = 0;
+    this.lastSiniPickupMs = 0;
+    this.lastSiniAudioMs = 0;
+  }
+
+  public playSiniPickup(lane: LaneIndex | number = 1) {
+    const nowMs = typeof performance !== 'undefined' ? performance.now() : Date.now();
+    if (nowMs - this.lastSiniPickupMs > 620) {
+      this.siniStreak = 0;
+    }
+    const step = Math.min(this.siniStreak, 10);
+    this.siniStreak += 1;
+    this.lastSiniPickupMs = nowMs;
+
+    // Rate-limit overlapping audio voices during magnet clusters to protect slow mobile audio threads
+    if (nowMs - this.lastSiniAudioMs < 28) {
+      return;
+    }
+    this.lastSiniAudioMs = nowMs;
+
+    const ctx = this.ensureContext();
+    const out = this.createPannedNode(this.laneToPan(lane));
+    if (!ctx || !out) return;
+
+    const now = ctx.currentTime;
+    const osc = ctx.createOscillator();
+    const harmonic = ctx.createOscillator();
+    const gain = ctx.createGain();
+    const harmonicGain = ctx.createGain();
+
+    // Ascending micro-pitch ladder across consecutive Sini pickups (~1 semitone per step)
+    const streakPitch = Math.pow(2, step / 12);
+    const startFreq = 920 * streakPitch;
+    const endFreq = 1380 * streakPitch;
+
+    osc.type = 'sine';
+    osc.frequency.setValueAtTime(startFreq, now);
+    osc.frequency.exponentialRampToValueAtTime(endFreq, now + 0.085);
+
+    harmonic.type = 'triangle';
+    harmonic.frequency.setValueAtTime(startFreq * 2.02, now);
+    harmonic.frequency.exponentialRampToValueAtTime(endFreq * 1.98, now + 0.075);
+
+    gain.gain.setValueAtTime(0.001, now);
+    gain.gain.linearRampToValueAtTime(0.22, now + 0.01);
+    gain.gain.exponentialRampToValueAtTime(0.001, now + 0.18);
+
+    harmonicGain.gain.setValueAtTime(0.001, now);
+    harmonicGain.gain.linearRampToValueAtTime(0.065, now + 0.008);
+    harmonicGain.gain.exponentialRampToValueAtTime(0.001, now + 0.11);
+
+    osc.connect(gain);
+    harmonic.connect(harmonicGain);
+    gain.connect(out);
+    harmonicGain.connect(out);
+    osc.start(now);
+    harmonic.start(now);
+    osc.stop(now + 0.19);
+    harmonic.stop(now + 0.12);
+  }
+
+  public playRekebotPickup(lane: LaneIndex | number = 1) {
+    const ctx = this.ensureContext();
+    const out = this.createPannedNode(this.laneToPan(lane));
+    if (!ctx || !out) return;
+
+    // Ethiopian pentatonic krar-like 3-note pluck (< 0.45s)
+    const freqs = [523.25, 659.25, 783.99, 1046.5];
+    const now = ctx.currentTime;
+    freqs.forEach((f, idx) => {
+      const osc = ctx.createOscillator();
+      const gain = ctx.createGain();
+      const t = now + idx * 0.055;
+      osc.type = 'triangle';
+      osc.frequency.setValueAtTime(f, t);
+      gain.gain.setValueAtTime(0.001, t);
+      gain.gain.linearRampToValueAtTime(0.18, t + 0.015);
+      gain.gain.exponentialRampToValueAtTime(0.001, t + 0.24);
+      osc.connect(gain);
+      gain.connect(out);
+      osc.start(t);
+      osc.stop(t + 0.25);
+    });
+  }
+
+  public playJump() {
+    const ctx = this.ensureContext();
+    const out = this.createPannedNode(0);
+    if (!ctx || !out) return;
+    const now = ctx.currentTime;
+    const osc = ctx.createOscillator();
+    const gain = ctx.createGain();
+    osc.type = 'sine';
+    osc.frequency.setValueAtTime(220, now);
+    osc.frequency.exponentialRampToValueAtTime(520, now + 0.16);
+    gain.gain.setValueAtTime(0.18, now);
+    gain.gain.exponentialRampToValueAtTime(0.001, now + 0.18);
+    osc.connect(gain);
+    gain.connect(out);
+    osc.start(now);
+    osc.stop(now + 0.19);
+  }
+
+  public playSlide() {
+    const ctx = this.ensureContext();
+    const out = this.createPannedNode(0);
+    if (!ctx || !out) return;
+    const now = ctx.currentTime;
+    const osc = ctx.createOscillator();
+    const gain = ctx.createGain();
+    osc.type = 'triangle';
+    osc.frequency.setValueAtTime(340, now);
+    osc.frequency.exponentialRampToValueAtTime(115, now + 0.22);
+    gain.gain.setValueAtTime(0.16, now);
+    gain.gain.exponentialRampToValueAtTime(0.001, now + 0.23);
+    osc.connect(gain);
+    gain.connect(out);
+    osc.start(now);
+    osc.stop(now + 0.24);
+  }
+
+  public playLaneSwitch(dir: -1 | 1) {
+    const ctx = this.ensureContext();
+    const out = this.createPannedNode(dir * 0.22);
+    if (!ctx || !out) return;
+    const now = ctx.currentTime;
+    const osc = ctx.createOscillator();
+    const gain = ctx.createGain();
+    osc.type = 'sine';
+    osc.frequency.setValueAtTime(dir < 0 ? 290 : 330, now);
+    osc.frequency.exponentialRampToValueAtTime(dir < 0 ? 240 : 390, now + 0.08);
+    gain.gain.setValueAtTime(0.09, now);
+    gain.gain.exponentialRampToValueAtTime(0.001, now + 0.09);
+    osc.connect(gain);
+    gain.connect(out);
+    osc.start(now);
+    osc.stop(now + 0.1);
+  }
+
+  public playPowerupStart() {
+    const ctx = this.ensureContext();
+    const out = this.createPannedNode(0);
+    if (!ctx || !out) return;
+    const now = ctx.currentTime;
+    [440, 554.37, 659.25, 880].forEach((freq, i) => {
+      const osc = ctx.createOscillator();
+      const gain = ctx.createGain();
+      const t = now + i * 0.06;
+      osc.type = 'sine';
+      osc.frequency.setValueAtTime(freq, t);
+      gain.gain.setValueAtTime(0.16, t);
+      gain.gain.exponentialRampToValueAtTime(0.001, t + 0.25);
+      osc.connect(gain);
+      gain.connect(out);
+      osc.start(t);
+      osc.stop(t + 0.26);
+    });
+  }
+
+  public playPowerupExpire() {
+    const ctx = this.ensureContext();
+    const out = this.createPannedNode(0);
+    if (!ctx || !out) return;
+    const now = ctx.currentTime;
+    const osc = ctx.createOscillator();
+    const gain = ctx.createGain();
+    osc.type = 'triangle';
+    osc.frequency.setValueAtTime(520, now);
+    osc.frequency.exponentialRampToValueAtTime(220, now + 0.26);
+    gain.gain.setValueAtTime(0.15, now);
+    gain.gain.exponentialRampToValueAtTime(0.001, now + 0.28);
+    osc.connect(gain);
+    gain.connect(out);
+    osc.start(now);
+    osc.stop(now + 0.3);
+  }
+
+  public playCollision() {
+    const ctx = this.ensureContext();
+    const out = this.createPannedNode(0);
+    if (!ctx || !out) return;
+    const now = ctx.currentTime;
+
+    // Comedic thud + cartoon slide whistle drop (< 0.6s)
+    const thud = ctx.createOscillator();
+    const thudGain = ctx.createGain();
+    thud.type = 'sawtooth';
+    thud.frequency.setValueAtTime(160, now);
+    thud.frequency.exponentialRampToValueAtTime(42, now + 0.35);
+    thudGain.gain.setValueAtTime(0.3, now);
+    thudGain.gain.exponentialRampToValueAtTime(0.001, now + 0.38);
+    thud.connect(thudGain);
+    thudGain.connect(out);
+    thud.start(now);
+    thud.stop(now + 0.4);
+
+    const boing = ctx.createOscillator();
+    const boingGain = ctx.createGain();
+    boing.type = 'sine';
+    boing.frequency.setValueAtTime(420, now + 0.08);
+    boing.frequency.exponentialRampToValueAtTime(140, now + 0.48);
+    boingGain.gain.setValueAtTime(0.16, now + 0.08);
+    boingGain.gain.exponentialRampToValueAtTime(0.001, now + 0.5);
+    boing.connect(boingGain);
+    boingGain.connect(out);
+    boing.start(now + 0.08);
+    boing.stop(now + 0.52);
+  }
+
+  public playWoodenWhack() {
+    const ctx = this.ensureContext();
+    const out = this.createPannedNode(0.12);
+    if (!ctx || !out) return;
+    const now = ctx.currentTime;
+    const osc = ctx.createOscillator();
+    const gain = ctx.createGain();
+    osc.type = 'triangle';
+    osc.frequency.setValueAtTime(240, now);
+    osc.frequency.exponentialRampToValueAtTime(75, now + 0.11);
+    gain.gain.setValueAtTime(0.28, now);
+    gain.gain.exponentialRampToValueAtTime(0.001, now + 0.13);
+    osc.connect(gain);
+    gain.connect(out);
+    osc.start(now);
+    osc.stop(now + 0.14);
+  }
+
+  public playShieldBounce() {
+    const ctx = this.ensureContext();
+    const out = this.createPannedNode(0);
+    if (!ctx || !out) return;
+    const now = ctx.currentTime;
+    const osc = ctx.createOscillator();
+    const gain = ctx.createGain();
+    osc.type = 'triangle';
+    osc.frequency.setValueAtTime(280, now);
+    osc.frequency.exponentialRampToValueAtTime(620, now + 0.14);
+    osc.frequency.exponentialRampToValueAtTime(340, now + 0.3);
+    gain.gain.setValueAtTime(0.24, now);
+    gain.gain.exponentialRampToValueAtTime(0.001, now + 0.34);
+    osc.connect(gain);
+    gain.connect(out);
+    osc.start(now);
+    osc.stop(now + 0.35);
+  }
+
+  public playIntroCelebrate() {
+    const ctx = this.ensureContext();
+    const out = this.createPannedNode(0);
+    if (!ctx || !out) return;
+    const now = ctx.currentTime;
+    [392, 523.25, 659.25].forEach((f, idx) => {
+      const osc = ctx.createOscillator();
+      const gain = ctx.createGain();
+      const t = now + idx * 0.07;
+      osc.type = 'triangle';
+      osc.frequency.setValueAtTime(f, t);
+      gain.gain.setValueAtTime(0.16, t);
+      gain.gain.exponentialRampToValueAtTime(0.001, t + 0.22);
+      osc.connect(gain);
+      gain.connect(out);
+      osc.start(t);
+      osc.stop(t + 0.24);
+    });
+  }
+
+  public playEmoteCue() {
+    const ctx = this.ensureContext();
+    const out = this.createPannedNode(0.12);
+    if (!ctx || !out) return;
+    const now = ctx.currentTime;
+    const osc = ctx.createOscillator();
+    const gain = ctx.createGain();
+    osc.type = 'sine';
+    osc.frequency.setValueAtTime(480, now);
+    osc.frequency.linearRampToValueAtTime(640, now + 0.1);
+    osc.frequency.linearRampToValueAtTime(540, now + 0.2);
+    gain.gain.setValueAtTime(0.11, now);
+    gain.gain.exponentialRampToValueAtTime(0.001, now + 0.22);
+    osc.connect(gain);
+    gain.connect(out);
+    osc.start(now);
+    osc.stop(now + 0.23);
+  }
+
+  public playMenuClick() {
+    const ctx = this.ensureContext();
+    const out = this.createPannedNode(0);
+    if (!ctx || !out) return;
+    const now = ctx.currentTime;
+    const osc = ctx.createOscillator();
+    const gain = ctx.createGain();
+    osc.type = 'sine';
+    osc.frequency.setValueAtTime(660, now);
+    gain.gain.setValueAtTime(0.1, now);
+    gain.gain.exponentialRampToValueAtTime(0.001, now + 0.07);
+    osc.connect(gain);
+    gain.connect(out);
+    osc.start(now);
+    osc.stop(now + 0.08);
+  }
+
+  public playMissionComplete() {
+    const ctx = this.ensureContext();
+    const out = this.createPannedNode(0);
+    if (!ctx || !out) return;
+    const now = ctx.currentTime;
+    // Soft warm ascending triad chime (< 0.42s), honors mute & SFX volume
+    [523.25, 659.25, 783.99].forEach((freq, idx) => {
+      const osc = ctx.createOscillator();
+      const gain = ctx.createGain();
+      const t = now + idx * 0.065;
+      osc.type = 'sine';
+      osc.frequency.setValueAtTime(freq, t);
+      gain.gain.setValueAtTime(0.001, t);
+      gain.gain.linearRampToValueAtTime(0.14, t + 0.015);
+      gain.gain.exponentialRampToValueAtTime(0.001, t + 0.28);
+      osc.connect(gain);
+      gain.connect(out);
+      osc.start(t);
+      osc.stop(t + 0.3);
+    });
+  }
+
+  // --- Original Soundtrack Slot (Section 10.3) ---
+  public subscribeMusicStatus(cb: (status: MusicSlotStatus) => void) {
+    this.onStatusChange = cb;
+    cb(this.getMusicStatus());
+  }
+
+  public getMusicStatus(): MusicSlotStatus {
+    return {
+      loaded: Boolean(this.musicAudio),
+      label: this.musicLabel,
+      playing: Boolean(this.musicAudio && !this.musicAudio.paused),
+      volume: this.musicVolume,
+    };
+  }
+
+  public registerSoundtrack(src: string, label = 'Custom Buna Bolt Soundtrack') {
+    if (this.musicAudio) {
+      this.musicAudio.pause();
+      this.musicAudio = null;
+    }
+    const audio = new Audio(src);
+    audio.loop = true;
+    audio.volume = this.musicVolume;
+    audio.muted = this.muted;
+    this.musicAudio = audio;
+    this.musicLabel = label;
+    this.onStatusChange?.(this.getMusicStatus());
+  }
+
+  public playMusic() {
+    if (!this.musicAudio) return;
+    this.musicAudio.play().catch(() => {});
+    this.onStatusChange?.(this.getMusicStatus());
+  }
+
+  public pauseMusic() {
+    if (!this.musicAudio) return;
+    this.musicAudio.pause();
+    this.onStatusChange?.(this.getMusicStatus());
+  }
+
+  public setMusicVolume(vol: number) {
+    this.musicVolume = Math.max(0, Math.min(1, vol));
+    if (this.musicAudio) {
+      this.musicAudio.volume = this.musicVolume;
+    }
+    this.onStatusChange?.(this.getMusicStatus());
+  }
+
+  public clearSoundtrack() {
+    if (this.musicAudio) {
+      this.musicAudio.pause();
+      this.musicAudio = null;
+    }
+    this.musicLabel = null;
+    this.onStatusChange?.(this.getMusicStatus());
+  }
+}
+
+export const audioManager = new BunaAudioManager();
+
+if (typeof window !== 'undefined') {
+  (window as unknown as { BunaBoltAudio?: BunaAudioManager }).BunaBoltAudio = audioManager;
+}

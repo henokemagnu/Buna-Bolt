@@ -1,0 +1,6 @@
+{
+  "name": "Buna Bolt",
+  "description": "Fast-paced 3D Ethiopian endless runner through sunlit Addis streets—dodge obstacles, collect ሲኒ and Rekebots, trigger power-ups, and compete on the global leaderboard.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}

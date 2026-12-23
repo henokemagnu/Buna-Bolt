@@ -1,0 +1,1363 @@
+import type {
+  ActivePowerUpState,
+  CollectibleKind,
+  IdleEmoteId,
+  LaneIndex,
+  ObstacleKind,
+  PowerUpType,
+  SurpriseBoxReward,
+} from './types';
+
+export const LANE_POSITIONS: readonly [number, number, number] = [-2.55, 0, 2.55];
+export const BASE_SPEED = 14.0;
+export const SPEED_STEP_PER_MINUTE = 1.1;
+export const DIFFICULTY_STEP_INTERVAL_SEC = 120;
+export const SINI_ROW_SPACING = 1.85;
+export const SINI_BRIDGE_MIN_SPACING = 1.0;
+export const SINI_BRIDGE_MAX_SPACING = 3.0;
+export const SINI_MIN_STREAK = 3;
+export const SINI_MAX_STREAK = 5;
+export const JUMP_VELOCITY = 12.6;
+export const GRAVITY = 34.0;
+export const SLIDE_DURATION = 0.68;
+export const DODGE_DURATION = 0.14; // ~8 frames at 60fps for crisp 6-10 frame lane snap
+export const DODGE_SETTLE_DURATION = 0.08; // ~5 frames overshoot bank snap-back wobble
+export const JUMP_ANTICIPATION_DURATION = 0.045; // ~2 frames takeoff compression snap
+export const LAND_RECOVERY_DURATION = 0.09; // ~5 frames deep touchdown squash recovery
+export const STUMBLE_DURATION = 0.36; // full impact + scramble + 8-12 frame upright recovery
+export const STUMBLE_JITTER_DURATION = 0.045; // ~2-3 frames runner-local hit-stop jitter
+export const IDLE_EMOTE_THRESHOLD_SEC = 10.0;
+export const REKEBOT_AIR_Y = 2.55;
+export const POWERUP_AIR_Y = 2.55;
+export const POWERUP_GROUND_Y = 0.95;
+export const REKEBOT_BASE_INTERVAL_METERS = 1000;
+export const REKEBOT_INTERVAL_STEP_METERS = 50;
+export const REKEBOT_MIN_INTERVAL_METERS = 200;
+
+export function getPowerUpSpawnY(type: PowerUpType): number {
+  return type === 'teff_shield' || type === 'jebena_boost'
+    ? POWERUP_AIR_Y
+    : POWERUP_GROUND_Y;
+}
+
+export function getRekebotSpawnIntervalMeters(multiplierLevel: number): number {
+  const mult = Math.max(1, Math.floor(multiplierLevel));
+  return Math.max(
+    REKEBOT_MIN_INTERVAL_METERS,
+    REKEBOT_BASE_INTERVAL_METERS - (mult - 1) * REKEBOT_INTERVAL_STEP_METERS,
+  );
+}
+
+export const POWERUP_DURATIONS: Record<PowerUpType, number> = {
+  buna_magnet: 8.0,
+  jebena_boost: 5.5,
+  teff_shield: 10.0,
+};
+
+export const POWERUP_MAX_LEVEL = 5;
+
+export const POWERUP_UPGRADE_COSTS: readonly number[] = [
+  250,  // Level 0 -> 1
+  500,  // Level 1 -> 2
+  1000, // Level 2 -> 3
+  2000, // Level 3 -> 4
+  4000, // Level 4 -> 5
+];
+
+export const POWERUP_STEP_BONUS: Record<PowerUpType, number> = {
+  buna_magnet: 5,
+  jebena_boost: 5,
+  teff_shield: 5,
+};
+
+export function getPowerUpDuration(type: PowerUpType, level = 0): number {
+  const base = POWERUP_DURATIONS[type];
+  const safeLevel = Math.max(0, Math.min(POWERUP_MAX_LEVEL, Math.floor(level)));
+  return base + safeLevel * POWERUP_STEP_BONUS[type];
+}
+
+export function getPowerUpUpgradeCost(currentLevel: number): number | null {
+  const safeLevel = Math.max(0, Math.floor(currentLevel));
+  if (safeLevel >= POWERUP_MAX_LEVEL) return null;
+  return POWERUP_UPGRADE_COSTS[safeLevel] ?? null;
+}
+
+export const SURPRISE_BOX_COST_SINI = 300;
+
+export interface SurpriseBoxLootEntry {
+  weight: number;
+  reward: SurpriseBoxReward;
+}
+
+export const SURPRISE_BOX_LOOT_TABLE: readonly SurpriseBoxLootEntry[] = [
+  { weight: 26, reward: { type: 'sini', amount: 300, rarity: 'common', label: '300 Sini' } },
+  { weight: 20, reward: { type: 'sini', amount: 400, rarity: 'uncommon', label: '400 Sini' } },
+  { weight: 15, reward: { type: 'sini', amount: 500, rarity: 'uncommon', label: '500 Sini' } },
+  { weight: 11, reward: { type: 'sini', amount: 600, rarity: 'rare', label: '600 Sini' } },
+  { weight: 7, reward: { type: 'sini', amount: 700, rarity: 'rare', label: '700 Sini' } },
+  { weight: 5, reward: { type: 'sini', amount: 800, rarity: 'epic', label: '800 Sini' } },
+  { weight: 3, reward: { type: 'sini', amount: 900, rarity: 'epic', label: '900 Sini' } },
+  { weight: 1.5, reward: { type: 'sini', amount: 1000, rarity: 'legendary', label: '1,000 Sini' } },
+  { weight: 7, reward: { type: 'rekebot', amount: 1, rarity: 'uncommon', label: '1 Rekebot' } },
+  { weight: 3.5, reward: { type: 'rekebot', amount: 2, rarity: 'rare', label: '2 Rekebots' } },
+  { weight: 1.0, reward: { type: 'rekebot', amount: 3, rarity: 'legendary', label: '3 Rekebots' } },
+];
+
+export function rollSurpriseBoxReward(rng: () => number = Math.random): SurpriseBoxReward {
+  const totalWeight = SURPRISE_BOX_LOOT_TABLE.reduce((sum, item) => sum + item.weight, 0);
+  const roll = rng() * totalWeight;
+  let running = 0;
+  for (const entry of SURPRISE_BOX_LOOT_TABLE) {
+    running += entry.weight;
+    if (roll <= running) {
+      return { ...entry.reward };
+    }
+  }
+  return { ...SURPRISE_BOX_LOOT_TABLE[0].reward };
+}
+
+export const POWERUP_LABELS: Record<PowerUpType, { title: string; subtitle: string }> = {
+  buna_magnet: {
+    title: 'Buna Magnet',
+    subtitle: 'Draws nearby ሲኒ & Rekebots',
+  },
+  jebena_boost: {
+    title: 'Jebena Nitro',
+    subtitle: 'Blazing sprint + obstacle smash',
+  },
+  teff_shield: {
+    title: 'Gasha Shield',
+    subtitle: 'Absorbs one collision impact',
+  },
+};
+
+export const IDLE_EMOTES: readonly IdleEmoteId[] = [
+  'eskista_shimmy',
+  'buna_sip',
+  'cheeky_wave',
+  'balance_wobble',
+  'shoulder_pop',
+];
+
+export const FLIRTY_EMOTES: readonly IdleEmoteId[] = [
+  'flirty_wink',
+  'flirty_shy',
+  'flirty_heart',
+];
+
+export const FUNNY_TEASE_QUIPS: readonly string[] = [
+  'Auntie says: "You call that running? Finish your buna!"',
+  'Mind the Bajaj! Even parked, it refuses to move!',
+  'Careful—drop a ሲኒ and Grandma knows immediately.',
+  'Eskista shoulders: 10/10. Obstacle dodging: debatable!',
+  'More spice, faster feet! Berbere turbo engaged.',
+];
+
+/**
+ * Confirmed Buna Bolt scoring formula:
+ * Final Score = (Distance × Multiplier Level) + (Coins Collected × Power-ups Collected)
+ */
+export function calculateFinalScore(
+  distanceMeters: number,
+  multiplierLevel: number,
+  coinsCollected: number,
+  powerupsCollected: number,
+): number {
+  const dist = Math.max(0, Math.floor(distanceMeters));
+  const mult = Math.max(1, Math.floor(multiplierLevel));
+  const coins = Math.max(0, Math.floor(coinsCollected));
+  const powerups = Math.max(0, Math.floor(powerupsCollected));
+  return dist * mult + coins * powerups;
+}
+
+/**
+ * Smooth +10% speed progression per minute of active running with no upper limit.
+ */
+export function getSpeedForRunTime(runSeconds: number): number {
+  const t = Math.max(0, runSeconds);
+  return BASE_SPEED * Math.pow(SPEED_STEP_PER_MINUTE, t / 60);
+}
+
+export function getDifficultyTierForRunTime(runSeconds: number): number {
+  return Math.max(0, Math.floor(Math.max(0, runSeconds) / DIFFICULTY_STEP_INTERVAL_SEC));
+}
+
+/**
+ * Obstacle spacing scales with active speed, distance, and 2-minute difficulty tiers
+ * so players always have fair reaction time (>= 1.05s).
+ */
+export function getObstacleSpacingForSpeed(
+  speed: number,
+  distanceMeters = 0,
+  runSeconds = 0,
+): number {
+  const safeSpeed = Math.max(BASE_SPEED, speed);
+  const d = Math.max(0, distanceMeters);
+  const tier = getDifficultyTierForRunTime(runSeconds);
+  const minDensity = Math.max(0.45, 0.62 - tier * 0.05);
+  const densityFactor = Math.max(minDensity, 1 - Math.min(0.38, d / 2400) - tier * 0.06);
+  return Math.max(safeSpeed * 1.05, 22 * densityFactor + safeSpeed * 0.45);
+}
+
+export function clampLane(lane: number): LaneIndex {
+  if (lane <= 0) return 0;
+  if (lane >= 2) return 2;
+  return 1;
+}
+
+export function pickNextIdleEmote(
+  lastEmote: IdleEmoteId | null,
+  rng: () => number = Math.random,
+): IdleEmoteId {
+  const candidates = lastEmote
+    ? IDLE_EMOTES.filter((e) => e !== lastEmote)
+    : [...IDLE_EMOTES];
+  const idx = Math.min(candidates.length - 1, Math.floor(rng() * candidates.length));
+  return candidates[idx];
+}
+
+export function pickNextFlirtyEmote(
+  lastEmote: IdleEmoteId | null,
+  rng: () => number = Math.random,
+): IdleEmoteId {
+  const candidates = lastEmote && FLIRTY_EMOTES.includes(lastEmote)
+    ? FLIRTY_EMOTES.filter((e) => e !== lastEmote)
+    : [...FLIRTY_EMOTES];
+  const idx = Math.min(candidates.length - 1, Math.floor(rng() * candidates.length));
+  return candidates[idx];
+}
+
+export const AUNTIE_CLOSE_Z = 2.05;
+export const AUNTIE_SURGE_Z = 1.75;
+export const AUNTIE_OUTPACED_Z = 9.0;
+export const AUNTIE_CLOSE_THRESHOLD_Z = 3.6;
+export const AUNTIE_INITIAL_CHASE_SEC = 2.0;
+export const AUNTIE_SURGE_DURATION_SEC = 5.5;
+export const AUNTIE_DRIFT_BACK_SPEED = 2.15;
+
+export const AUNTIE_MIRROR_DELAY_SEC = 0.22;
+export const AUNTIE_SLIDE_DURATION = 0.56;
+export const AUNTIE_DODGE_DURATION = 0.16;
+export const AUNTIE_DODGE_SETTLE_DURATION = 0.08;
+export const AUNTIE_JUMP_VELOCITY = 11.8;
+export const AUNTIE_GRAVITY = 34.0;
+export const AUNTIE_FAST_DROP_VY = -26.0;
+export const AUNTIE_LAND_RECOVERY_DURATION = 0.085;
+
+export type AuntieActionType = 'lane_left' | 'lane_right' | 'jump' | 'slide';
+export type AuntieMood = 'chase' | 'surge' | 'jump' | 'slide' | 'dodge' | 'scold';
+
+export interface AuntieObstacleSnapshot {
+  lane: LaneIndex;
+  x: number;
+  z: number;
+  kind: ObstacleKind;
+}
+
+export interface AuntieQueuedAction {
+  action: AuntieActionType;
+  triggerAt: number;
+}
+
+export interface AuntiePursuitState {
+  z: number;
+  x: number;
+  y: number;
+  vy: number;
+  lane: LaneIndex;
+  targetX: number;
+  dodgeStartX: number;
+  dodgeElapsed: number;
+  dodgeDir: -1 | 0 | 1;
+  dodgeSettleTimer: number;
+  laneVelocity: number;
+  isJumping: boolean;
+  jumpElapsed: number;
+  jumpAirDuration: number;
+  fastDropping: boolean;
+  landRecoveryTimer: number;
+  isSliding: boolean;
+  slideTimer: number;
+  mood: AuntieMood;
+  queuedActions: AuntieQueuedAction[];
+  phaseElapsed: number;
+  surgeTimer: number;
+}
+
+export function createInitialAuntiePursuit(runnerX = 0): AuntiePursuitState {
+  const startX = Math.max(-2.75, Math.min(2.75, runnerX + 0.62));
+  return {
+    z: AUNTIE_CLOSE_Z,
+    x: startX,
+    y: 0,
+    vy: 0,
+    lane: findNearestLaneIndex(startX),
+    targetX: startX,
+    dodgeStartX: startX,
+    dodgeElapsed: 0,
+    dodgeDir: 0,
+    dodgeSettleTimer: 0,
+    laneVelocity: 0,
+    isJumping: false,
+    jumpElapsed: 0,
+    jumpAirDuration: (2 * AUNTIE_JUMP_VELOCITY) / AUNTIE_GRAVITY,
+    fastDropping: false,
+    landRecoveryTimer: 0,
+    isSliding: false,
+    slideTimer: 0,
+    mood: 'chase',
+    queuedActions: [],
+    phaseElapsed: 0,
+    surgeTimer: AUNTIE_INITIAL_CHASE_SEC,
+  };
+}
+
+function findNearestLaneIndex(x: number): LaneIndex {
+  let best: LaneIndex = 1;
+  let bestDist = Infinity;
+  for (let i = 0; i < 3; i++) {
+    const d = Math.abs(LANE_POSITIONS[i] - x);
+    if (d < bestDist) {
+      bestDist = d;
+      best = i as LaneIndex;
+    }
+  }
+  return best;
+}
+
+function isLaneTallBlocked(
+  obstacles: readonly AuntieObstacleSnapshot[],
+  laneX: number,
+  minZ: number,
+  maxZ: number,
+): boolean {
+  for (const obs of obstacles) {
+    if (obs.kind !== 'bajaj_parked' && obs.kind !== 'stacked_burlap') continue;
+    const halfWidth = obs.kind === 'bajaj_parked' ? 1.25 : 1.05;
+    const halfDepth = obs.kind === 'bajaj_parked' ? 2.1 : 1.05;
+    if (Math.abs(obs.x - laneX) < halfWidth && obs.z + halfDepth >= minZ && obs.z - halfDepth <= maxZ) {
+      return true;
+    }
+  }
+  return false;
+}
+
+function findApproachingThreat(
+  obstacles: readonly AuntieObstacleSnapshot[],
+  laneX: number,
+  auntieZ: number,
+  lookAhead: number,
+): AuntieObstacleSnapshot | null {
+  let closest: AuntieObstacleSnapshot | null = null;
+  let closestDist = Infinity;
+  for (const obs of obstacles) {
+    const halfWidth = obs.kind === 'bajaj_parked' ? 1.2 : 1.0;
+    const obsFront = obs.z + (obs.kind === 'bajaj_parked' ? 2.0 : 0.9);
+    const obsBack = obs.z - (obs.kind === 'bajaj_parked' ? 2.0 : 0.9);
+    const extraLook = obs.kind === 'bajaj_parked' ? 1.6 : 0;
+    if (Math.abs(obs.x - laneX) >= halfWidth) continue;
+    if (obsFront < auntieZ - lookAhead - extraLook || obsBack > auntieZ + 0.55) continue;
+    const dist = Math.abs(auntieZ - obs.z);
+    if (dist < closestDist) {
+      closestDist = dist;
+      closest = obs;
+    }
+  }
+  return closest;
+}
+
+function startAuntieLaneDodge(state: AuntiePursuitState, nextX: number, nextLane: LaneIndex): void {
+  const clampedX = Math.max(-2.75, Math.min(2.75, nextX));
+  if (Math.abs(clampedX - state.x) < 0.12 && state.dodgeDir === 0) {
+    state.lane = nextLane;
+    state.targetX = clampedX;
+    return;
+  }
+  state.dodgeStartX = state.x;
+  state.targetX = clampedX;
+  state.lane = nextLane;
+  state.dodgeElapsed = 0;
+  state.dodgeSettleTimer = 0;
+  state.dodgeDir = clampedX > state.x ? 1 : -1;
+}
+
+function startAuntieJump(state: AuntiePursuitState): void {
+  if (state.isJumping) return;
+  state.isSliding = false;
+  state.slideTimer = 0;
+  state.isJumping = true;
+  state.fastDropping = false;
+  state.jumpElapsed = 0;
+  state.landRecoveryTimer = 0;
+  state.vy = AUNTIE_JUMP_VELOCITY;
+  state.jumpAirDuration = (2 * AUNTIE_JUMP_VELOCITY) / AUNTIE_GRAVITY;
+}
+
+function startAuntieSlide(state: AuntiePursuitState): void {
+  if (state.isJumping) {
+    state.fastDropping = true;
+    state.vy = Math.min(state.vy, AUNTIE_FAST_DROP_VY);
+    return;
+  }
+  state.isSliding = true;
+  state.slideTimer = AUNTIE_SLIDE_DURATION;
+  state.landRecoveryTimer = 0;
+}
+
+export function queueAuntieMirroredAction(
+  state: AuntiePursuitState,
+  action: AuntieActionType,
+  elapsedTime: number,
+  delaySec = AUNTIE_MIRROR_DELAY_SEC,
+): void {
+  // Cap queue length to stay ultra-responsive under rapid inputs
+  if (state.queuedActions.length >= 6) {
+    state.queuedActions.shift();
+  }
+  state.queuedActions.push({
+    action,
+    triggerAt: elapsedTime + Math.max(0, delaySec),
+  });
+}
+
+export function stepAuntiePursuit(
+  state: AuntiePursuitState,
+  runnerX: number,
+  elapsedTime: number,
+  dt: number,
+  obstacles: readonly AuntieObstacleSnapshot[] = [],
+  speed = BASE_SPEED,
+): void {
+  const safeDt = Math.max(0, dt);
+  const prevX = state.x;
+  const lookAhead = Math.max(4.8, speed * 0.42);
+  const actionAhead = Math.max(4.2, speed * 0.34);
+
+  // 1. Update Auntie's pursuit Z depth (unchanged pacing)
+  if (state.surgeTimer > 0) {
+    state.surgeTimer = Math.max(0, state.surgeTimer - safeDt);
+    const targetZ = AUNTIE_SURGE_Z + Math.sin(elapsedTime * 1.5) * 0.16;
+    state.z += (targetZ - state.z) * (1 - Math.exp(-4.8 * safeDt));
+  } else {
+    state.phaseElapsed += safeDt;
+    if (state.phaseElapsed < 0.7) {
+      const hoverZ = AUNTIE_CLOSE_Z + Math.sin(elapsedTime * 1.4) * 0.15;
+      state.z += (hoverZ - state.z) * (1 - Math.exp(-3.5 * safeDt));
+    } else {
+      // Slowly gets outpaced by the sprinting runner until she drops behind the camera frame
+      state.z = Math.min(AUNTIE_OUTPACED_Z, state.z + AUNTIE_DRIFT_BACK_SPEED * safeDt);
+    }
+  }
+
+  // 2. Obstacle-first AI: always clear every obstacle cleanly (zero stumbles!)
+  let obstacleOverride = false;
+  if (obstacles.length > 0) {
+    const activeLaneX = state.dodgeDir !== 0 ? state.targetX : state.x;
+    const threat = findApproachingThreat(obstacles, activeLaneX, state.z, lookAhead);
+
+    if (threat) {
+      if (threat.kind === 'bajaj_parked' || threat.kind === 'stacked_burlap') {
+        // Choose closest safe lane not blocked by another tall hazard
+        obstacleOverride = true;
+        const currLane = findNearestLaneIndex(activeLaneX);
+        const candidates: LaneIndex[] = ([0, 1, 2] as LaneIndex[]).sort((a, b) => {
+          const distA = Math.abs(a - currLane);
+          const distB = Math.abs(b - currLane);
+          if (distA !== distB) return distA - distB;
+          return Math.abs(LANE_POSITIONS[a] - runnerX) - Math.abs(LANE_POSITIONS[b] - runnerX);
+        });
+        const minTallZ = state.z - lookAhead - 1.6;
+        const maxTallZ = state.z + 1.8;
+        let chosenLane: LaneIndex | null = null;
+        for (const laneIdx of candidates) {
+          if (laneIdx === currLane && Math.abs(LANE_POSITIONS[laneIdx] - threat.x) < 1.2) continue;
+          if (!isLaneTallBlocked(obstacles, LANE_POSITIONS[laneIdx], minTallZ, maxTallZ)) {
+            chosenLane = laneIdx;
+            break;
+          }
+        }
+        if (chosenLane !== null) {
+          startAuntieLaneDodge(state, LANE_POSITIONS[chosenLane], chosenLane);
+        }
+      } else if (threat.kind === 'market_cart') {
+        if (threat.z >= state.z - actionAhead && threat.z <= state.z + 0.35) {
+          obstacleOverride = true;
+          startAuntieJump(state);
+        }
+      } else if (threat.kind === 'woven_arch') {
+        if (threat.z >= state.z - actionAhead && threat.z <= state.z + 0.35) {
+          obstacleOverride = true;
+          startAuntieSlide(state);
+        }
+      }
+    }
+  }
+
+  // 3. Delayed safe player mirroring (only when obstacle AI allows it!)
+  while (state.queuedActions.length > 0 && state.queuedActions[0].triggerAt <= elapsedTime) {
+    const item = state.queuedActions.shift()!;
+    if (obstacleOverride) continue;
+
+    if (item.action === 'lane_left' || item.action === 'lane_right') {
+      const dir = item.action === 'lane_left' ? -1 : 1;
+      const nextLane = Math.max(0, Math.min(2, state.lane + dir)) as LaneIndex;
+      const nextX = LANE_POSITIONS[nextLane];
+      if (
+        nextLane !== state.lane &&
+        !isLaneTallBlocked(obstacles, nextX, state.z - lookAhead - 1.2, state.z + 1.5)
+      ) {
+        startAuntieLaneDodge(state, nextX, nextLane);
+      }
+    } else if (item.action === 'jump') {
+      const archThreat = findApproachingThreat(obstacles, state.x, state.z, actionAhead);
+      if (!archThreat || archThreat.kind !== 'woven_arch') {
+        startAuntieJump(state);
+      }
+    } else if (item.action === 'slide') {
+      const cartThreat = findApproachingThreat(obstacles, state.x, state.z, actionAhead);
+      if (!cartThreat || cartThreat.kind !== 'market_cart') {
+        startAuntieSlide(state);
+      }
+    }
+  }
+
+  // 4. Advance lateral lane bank (ease-out snap + overshoot wobble) or gentle open-road tracking
+  if (state.dodgeDir !== 0 && state.dodgeSettleTimer <= 0) {
+    state.dodgeElapsed += safeDt;
+    const p = Math.min(1, state.dodgeElapsed / AUNTIE_DODGE_DURATION);
+    const eased = 1 - Math.pow(1 - p, 3);
+    state.x = state.dodgeStartX + (state.targetX - state.dodgeStartX) * eased;
+    if (p >= 1) {
+      state.x = state.targetX;
+      state.dodgeSettleTimer = AUNTIE_DODGE_SETTLE_DURATION;
+    }
+  } else {
+    if (state.dodgeSettleTimer > 0) {
+      state.dodgeSettleTimer = Math.max(0, state.dodgeSettleTimer - safeDt);
+      if (state.dodgeSettleTimer === 0) {
+        state.dodgeDir = 0;
+      }
+    }
+    const sideBias = runnerX > 0.2 ? -0.58 : runnerX < -0.2 ? 0.58 : 0.62;
+    const idealX = Math.max(-2.75, Math.min(2.75, runnerX + sideBias + Math.sin(elapsedTime * 2.1) * 0.18));
+    if (
+      obstacles.length === 0 ||
+      !isLaneTallBlocked(obstacles, idealX, state.z - lookAhead - 1.2, state.z + 1.4)
+    ) {
+      state.x += (idealX - state.x) * (1 - Math.exp(-5.5 * safeDt));
+      state.lane = findNearestLaneIndex(state.x);
+      state.targetX = state.x;
+    }
+  }
+  state.laneVelocity = safeDt > 1e-4 ? (state.x - prevX) / safeDt : 0;
+
+  // 5. Advance jump physics & agile low slide timers
+  if (state.landRecoveryTimer > 0) {
+    state.landRecoveryTimer = Math.max(0, state.landRecoveryTimer - safeDt);
+  }
+
+  if (state.isJumping) {
+    state.jumpElapsed += safeDt;
+    state.vy -= AUNTIE_GRAVITY * safeDt;
+    state.y += state.vy * safeDt;
+    if (state.y <= 0) {
+      state.y = 0;
+      state.vy = 0;
+      state.isJumping = false;
+      state.jumpElapsed = 0;
+      if (state.fastDropping) {
+        state.fastDropping = false;
+        state.isSliding = true;
+        state.slideTimer = AUNTIE_SLIDE_DURATION;
+      } else {
+        state.landRecoveryTimer = AUNTIE_LAND_RECOVERY_DURATION;
+      }
+    }
+  } else if (state.isSliding) {
+    state.slideTimer -= safeDt;
+    if (state.slideTimer <= 0) {
+      state.slideTimer = 0;
+      state.isSliding = false;
+    }
+  }
+
+  // 6. Classify current visual & facial expression mood
+  if (state.isSliding || state.fastDropping) {
+    state.mood = 'slide';
+  } else if (state.isJumping) {
+    state.mood = 'jump';
+  } else if (state.dodgeDir !== 0 && state.dodgeSettleTimer <= 0) {
+    state.mood = 'dodge';
+  } else if (state.surgeTimer > 0) {
+    state.mood = 'surge';
+  } else {
+    state.mood = 'chase';
+  }
+}
+
+export function resolveUnshieldedObstacleHit(state: AuntiePursuitState): 'surge' | 'gameover' {
+  if (state.surgeTimer > 0 || state.z <= AUNTIE_CLOSE_THRESHOLD_Z) {
+    return 'gameover';
+  }
+  state.surgeTimer = AUNTIE_SURGE_DURATION_SEC;
+  state.phaseElapsed = 0;
+  // Pull her right back from behind the camera so she visibly charges into frame!
+  state.z = Math.min(state.z, 6.1);
+  return 'surge';
+}
+
+export function activatePowerUp(
+  type: PowerUpType,
+  durationOverride?: number,
+): ActivePowerUpState {
+  const duration = durationOverride ?? POWERUP_DURATIONS[type];
+  return {
+    type,
+    duration,
+    remaining: duration,
+  };
+}
+
+export function tickPowerUp(state: ActivePowerUpState, dt: number): ActivePowerUpState {
+  if (!state.type || state.remaining <= 0) {
+    return { type: null, duration: 0, remaining: 0 };
+  }
+  const nextRemaining = state.remaining - Math.max(0, dt);
+  if (nextRemaining <= 0) {
+    return { type: null, duration: 0, remaining: 0 };
+  }
+  return {
+    type: state.type,
+    duration: state.duration,
+    remaining: nextRemaining,
+  };
+}
+
+export interface RunnerPhysicsState {
+  lane: LaneIndex;
+  x: number;
+  y: number;
+  vy: number;
+  isJumping: boolean;
+  isSliding: boolean;
+  slideTimer: number;
+  jumpBufferTimer: number;
+  slideBufferTimer: number;
+  // Six-state locomotion transition timers & directional metadata
+  dodgeStartX: number;
+  dodgeTargetX: number;
+  dodgeDir: -1 | 0 | 1;
+  dodgeElapsed: number;
+  dodgeSettleTimer: number;
+  jumpElapsed: number;
+  jumpAirDuration: number;
+  landRecoveryTimer: number;
+  fastDropping: boolean;
+  stumbleTimer: number;
+  stumbleSide: -1 | 1;
+}
+
+export function createInitialRunnerPhysics(): RunnerPhysicsState {
+  return {
+    lane: 1,
+    x: LANE_POSITIONS[1],
+    y: 0,
+    vy: 0,
+    isJumping: false,
+    isSliding: false,
+    slideTimer: 0,
+    jumpBufferTimer: 0,
+    slideBufferTimer: 0,
+    dodgeStartX: LANE_POSITIONS[1],
+    dodgeTargetX: LANE_POSITIONS[1],
+    dodgeDir: 0,
+    dodgeElapsed: DODGE_DURATION,
+    dodgeSettleTimer: 0,
+    jumpElapsed: 0,
+    jumpAirDuration: (2 * JUMP_VELOCITY) / GRAVITY,
+    landRecoveryTimer: 0,
+    fastDropping: false,
+    stumbleTimer: 0,
+    stumbleSide: 1,
+  };
+}
+
+export function shiftLane(state: RunnerPhysicsState, delta: -1 | 1): boolean {
+  const next = clampLane(state.lane + delta);
+  if (next === state.lane) return false;
+  state.lane = next;
+  state.dodgeStartX = state.x;
+  state.dodgeTargetX = LANE_POSITIONS[next];
+  state.dodgeDir = delta;
+  state.dodgeElapsed = 0;
+  state.dodgeSettleTimer = 0;
+  return true;
+}
+
+export function triggerJump(state: RunnerPhysicsState): boolean {
+  if (!state.isJumping && state.y <= 0.02) {
+    state.isJumping = true;
+    state.isSliding = false;
+    state.slideTimer = 0;
+    state.vy = JUMP_VELOCITY;
+    state.jumpBufferTimer = 0;
+    state.jumpElapsed = 0;
+    state.jumpAirDuration = (2 * JUMP_VELOCITY) / GRAVITY;
+    state.landRecoveryTimer = 0;
+    state.fastDropping = false;
+    return true;
+  }
+  state.jumpBufferTimer = 0.13;
+  return false;
+}
+
+export function triggerSlide(state: RunnerPhysicsState): boolean {
+  if (state.isJumping && state.y > 0.05) {
+    // Immediate airborne cancel: aggressive downward slam & inward limb tuck
+    state.vy = Math.min(state.vy, -24);
+    state.fastDropping = true;
+    state.slideBufferTimer = 0.28;
+    return false;
+  }
+  if (!state.isSliding) {
+    state.isSliding = true;
+    state.slideTimer = SLIDE_DURATION;
+    state.slideBufferTimer = 0;
+    state.landRecoveryTimer = 0;
+    state.fastDropping = false;
+    return true;
+  }
+  state.slideTimer = Math.max(state.slideTimer, SLIDE_DURATION * 0.75);
+  return false;
+}
+
+export function triggerStumble(state: RunnerPhysicsState, side: -1 | 1): void {
+  state.stumbleTimer = STUMBLE_DURATION;
+  state.stumbleSide = side;
+}
+
+export function stepRunnerPhysics(
+  state: RunnerPhysicsState,
+  dt: number,
+): { landed: boolean; jumpedFromBuffer: boolean; slidFromBuffer: boolean; rollEnded: boolean } {
+  let landed = false;
+  let jumpedFromBuffer = false;
+  let slidFromBuffer = false;
+  let rollEnded = false;
+
+  // Deterministic 6-10 frame ease-out lateral lane dodge with landing overshoot settle
+  if (state.dodgeDir !== 0 && state.dodgeElapsed < DODGE_DURATION) {
+    state.dodgeElapsed = Math.min(DODGE_DURATION, state.dodgeElapsed + dt);
+    const t = state.dodgeElapsed / DODGE_DURATION;
+    const easeOut = 1 - Math.pow(1 - t, 3);
+    state.x = state.dodgeStartX + (state.dodgeTargetX - state.dodgeStartX) * easeOut;
+    if (state.dodgeElapsed >= DODGE_DURATION) {
+      state.x = state.dodgeTargetX;
+      state.dodgeSettleTimer = DODGE_SETTLE_DURATION;
+    }
+  } else {
+    state.x = LANE_POSITIONS[state.lane];
+    if (state.dodgeSettleTimer > 0) {
+      state.dodgeSettleTimer = Math.max(0, state.dodgeSettleTimer - dt);
+      if (state.dodgeSettleTimer === 0) {
+        state.dodgeDir = 0;
+      }
+    }
+  }
+
+  if (state.jumpBufferTimer > 0) state.jumpBufferTimer = Math.max(0, state.jumpBufferTimer - dt);
+  if (state.slideBufferTimer > 0) state.slideBufferTimer = Math.max(0, state.slideBufferTimer - dt);
+  if (state.landRecoveryTimer > 0) {
+    state.landRecoveryTimer = Math.max(0, state.landRecoveryTimer - dt);
+  }
+  if (state.stumbleTimer > 0) {
+    state.stumbleTimer = Math.max(0, state.stumbleTimer - dt);
+  }
+
+  if (state.isJumping) {
+    state.jumpElapsed += dt;
+    state.y += state.vy * dt;
+    state.vy -= GRAVITY * dt;
+    if (state.y <= 0) {
+      state.y = 0;
+      state.vy = 0;
+      state.isJumping = false;
+      state.fastDropping = false;
+      state.jumpElapsed = 0;
+      landed = true;
+      if (state.slideBufferTimer > 0) {
+        state.isSliding = true;
+        state.slideTimer = SLIDE_DURATION;
+        state.slideBufferTimer = 0;
+        slidFromBuffer = true;
+      } else if (state.jumpBufferTimer > 0) {
+        state.isJumping = true;
+        state.vy = JUMP_VELOCITY;
+        state.jumpBufferTimer = 0;
+        state.jumpElapsed = 0;
+        state.jumpAirDuration = (2 * JUMP_VELOCITY) / GRAVITY;
+        jumpedFromBuffer = true;
+      } else {
+        state.landRecoveryTimer = LAND_RECOVERY_DURATION;
+      }
+    }
+  }
+
+  if (state.isSliding) {
+    state.slideTimer -= dt;
+    if (state.slideTimer <= 0) {
+      state.isSliding = false;
+      state.slideTimer = 0;
+      rollEnded = true;
+    }
+  }
+
+  return { landed, jumpedFromBuffer, slidFromBuffer, rollEnded };
+}
+
+export interface SpawnedObstacleSpec {
+  lane: LaneIndex;
+  kind: ObstacleKind;
+  zOffset: number;
+}
+
+export interface SpawnedCollectibleSpec {
+  lane: LaneIndex;
+  x?: number;
+  kind: CollectibleKind;
+  powerUpType?: PowerUpType;
+  y: number;
+  zOffset: number;
+}
+
+export interface TrackRowPattern {
+  obstacles: SpawnedObstacleSpec[];
+  collectibles: SpawnedCollectibleSpec[];
+}
+
+export function nearestLaneForX(x: number): LaneIndex {
+  if (x <= -1.275) return 0;
+  if (x >= 1.275) return 2;
+  return 1;
+}
+
+/**
+ * Checks whether an obstacle row guarantees at least one valid survival option
+ * (either an unobstructed lane, a jumpable low obstacle, or a slideable overhead arch).
+ */
+export function isPatternPassable(obstacles: SpawnedObstacleSpec[]): boolean {
+  const blockedLanes = new Set<LaneIndex>();
+  for (const obs of obstacles) {
+    if (obs.kind === 'bajaj_parked' || obs.kind === 'stacked_burlap') {
+      blockedLanes.add(obs.lane);
+    }
+  }
+  // At least one lane must not be solidly tall-blocked
+  return blockedLanes.size < 3;
+}
+
+export function computeBridgeSiniSpacing(
+  obstacles: SpawnedObstacleSpec[],
+  availableRunway: number,
+  bridgeCount: number,
+  rng: () => number = Math.random,
+): number {
+  const maxFitStep = Math.min(
+    SINI_BRIDGE_MAX_SPACING,
+    availableRunway / Math.max(1, bridgeCount - 1),
+  );
+  if (maxFitStep <= SINI_BRIDGE_MIN_SPACING) {
+    return SINI_BRIDGE_MIN_SPACING;
+  }
+
+  const hasTallOrDouble =
+    obstacles.length >= 2 ||
+    obstacles.some((o) => o.kind === 'bajaj_parked' || o.kind === 'stacked_burlap');
+  const hasJumpOrSlide = obstacles.some(
+    (o) => o.kind === 'market_cart' || o.kind === 'woven_arch',
+  );
+
+  let prefLow = SINI_BRIDGE_MIN_SPACING;
+  let prefHigh = SINI_BRIDGE_MAX_SPACING;
+  if (hasTallOrDouble) {
+    prefLow = 1.75;
+    prefHigh = 3.0;
+  } else if (hasJumpOrSlide) {
+    prefLow = 1.2;
+    prefHigh = 2.45;
+  }
+
+  const low = Math.min(maxFitStep, Math.max(SINI_BRIDGE_MIN_SPACING, prefLow));
+  const high = Math.max(low, Math.min(maxFitStep, prefHigh));
+  return low + rng() * (high - low);
+}
+
+/**
+ * Generates a fair, varied obstacle & collectible pattern for a track segment.
+ * Difficulty steps up every 2 minutes of active running (tighter gaps, more double/triple-lane
+ * mixed hazards, and more tall blocks while staying 100% passable). Sini appear in 3-5 cup rows
+ * and 1m-3m obstacle-aware gap bridges (+10% increased spawn rate: 33% primary / 33% bridge).
+ */
+export function generateTrackPattern(
+  distanceMeters: number,
+  rng: () => number = Math.random,
+  spawnRekebot = false,
+  currentBaseSpeed = BASE_SPEED,
+  runSeconds = 0,
+): TrackRowPattern {
+  const obstacles: SpawnedObstacleSpec[] = [];
+  const collectibles: SpawnedCollectibleSpec[] = [];
+
+  const tier = getDifficultyTierForRunTime(runSeconds);
+  const spacing = getObstacleSpacingForSpeed(currentBaseSpeed, distanceMeters, runSeconds);
+  const tallKinds: ObstacleKind[] = ['bajaj_parked', 'stacked_burlap'];
+  const passableKinds: ObstacleKind[] = ['market_cart', 'woven_arch'];
+  const allKinds: ObstacleKind[] = ['market_cart', 'woven_arch', 'stacked_burlap', 'bajaj_parked'];
+
+  const lanes: LaneIndex[] = [0, 1, 2];
+  for (let i = lanes.length - 1; i > 0; i--) {
+    const j = Math.floor(rng() * (i + 1));
+    const tmp = lanes[i];
+    lanes[i] = lanes[j];
+    lanes[j] = tmp;
+  }
+
+  const difficulty = Math.min(1, Math.max(0, distanceMeters / 1600));
+  const doubleChance = Math.min(0.92, 0.35 + difficulty * 0.45 + tier * 0.12);
+  const tripleChance = tier >= 1 ? Math.min(0.42, tier * 0.14) : 0;
+  const rollCount = rng();
+  const obstacleCount = rollCount < tripleChance ? 3 : rollCount < tripleChance + doubleChance * (1 - tripleChance) ? 2 : 1;
+  const tallChance = Math.min(0.78, 0.48 + tier * 0.08);
+
+  for (let i = 0; i < obstacleCount; i++) {
+    const lane = lanes[i];
+    let kind: ObstacleKind;
+    if (i === 2 && obstacles.every((o) => o.kind === 'bajaj_parked' || o.kind === 'stacked_burlap')) {
+      // Ensure 3-lane chunks always keep at least one jump/slide survival lane
+      kind = passableKinds[Math.floor(rng() * passableKinds.length)];
+    } else if (
+      i === 1 &&
+      obstacles[0] &&
+      (obstacles[0].kind === 'bajaj_parked' || obstacles[0].kind === 'stacked_burlap')
+    ) {
+      kind = allKinds[Math.floor(rng() * allKinds.length)];
+    } else {
+      kind = rng() < tallChance
+        ? tallKinds[Math.floor(rng() * tallKinds.length)]
+        : passableKinds[Math.floor(rng() * passableKinds.length)];
+    }
+    obstacles.push({ lane, kind, zOffset: 0 });
+  }
+
+  if (!isPatternPassable(obstacles)) {
+    obstacles.pop();
+  }
+
+  const cartObs = obstacles.find((o) => o.kind === 'market_cart');
+  const archObs = obstacles.find((o) => o.kind === 'woven_arch');
+  const openLane = lanes[obstacles.length];
+  const safeExtraLane: LaneIndex = openLane ?? cartObs?.lane ?? archObs?.lane ?? lanes[2];
+  let lastStreakLane: LaneIndex = safeExtraLane;
+
+  // ~33% chunk primary streak rate (+10% over previous 30%)
+  if (rng() < 0.33) {
+    if (cartObs && (openLane === undefined || (obstacles[0]?.kind === 'market_cart' && rng() < 0.45))) {
+      const arcCount = SINI_MIN_STREAK + Math.floor(rng() * (SINI_MAX_STREAK - SINI_MIN_STREAK + 1));
+      const half = (arcCount - 1) / 2;
+      for (let idx = 0; idx < arcCount; idx++) {
+        const k = idx - half;
+        const u = half > 0 ? k / half : 0;
+        collectibles.push({
+          lane: cartObs.lane,
+          kind: 'sini',
+          y: 0.85 + 1.32 * (1 - u * u),
+          zOffset: k * SINI_ROW_SPACING,
+        });
+      }
+      lastStreakLane = cartObs.lane;
+    } else if (archObs && (openLane === undefined || rng() < 0.35)) {
+      const slideCount = SINI_MIN_STREAK + Math.floor(rng() * (SINI_MAX_STREAK - SINI_MIN_STREAK + 1));
+      const zStart = 2.4;
+      for (let i = 0; i < slideCount; i++) {
+        collectibles.push({
+          lane: archObs.lane,
+          kind: 'sini',
+          y: 0.62,
+          zOffset: zStart - i * SINI_ROW_SPACING,
+        });
+      }
+      lastStreakLane = archObs.lane;
+    } else if (openLane !== undefined) {
+      const rowCount = SINI_MIN_STREAK + Math.floor(rng() * (SINI_MAX_STREAK - SINI_MIN_STREAK + 1));
+      const zStart = 2.4;
+      for (let i = 0; i < rowCount; i++) {
+        collectibles.push({
+          lane: openLane,
+          kind: 'sini',
+          y: 0.72,
+          zOffset: zStart - i * SINI_ROW_SPACING,
+        });
+      }
+      lastStreakLane = openLane;
+    }
+  }
+
+  // Gap-bridge Sini streak: 33% chance (+10% over 30%), 3-5 Sini in a straight lane spaced 1m-3m based on obstacles in front
+  const minObsZ = obstacles.reduce((min, o) => Math.min(min, o.zOffset), 0);
+  const lastPrimaryZ = collectibles.reduce((min, c) => Math.min(min, c.zOffset), 0);
+  const gapStartZ = Math.min(-9.2, lastPrimaryZ - 3.6, minObsZ - 2.6);
+  const gapEndZ = -spacing + 3.6;
+  const availableRunway = gapStartZ - gapEndZ;
+
+  if (rng() < 0.33 && availableRunway >= (SINI_MIN_STREAK - 1) * SINI_BRIDGE_MIN_SPACING) {
+    const maxFit = Math.floor(availableRunway / SINI_BRIDGE_MIN_SPACING) + 1;
+    const bridgeCap = Math.min(SINI_MAX_STREAK, Math.max(SINI_MIN_STREAK, maxFit));
+    const bridgeCount = Math.min(
+      bridgeCap,
+      SINI_MIN_STREAK + Math.floor(rng() * (bridgeCap - SINI_MIN_STREAK + 1)),
+    );
+    const stepZ = computeBridgeSiniSpacing(obstacles, availableRunway, bridgeCount, rng);
+    const span = stepZ * (bridgeCount - 1);
+    const bridgeStartZ = gapStartZ - Math.max(0, (availableRunway - span) * 0.5);
+
+    const otherLanes: LaneIndex[] = [0, 1, 2].filter((l) => l !== lastStreakLane) as LaneIndex[];
+    const bridgeLane = rng() < 0.5
+      ? lastStreakLane
+      : otherLanes[Math.floor(rng() * otherLanes.length)] ?? lastStreakLane;
+
+    for (let i = 0; i < bridgeCount; i++) {
+      collectibles.push({
+        lane: bridgeLane,
+        kind: 'sini',
+        y: 0.72,
+        zOffset: bridgeStartZ - i * stepZ,
+      });
+    }
+  }
+
+  // Rare distance-scheduled Rekebot or occasional Power-up clear of Sini ground chain
+  if (spawnRekebot) {
+    collectibles.push({
+      lane: safeExtraLane,
+      kind: 'rekebot',
+      y: REKEBOT_AIR_Y,
+      zOffset: 5.0,
+    });
+  } else if (rng() < 0.14) {
+    const powerTypes: PowerUpType[] = ['buna_magnet', 'jebena_boost', 'teff_shield'];
+    const powerUpType = powerTypes[Math.floor(rng() * powerTypes.length)];
+    collectibles.push({
+      lane: safeExtraLane,
+      kind: 'powerup',
+      powerUpType,
+      y: getPowerUpSpawnY(powerUpType),
+      zOffset: 5.2,
+    });
+  }
+
+  return { obstacles, collectibles };
+}
+
+export function canCollectItem(
+  kind: CollectibleKind,
+  runnerY: number,
+  isJumping: boolean,
+  itemY: number,
+  dx: number,
+  dz: number,
+  powerUpType?: PowerUpType,
+): boolean {
+  const maxDx = kind === 'sini' ? 1.26 : 1.05;
+  const maxDz = kind === 'sini' ? 1.35 : 1.15;
+  const maxDy = kind === 'sini' ? 1.28 : 1.15;
+  if (dx >= maxDx || dz >= maxDz) return false;
+  const requiresJump =
+    kind === 'rekebot' ||
+    (kind === 'powerup' &&
+      (powerUpType === 'teff_shield' || powerUpType === 'jebena_boost' || itemY >= 2.0));
+  if (requiresJump && !isJumping && runnerY < 0.3) {
+    return false;
+  }
+  const dy = Math.abs(itemY - (runnerY + 0.85));
+  return dy < maxDy;
+}
+
+export function doesRunnerCollideWithObstacle(
+  runnerX: number,
+  runnerY: number,
+  isSliding: boolean,
+  obstacleLane: LaneIndex,
+  obstacleKind: ObstacleKind,
+  dz: number,
+): boolean {
+  const laneX = LANE_POSITIONS[obstacleLane];
+  const dx = Math.abs(runnerX - laneX);
+
+  const halfDepth = obstacleKind === 'bajaj_parked' ? 1.85 : 0.72;
+  const halfWidth = obstacleKind === 'bajaj_parked' ? 1.05 : 0.85;
+
+  if (Math.abs(dz) > halfDepth || dx > halfWidth) {
+    return false;
+  }
+
+  if (obstacleKind === 'market_cart') {
+    // Low obstacle: jumping >= 0.95m clears it cleanly
+    return runnerY < 0.95;
+  }
+
+  if (obstacleKind === 'woven_arch') {
+    // Overhead banner: sliding clears underneath; jumping/standing hits
+    if (isSliding && runnerY < 0.3) return false;
+    return true;
+  }
+
+  if (obstacleKind === 'bajaj_parked') {
+    // Tall full-size Bajaj: cannot be jumped over
+    return runnerY < 2.9;
+  }
+
+  // Tall obstacle (stacked_burlap): cannot jump over normally
+  return runnerY < 2.5;
+}
+
+export type BajajCrashScenario = 'frontal' | 'side' | 'airborne' | 'slide';
+
+export type BajajHitOutcome = 'phase_through' | 'shield_block' | 'instant_gameover';
+
+export function resolveBajajHitOutcome(hasNitro: boolean, hasShield: boolean): BajajHitOutcome {
+  // Translucent Jebena Nitro phases cleanly through Bajajs without smashing or crashing.
+  if (hasNitro) return 'phase_through';
+  // Gasha / Teff Shield still blocks one Bajaj crash.
+  if (hasShield) return 'shield_block';
+  // Unshielded Bajaj contact is always an instant Game Over (never a surge/stumble).
+  return 'instant_gameover';
+}
+
+export function classifyBajajCrashScenario(params: {
+  runnerX: number;
+  runnerY: number;
+  bajajX: number;
+  isJumping: boolean;
+  isSliding: boolean;
+  fastDropping: boolean;
+  dodgeDir: -1 | 0 | 1;
+  laneVelocity: number;
+}): { scenario: BajajCrashScenario; side: -1 | 1 } {
+  const { runnerX, runnerY, bajajX, isJumping, isSliding, fastDropping, dodgeDir, laneVelocity } = params;
+  // Knock direction pushes runner away from the Bajaj body center
+  const side: -1 | 1 =
+    Math.abs(runnerX - bajajX) > 0.08
+      ? runnerX >= bajajX
+        ? 1
+        : -1
+      : dodgeDir !== 0
+        ? (dodgeDir > 0 ? -1 : 1)
+        : 1;
+
+  if (isSliding || fastDropping) {
+    return { scenario: 'slide', side };
+  }
+  if (runnerY > 0.35 || isJumping) {
+    return { scenario: 'airborne', side };
+  }
+  if (dodgeDir !== 0 || Math.abs(laneVelocity) > 2.2) {
+    return { scenario: 'side', side };
+  }
+  return { scenario: 'frontal', side };
+}
+
+// --- Sini Collectible Pipeline Constants & Helpers ---
+
+export const SINI_SPIN_SPEED_RAD = Math.PI * 1.25; // 225 deg/s steady rotation (within 180-270 deg/s)
+export const SINI_BOB_AMPLITUDE = 0.085;
+export const SINI_BOB_FREQUENCY = 3.6;
+export const SINI_POP_DURATION = 0.055; // ~3-4 frames @ 60fps
+export const SINI_POP_MAX_SCALE = 1.25;
+export const SINI_MAGNET_RADIUS = 11.5;
+export const SINI_MAGNET_UNLATCH_DURATION = 0.075;
+export const SINI_MAGNET_PULL_DURATION = 0.24;
+export const SINI_FLIGHT_DURATION = 0.36;
+
+export interface SiniIdlePose {
+  y: number;
+  bobOffset: number;
+  spinDelta: number;
+  shadowScale: number;
+  shadowOpacity: number;
+}
+
+export function computeSiniIdlePose(
+  baseY: number,
+  elapsedTime: number,
+  phaseOffset: number,
+  dt: number,
+): SiniIdlePose {
+  const bobOffset = Math.sin(elapsedTime * SINI_BOB_FREQUENCY + phaseOffset) * SINI_BOB_AMPLITUDE;
+  const y = baseY + bobOffset;
+  const heightAboveLow = Math.max(0, y - 0.65);
+  const shadowScale = Math.max(0.42, Math.min(1.06, 1.04 - heightAboveLow * 0.26));
+  const shadowOpacity = Math.max(0.16, Math.min(0.44, 0.42 - heightAboveLow * 0.11));
+  return {
+    y,
+    bobOffset,
+    spinDelta: SINI_SPIN_SPEED_RAD * Math.max(0, dt),
+    shadowScale,
+    shadowOpacity,
+  };
+}
+
+export function evaluateSiniPopScale(progress01: number): number {
+  const t = Math.max(0, Math.min(1, progress01));
+  if (t < 0.55) {
+    const u = t / 0.55;
+    // Fast punch up to 1.25x
+    return 1 + (SINI_POP_MAX_SCALE - 1) * (1 - Math.pow(1 - u, 2));
+  }
+  const u = (t - 0.55) / 0.45;
+  return SINI_POP_MAX_SCALE - (SINI_POP_MAX_SCALE - 0.92) * (u * u);
+}
+
+export interface SiniMagnetStepResult {
+  x: number;
+  y: number;
+  z: number;
+  tiltX: number;
+  tiltZ: number;
+  spinSpeedMultiplier: number;
+  arrived: boolean;
+}
+
+export function stepSiniMagnetMotion(params: {
+  x: number;
+  y: number;
+  z: number;
+  unlatchDirX: number;
+  unlatchDirY: number;
+  unlatchDirZ: number;
+  magnetElapsed: number;
+  targetX: number;
+  targetY: number;
+  targetZ: number;
+  dt: number;
+}): SiniMagnetStepResult {
+  const {
+    x,
+    y,
+    z,
+    unlatchDirX,
+    unlatchDirY,
+    unlatchDirZ,
+    magnetElapsed,
+    targetX,
+    targetY,
+    targetZ,
+    dt,
+  } = params;
+  const safeDt = Math.max(0, dt);
+
+  if (magnetElapsed < SINI_MAGNET_UNLATCH_DURATION) {
+    // Brief outward/upward unlatch anticipation kick before vacuum whip-in
+    const unlatchRatio = 1 - magnetElapsed / SINI_MAGNET_UNLATCH_DURATION;
+    const kickSpeed = 2.6 * unlatchRatio;
+    const nextX = x + unlatchDirX * kickSpeed * safeDt;
+    const nextY = y + (0.95 + unlatchDirY * 0.65) * kickSpeed * 0.5 * safeDt;
+    const nextZ = z + unlatchDirZ * kickSpeed * 0.4 * safeDt;
+    return {
+      x: nextX,
+      y: nextY,
+      z: nextZ,
+      tiltX: -0.18 * unlatchRatio,
+      tiltZ: -unlatchDirX * 0.25 * unlatchRatio,
+      spinSpeedMultiplier: 2.2,
+      arrived: false,
+    };
+  }
+
+  const pullTime = magnetElapsed - SINI_MAGNET_UNLATCH_DURATION;
+  const pullProgress = Math.max(0, Math.min(1, pullTime / SINI_MAGNET_PULL_DURATION));
+  const dx = targetX - x;
+  const dy = targetY - y;
+  const dz = targetZ - z;
+  const dist = Math.hypot(dx, dy, dz);
+
+  // Aggressive ease-in vacuum speed curve that guarantees snap capture by end of curve
+  const speed = 12 + Math.pow(pullProgress, 2) * 58;
+  const stepDist = speed * safeDt;
+
+  if (dist <= 0.42 || stepDist >= dist || pullProgress >= 1) {
+    return {
+      x: targetX,
+      y: targetY,
+      z: targetZ,
+      tiltX: Math.max(-0.55, Math.min(0.55, -dy * 0.35)),
+      tiltZ: Math.max(-0.55, Math.min(0.55, -dx * 0.35)),
+      spinSpeedMultiplier: 4.4,
+      arrived: true,
+    };
+  }
+
+  const invDist = 1 / Math.max(0.0001, dist);
+  const nx = dx * invDist;
+  const ny = dy * invDist;
+  const nz = dz * invDist;
+
+  // Blend vector displacement with progressive attraction factor to hug moving lane changes seamlessly
+  const trackBlend = Math.min(1, stepDist * invDist + Math.pow(pullProgress, 3) * 0.35);
+  const nextX = x + dx * trackBlend;
+  const nextY = y + dy * trackBlend;
+  const nextZ = z + dz * trackBlend;
+
+  return {
+    x: nextX,
+    y: nextY,
+    z: nextZ,
+    tiltX: Math.max(-0.55, Math.min(0.55, (nz - ny * 0.45) * 0.55)),
+    tiltZ: Math.max(-0.62, Math.min(0.62, -nx * 0.62)),
+    spinSpeedMultiplier: 2.6 + pullProgress * 2.4,
+    arrived: false,
+  };
+}
+
+export interface SiniFlightPoint {
+  x: number;
+  y: number;
+  scale: number;
+  tiltZ: number;
+}
+
+export function evaluateSiniFlightBezier(
+  p0x: number,
+  p0y: number,
+  p2x: number,
+  p2y: number,
+  progress01: number,
+  startScale = 1,
+  viewportWidth = 400,
+  viewportHeight = 800,
+): SiniFlightPoint {
+  const t = Math.max(0, Math.min(1, progress01));
+  // Ease slightly in-out so launch snaps cleanly and tucks fast into the top-left HUD counter
+  const e = t < 0.5 ? 2 * t * t : 1 - Math.pow(-2 * t + 2, 2) / 2;
+  const inv = 1 - e;
+
+  // Control point bows outward to the right and gently downward first before sweeping up-left into HUD counter
+  const bowOutX = Math.max(viewportWidth * 0.14, 52);
+  const bowDownY = Math.max(viewportHeight * 0.09, 64);
+  const ctrlX = Math.min(viewportWidth - 28, Math.max(p0x, p2x) + bowOutX);
+  const ctrlY = Math.min(viewportHeight - 28, p0y + bowDownY);
+
+  const x = inv * inv * p0x + 2 * inv * e * ctrlX + e * e * p2x;
+  const y = inv * inv * p0y + 2 * inv * e * ctrlY + e * e * p2y;
+
+  // Smoothly scale down into the counter silhouette as flight nears arrival
+  const scale = startScale + (0.34 - startScale) * Math.pow(e, 1.35);
+
+  // Tangent derivative for subtle banking tilt along curve
+  const tanX = 2 * inv * (ctrlX - p0x) + 2 * e * (p2x - ctrlX);
+  const tanY = 2 * inv * (ctrlY - p0y) + 2 * e * (p2y - ctrlY);
+  const tiltZ = Math.max(-0.42, Math.min(0.42, (-tanX / Math.max(120, Math.hypot(tanX, tanY))) * 0.35));
+
+  return { x, y, scale, tiltZ };
+}
+
+

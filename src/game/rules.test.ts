@@ -1,0 +1,933 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import {
+  activatePowerUp,
+  AUNTIE_CLOSE_Z,
+  AUNTIE_MIRROR_DELAY_SEC,
+  AUNTIE_OUTPACED_Z,
+  calculateFinalScore,
+  canCollectItem,
+  clampLane,
+  classifyBajajCrashScenario,
+  computeBridgeSiniSpacing,
+  computeSiniIdlePose,
+  createInitialAuntiePursuit,
+  createInitialRunnerPhysics,
+  DODGE_DURATION,
+  DODGE_SETTLE_DURATION,
+  doesRunnerCollideWithObstacle,
+  evaluateSiniFlightBezier,
+  evaluateSiniPopScale,
+  FLIRTY_EMOTES,
+  generateTrackPattern,
+  getDifficultyTierForRunTime,
+  getObstacleSpacingForSpeed,
+  getRekebotSpawnIntervalMeters,
+  getSpeedForRunTime,
+  IDLE_EMOTE_THRESHOLD_SEC,
+  isPatternPassable,
+  LAND_RECOVERY_DURATION,
+  LANE_POSITIONS,
+  pickNextFlirtyEmote,
+  pickNextIdleEmote,
+  POWERUP_AIR_Y,
+  POWERUP_GROUND_Y,
+  getPowerUpSpawnY,
+  queueAuntieMirroredAction,
+  REKEBOT_AIR_Y,
+  resolveBajajHitOutcome,
+  resolveUnshieldedObstacleHit,
+  shiftLane,
+  SINI_BRIDGE_MAX_SPACING,
+  SINI_BRIDGE_MIN_SPACING,
+  SINI_MAGNET_UNLATCH_DURATION,
+  SINI_MAX_STREAK,
+  SINI_MIN_STREAK,
+  SINI_ROW_SPACING,
+  SINI_SPIN_SPEED_RAD,
+  SLIDE_DURATION,
+  stepAuntiePursuit,
+  stepRunnerPhysics,
+  stepSiniMagnetMotion,
+  STUMBLE_DURATION,
+  tickPowerUp,
+  triggerJump,
+  triggerSlide,
+  triggerStumble,
+  getPowerUpDuration,
+  getPowerUpUpgradeCost,
+  POWERUP_MAX_LEVEL,
+  POWERUP_STEP_BONUS,
+  SURPRISE_BOX_COST_SINI,
+  SURPRISE_BOX_LOOT_TABLE,
+  rollSurpriseBoxReward,
+} from './rules';
+import {
+  getActiveMissionSet,
+  getMissionsForSet,
+  getMultiplierForCompletedMissions,
+  isValidMissionId,
+  MISSIONS,
+  SET_COMPLETION_REKEBOT_REWARD,
+} from './missions';
+import {
+  applyRunToProfile,
+  createDefaultProfile,
+  purchaseSurpriseBox,
+  upgradePowerUp,
+} from '../services/progression';
+import { RUNNER_CHARACTERS } from './types';
+
+test('scoring formula matches (Distance * Multiplier) + (Coins * Powerups)', () => {
+  assert.equal(calculateFinalScore(150, 2, 40, 3), 150 * 2 + 40 * 3);
+  assert.equal(calculateFinalScore(150.9, 2, 40, 0), 300);
+  assert.equal(calculateFinalScore(0, 1, 25, 2), 50);
+});
+
+test('progressive difficulty increases speed by run time and keeps obstacle spacing fair', () => {
+  const s0 = getSpeedForRunTime(0);
+  const s30 = getSpeedForRunTime(30);
+  const s120 = getSpeedForRunTime(120);
+  assert.ok(s30 > s0);
+  assert.ok(s120 > s30);
+
+  const gap0 = getObstacleSpacingForSpeed(s0, 0);
+  const gap120 = getObstacleSpacingForSpeed(s120, 2000);
+  // Reaction time gap / speed must always remain >= 1.05s
+  assert.ok(gap0 / s0 >= 1.049);
+  assert.ok(gap120 / s120 >= 1.049);
+});
+
+test('obstacle patterns never create an impassable 3-lane tall wall', () => {
+  for (let i = 0; i < 200; i++) {
+    const pattern = generateTrackPattern(i * 25);
+    assert.equal(isPatternPassable(pattern.obstacles), true);
+  }
+  assert.equal(
+    isPatternPassable([
+      { lane: 0, kind: 'bajaj_parked', zOffset: 0 },
+      { lane: 1, kind: 'stacked_burlap', zOffset: 0 },
+      { lane: 2, kind: 'bajaj_parked', zOffset: 0 },
+    ]),
+    false,
+  );
+});
+
+test('runner physics handles lane clamping, jump arc, fast-fall slide, and collision rules', () => {
+  const physics = createInitialRunnerPhysics();
+  assert.equal(physics.lane, 1);
+  assert.equal(shiftLane(physics, -1), true);
+  assert.equal(physics.lane, 0);
+  assert.equal(shiftLane(physics, -1), false);
+  assert.equal(clampLane(99), 2);
+
+  // Jump over low market cart
+  assert.equal(triggerJump(physics), true);
+  for (let i = 0; i < 12; i++) stepRunnerPhysics(physics, 0.02);
+  assert.ok(physics.y > 1.0);
+  assert.equal(doesRunnerCollideWithObstacle(physics.x, physics.y, false, 0, 'market_cart', 0), false);
+
+  // Fast-fall slide clears overhead woven_arch
+  triggerSlide(physics);
+  for (let i = 0; i < 25; i++) stepRunnerPhysics(physics, 0.02);
+  assert.equal(physics.isSliding, true);
+  assert.equal(doesRunnerCollideWithObstacle(physics.x, physics.y, true, 0, 'woven_arch', 0), false);
+  // Standing without slide hits woven_arch
+  assert.equal(doesRunnerCollideWithObstacle(physics.x, 0, false, 0, 'woven_arch', 0), true);
+
+  // Even at peak jump height, runner cannot jump over a parked Bajaj
+  const jumpPhysics = createInitialRunnerPhysics();
+  assert.equal(triggerJump(jumpPhysics), true);
+  let maxJumpY = 0;
+  for (let i = 0; i < 40; i++) {
+    stepRunnerPhysics(jumpPhysics, 0.02);
+    maxJumpY = Math.max(maxJumpY, jumpPhysics.y);
+    assert.equal(
+      doesRunnerCollideWithObstacle(jumpPhysics.x, jumpPhysics.y, false, 1, 'bajaj_parked', 0),
+      true,
+    );
+  }
+  assert.ok(maxJumpY > 2.0);
+});
+
+test('power-up expiration cleanly terminates active effect', () => {
+  let state = activatePowerUp('buna_magnet', 5.0);
+  assert.equal(state.type, 'buna_magnet');
+  state = tickPowerUp(state, 3.0);
+  assert.equal(state.type, 'buna_magnet');
+  assert.equal(state.remaining, 2.0);
+  state = tickPowerUp(state, 2.5);
+  assert.equal(state.type, null);
+  assert.equal(state.remaining, 0);
+});
+
+test('idle emote threshold is 10s and avoids consecutive repeats', () => {
+  assert.equal(IDLE_EMOTE_THRESHOLD_SEC, 10);
+  let prev = pickNextIdleEmote(null);
+  for (let i = 0; i < 25; i++) {
+    const next = pickNextIdleEmote(prev);
+    assert.notEqual(next, prev);
+    prev = next;
+  }
+});
+
+test('flirty emotes stay within flirty set and avoid consecutive repeats', () => {
+  let prev = pickNextFlirtyEmote(null);
+  assert.ok(FLIRTY_EMOTES.includes(prev));
+  for (let i = 0; i < 25; i++) {
+    const next = pickNextFlirtyEmote(prev);
+    assert.ok(FLIRTY_EMOTES.includes(next));
+    assert.notEqual(next, prev);
+    prev = next;
+  }
+});
+
+test('missions gate strictly in infinite sets of 3 and award 3 Rekebots per completed set', () => {
+  // Set 1 should always be active initially and show exactly 3 missions
+  const initialSet = getActiveMissionSet([]);
+  assert.equal(initialSet.setNumber, 1);
+  assert.equal(initialSet.missions.length, 3);
+  assert.equal(SET_COMPLETION_REKEBOT_REWARD, 3);
+
+  // Finishing 2 of 3 missions in Set 1 awards NO set Rekebot bonus and NO mission Sini bonus
+  const partialSet1Profile = createDefaultProfile();
+  const run1 = applyRunToProfile(partialSet1Profile, {
+    distance: 2100,
+    multiplierLevel: 1,
+    coinsCollected: 105,
+    rekebotsCollected: 0, // Needs 1 to complete Set 1
+    powerupsCollected: 4, // Would satisfy Set 2 if unlocked
+    score: 580,
+    jumpsCount: 25, // Would satisfy Set 2 if unlocked
+    slidesCount: 15, // Would satisfy Set 2 if unlocked
+    speed: 20,
+    activePowerUp: { type: null, remaining: 0, duration: 0 },
+    hasShield: false,
+    funnyQuip: null,
+  });
+
+  assert.equal(run1.newlyCompletedMissions.length, 2);
+  assert.equal(run1.setCompleted, false);
+  assert.equal(run1.bonusRekebots, 0);
+  assert.equal(run1.updatedProfile.totalSini, 105);
+  assert.equal(run1.updatedProfile.totalRekebots, 0);
+  assert.equal(run1.updatedProfile.completedMissionIds.length, 2);
+  assert.equal(getMultiplierForCompletedMissions(run1.updatedProfile.completedMissionIds), 1);
+  // Still locked on Set 1 because Ceremony Host (1 Rekebot) is 0/1
+  assert.equal(getActiveMissionSet(run1.updatedProfile.completedMissionIds).setNumber, 1);
+  // Locked Set 2 stats did not accumulate while Set 1 was active
+  assert.equal(run1.updatedProfile.missionStats.totalJumps, 0);
+  assert.equal(run1.updatedProfile.missionStats.totalSlides, 0);
+
+  // Finishing the 3rd mission of Set 1 unlocks Set 2, awards +3 Rekebots, and resets missionStats fresh
+  const run2 = applyRunToProfile(run1.updatedProfile, {
+    distance: 100,
+    multiplierLevel: 1,
+    coinsCollected: 10,
+    rekebotsCollected: 1,
+    powerupsCollected: 0,
+    score: 100,
+    jumpsCount: 0,
+    slidesCount: 0,
+    speed: 20,
+    activePowerUp: { type: null, remaining: 0, duration: 0 },
+    hasShield: false,
+    funnyQuip: null,
+  });
+  assert.equal(run2.newlyCompletedMissions.length, 1);
+  assert.equal(run2.setCompleted, true);
+  assert.equal(run2.bonusRekebots, 3);
+  assert.equal(run2.updatedProfile.totalSini, 115); // Only run coins (105 + 10), no per-mission Sini
+  assert.equal(run2.updatedProfile.totalRekebots, 4); // 1 collected + 3 set reward
+  assert.equal(run2.updatedProfile.completedMissionIds.length, 3);
+  assert.equal(getMultiplierForCompletedMissions(run2.updatedProfile.completedMissionIds), 2);
+  assert.equal(getActiveMissionSet(run2.updatedProfile.completedMissionIds).setNumber, 2);
+  assert.equal(run2.updatedProfile.missionStats.totalDistance, 0);
+  assert.equal(run2.updatedProfile.missionStats.totalSini, 0);
+  assert.equal(run2.updatedProfile.missionStats.totalRekebots, 0);
+
+  // Completing all 9 base missions seamlessly unlocks Set 4 and scales forever
+  const baseDoneIds = MISSIONS.map((m) => m.id);
+  const set4 = getActiveMissionSet(baseDoneIds);
+  assert.equal(set4.setNumber, 4);
+  assert.equal(set4.missions.length, 3);
+  assert.equal(getMultiplierForCompletedMissions(baseDoneIds), 4);
+  assert.ok(set4.missions.every((m) => isValidMissionId(m.id)));
+
+  // Infinite sets continue escalating targets and multiplier keeps growing
+  const set6 = getMissionsForSet(6);
+  const set12 = getMissionsForSet(12);
+  assert.ok(set6[0].target > set4.missions[0].target);
+  assert.ok(set12[0].target > set6[0].target);
+  assert.ok(set12[2].target >= set4.missions[2].target);
+
+  const manyIds = [
+    ...baseDoneIds,
+    ...getMissionsForSet(4).map((m) => m.id),
+    ...getMissionsForSet(5).map((m) => m.id),
+    ...getMissionsForSet(6).map((m) => m.id),
+  ];
+  assert.equal(getActiveMissionSet(manyIds).setNumber, 7);
+  assert.equal(getMultiplierForCompletedMissions(manyIds), 7);
+});
+
+test('single run locked to one mission set never jumps into or spills stats into next set before game over', () => {
+  const freshProfile = createDefaultProfile();
+  const oversizedRun = {
+    distance: 4500, // exceeds Set 1 (2000m) and later sets
+    multiplierLevel: 1,
+    coinsCollected: 250, // exceeds Set 1 (100 sini)
+    rekebotsCollected: 4, // exceeds Set 1 (1 rekebot)
+    powerupsCollected: 12, // would finish Set 2 powerups
+    score: 12000,
+    jumpsCount: 40, // would finish Set 2 jumps
+    slidesCount: 30, // would finish Set 2 slides
+    speed: 24,
+    activePowerUp: { type: null, remaining: 0, duration: 0 },
+    hasShield: false,
+    funnyQuip: null,
+  };
+
+  // Evaluate locked to Set 1: only Set 1 completes, zero Set 2 stats carry over
+  const settled = applyRunToProfile(freshProfile, oversizedRun, 1);
+  assert.equal(settled.newlyCompletedMissions.length, 3);
+  assert.ok(settled.newlyCompletedMissions.every((m) => getMissionsForSet(1).some((s) => s.id === m.id)));
+  assert.equal(settled.setCompleted, true);
+  assert.equal(settled.bonusRekebots, 3);
+  assert.equal(settled.updatedProfile.completedMissionIds.length, 3);
+  assert.equal(getActiveMissionSet(settled.updatedProfile.completedMissionIds).setNumber, 2);
+  assert.equal(settled.updatedProfile.missionStats.totalDistance, 0);
+  assert.equal(settled.updatedProfile.missionStats.totalSini, 0);
+  assert.equal(settled.updatedProfile.missionStats.totalRekebots, 0);
+  assert.equal(settled.updatedProfile.missionStats.totalJumps, 0);
+  assert.equal(settled.updatedProfile.missionStats.totalSlides, 0);
+  assert.equal(settled.updatedProfile.missionStats.totalPowerups, 0);
+
+  // Re-evaluating the already-completed locked Set 1 never jumps to Set 2 or double-awards bonus
+  const repeat = applyRunToProfile(settled.updatedProfile, oversizedRun, 1);
+  assert.equal(repeat.newlyCompletedMissions.length, 0);
+  assert.equal(repeat.setCompleted, false);
+  assert.equal(repeat.bonusRekebots, 0);
+  assert.equal(repeat.updatedProfile.completedMissionIds.length, 3);
+  assert.equal(repeat.updatedProfile.missionStats.totalJumps, 0);
+  assert.equal(repeat.updatedProfile.missionStats.totalSlides, 0);
+  assert.equal(repeat.updatedProfile.missionStats.totalPowerups, 0);
+});
+
+test('auntie starts in camera frame, slowly gets outpaced, surges on unshielded hit, and catches on second hit', () => {
+  const pursuit = createInitialAuntiePursuit(0);
+  assert.equal(pursuit.z, AUNTIE_CLOSE_Z);
+  // Early hit within initial chase window catches runner immediately
+  assert.equal(resolveUnshieldedObstacleHit({ ...pursuit }), 'gameover');
+
+  // After ~5 seconds of clean running, Auntie is outpaced behind camera frame (z > 4.15)
+  for (let i = 0; i < 160; i++) {
+    stepAuntiePursuit(pursuit, 0, i * 0.05, 0.05);
+  }
+  assert.ok(pursuit.z > 7.5 && pursuit.z <= AUNTIE_OUTPACED_Z);
+
+  // Hitting an obstacle without shield while Auntie is outpaced causes her to surge closer into frame
+  const hitResult = resolveUnshieldedObstacleHit(pursuit);
+  assert.equal(hitResult, 'surge');
+  for (let i = 0; i < 40; i++) {
+    stepAuntiePursuit(pursuit, 0, 8 + i * 0.05, 0.05);
+  }
+  assert.ok(pursuit.z < 3.0);
+
+  // Hitting another obstacle while she is surging close triggers gameover
+  assert.equal(resolveUnshieldedObstacleHit(pursuit), 'gameover');
+});
+
+test('rekebots spawn high in the air, follow multiplier distance intervals, and require jumping', () => {
+  assert.ok(REKEBOT_AIR_Y >= 2.4);
+  assert.equal(getRekebotSpawnIntervalMeters(1), 1000);
+  assert.equal(getRekebotSpawnIntervalMeters(2), 950);
+  assert.equal(getRekebotSpawnIntervalMeters(3), 900);
+  assert.equal(getRekebotSpawnIntervalMeters(16), 250);
+  assert.equal(getRekebotSpawnIntervalMeters(17), 200);
+  assert.equal(getRekebotSpawnIntervalMeters(30), 200);
+
+  // Random chunks without explicit Rekebot flag never spawn Rekebots
+  for (let i = 0; i < 100; i++) {
+    const p = generateTrackPattern(i * 25, Math.random, false);
+    assert.equal(p.collectibles.some((c) => c.kind === 'rekebot'), false);
+  }
+  // Scheduled Rekebot chunks always include 1 airborne Rekebot
+  const scheduled = generateTrackPattern(1000, Math.random, true);
+  const rek = scheduled.collectibles.find((c) => c.kind === 'rekebot');
+  assert.ok(rek && rek.y === REKEBOT_AIR_Y);
+
+  // Running on the ground underneath a Rekebot never collects it
+  assert.equal(canCollectItem('rekebot', 0, false, REKEBOT_AIR_Y, 0, 0), false);
+  // Jumping up into range collects the high Rekebot
+  assert.equal(canCollectItem('rekebot', 1.85, true, REKEBOT_AIR_Y, 0.1, 0.1), true);
+  // Grounded Sini cups are still collectible while running
+  assert.equal(canCollectItem('sini', 0, false, 0.72, 0.1, 0.1), true);
+});
+
+test('runner character unlock costs match configured prices', () => {
+  const byId = Object.fromEntries(RUNNER_CHARACTERS.map((c) => [c.id, c.costSini]));
+  assert.equal(byId.abebe, 0);
+  assert.equal(byId.selam, 2000);
+  assert.equal(byId.dawit, 4500);
+});
+
+test('six-state runner transitions handle ease-out dodge, landing squash, fast-drop roll, and stumble recovery', () => {
+  const s = createInitialRunnerPhysics();
+
+  // Lateral dodge: deterministic 6-10 frame ease-out with settle overshoot tail
+  assert.equal(shiftLane(s, 1), true);
+  assert.equal(s.dodgeDir, 1);
+  assert.equal(s.dodgeElapsed, 0);
+  stepRunnerPhysics(s, DODGE_DURATION * 0.5);
+  assert.ok(s.x > LANE_POSITIONS[1] && s.x < LANE_POSITIONS[2]);
+  // Ease-out travels > 75% of the distance by halfway through
+  assert.ok(s.x / LANE_POSITIONS[2] > 0.75);
+  stepRunnerPhysics(s, DODGE_DURATION * 0.5);
+  assert.equal(s.x, LANE_POSITIONS[2]);
+  assert.equal(s.dodgeSettleTimer, DODGE_SETTLE_DURATION);
+  stepRunnerPhysics(s, DODGE_SETTLE_DURATION);
+  assert.equal(s.dodgeDir, 0);
+
+  // Jump -> landing squash recovery
+  assert.equal(triggerJump(s), true);
+  assert.equal(s.jumpElapsed, 0);
+  stepRunnerPhysics(s, 0.05);
+  assert.ok(s.y > 0.4);
+  assert.ok(s.jumpElapsed > 0);
+  // Step until landing
+  let landed = false;
+  for (let i = 0; i < 60 && !landed; i++) {
+    landed = stepRunnerPhysics(s, 1 / 60).landed;
+  }
+  assert.equal(landed, true);
+  assert.ok(s.landRecoveryTimer > 0 && s.landRecoveryTimer <= LAND_RECOVERY_DURATION);
+
+  // Airborne fast-drop cancels jump straight into full 360-degree roll on landing
+  assert.equal(triggerJump(s), true);
+  stepRunnerPhysics(s, 0.1);
+  assert.equal(triggerSlide(s), false);
+  assert.equal(s.fastDropping, true);
+  let slid = false;
+  for (let i = 0; i < 40 && !slid; i++) {
+    slid = stepRunnerPhysics(s, 1 / 60).slidFromBuffer;
+  }
+  assert.equal(slid, true);
+  assert.equal(s.fastDropping, false);
+  assert.equal(s.isSliding, true);
+  assert.ok(s.slideTimer > 0 && s.slideTimer <= SLIDE_DURATION);
+  assert.equal(stepRunnerPhysics(s, SLIDE_DURATION).rollEnded, true);
+  assert.equal(s.isSliding, false);
+
+  // Stumble trigger stores contact side and recovers cleanly
+  triggerStumble(s, -1);
+  assert.equal(s.stumbleSide, -1);
+  assert.equal(s.stumbleTimer, STUMBLE_DURATION);
+  stepRunnerPhysics(s, STUMBLE_DURATION);
+  assert.equal(s.stumbleTimer, 0);
+});
+
+test('bajaj hits resolve Nitro phase-through, Teff Shield block, instant gameover, and 4 crash scenarios', () => {
+  // Outcome matrix
+  assert.equal(resolveBajajHitOutcome(true, false), 'phase_through');
+  assert.equal(resolveBajajHitOutcome(true, true), 'phase_through');
+  assert.equal(resolveBajajHitOutcome(false, true), 'shield_block');
+  assert.equal(resolveBajajHitOutcome(false, false), 'instant_gameover');
+
+  // 1. Frontal head-on crash
+  assert.deepEqual(
+    classifyBajajCrashScenario({
+      runnerX: 0,
+      runnerY: 0,
+      bajajX: 0,
+      isJumping: false,
+      isSliding: false,
+      fastDropping: false,
+      dodgeDir: 0,
+      laneVelocity: 0,
+    }),
+    { scenario: 'frontal', side: 1 },
+  );
+
+  // 2. Side-swipe lane-dodge crash (pushed away from Bajaj center)
+  assert.deepEqual(
+    classifyBajajCrashScenario({
+      runnerX: -0.65,
+      runnerY: 0,
+      bajajX: 0,
+      isJumping: false,
+      isSliding: false,
+      fastDropping: false,
+      dodgeDir: 1,
+      laneVelocity: 9.5,
+    }),
+    { scenario: 'side', side: -1 },
+  );
+
+  // 3. Mid-jump airborne windshield/roof crash
+  assert.deepEqual(
+    classifyBajajCrashScenario({
+      runnerX: 0.4,
+      runnerY: 1.2,
+      bajajX: 0,
+      isJumping: true,
+      isSliding: false,
+      fastDropping: false,
+      dodgeDir: 0,
+      laneVelocity: 0,
+    }),
+    { scenario: 'airborne', side: 1 },
+  );
+
+  // 4. Low slide/fast-drop crash takes highest priority
+  assert.deepEqual(
+    classifyBajajCrashScenario({
+      runnerX: 0.25,
+      runnerY: 0.6,
+      bajajX: 0,
+      isJumping: true,
+      isSliding: false,
+      fastDropping: true,
+      dodgeDir: 1,
+      laneVelocity: 8,
+    }),
+    { scenario: 'slide', side: 1 },
+  );
+});
+
+test('auntie dodges tall hazards, jumps carts, slides arches, fast-drops, and safely mirrors runner moves', () => {
+  // 1. Parked Bajaj ahead in center lane -> Auntie banks to an open safe lane
+  const a1 = createInitialAuntiePursuit(0);
+  a1.x = 0;
+  a1.lane = 1;
+  a1.targetX = 0;
+  stepAuntiePursuit(
+    a1,
+    0,
+    0.1,
+    0.05,
+    [
+      { lane: 1, x: LANE_POSITIONS[1], z: a1.z - 2.2, kind: 'bajaj_parked' },
+      { lane: 0, x: LANE_POSITIONS[0], z: a1.z - 2.4, kind: 'stacked_burlap' },
+    ],
+    18,
+  );
+  assert.equal(a1.dodgeDir, 1);
+  assert.equal(a1.lane, 2); // only open lane when center & left are blocked
+  assert.equal(a1.mood, 'dodge');
+
+  // 2. Market cart ahead -> Auntie jumps cleanly
+  const a2 = createInitialAuntiePursuit(0);
+  a2.x = 0;
+  stepAuntiePursuit(
+    a2,
+    0,
+    0.1,
+    0.05,
+    [{ lane: 1, x: 0, z: a2.z - 2.0, kind: 'market_cart' }],
+    16,
+  );
+  assert.equal(a2.isJumping, true);
+  assert.equal(a2.mood, 'jump');
+  assert.ok(a2.y > 0);
+
+  // 3. Overhead woven arch while airborne -> Auntie fast-drops and transitions into low slide on landing
+  stepAuntiePursuit(
+    a2,
+    0,
+    0.2,
+    0.016,
+    [{ lane: 1, x: 0, z: a2.z - 1.5, kind: 'woven_arch' }],
+    16,
+  );
+  assert.equal(a2.fastDropping, true);
+  assert.equal(a2.mood, 'slide');
+  for (let i = 0; i < 30 && a2.isJumping; i++) {
+    stepAuntiePursuit(a2, 0, 0.25 + i * 0.016, 0.016, [], 16);
+  }
+  assert.equal(a2.isJumping, false);
+  assert.equal(a2.isSliding, true);
+  assert.equal(a2.mood, 'slide');
+
+  // 4. Delayed player mirroring fires after delay on open road
+  const a3 = createInitialAuntiePursuit(0);
+  queueAuntieMirroredAction(a3, 'jump', 1.0);
+  stepAuntiePursuit(a3, 0, 1.05, 0.05, [], 15);
+  assert.equal(a3.isJumping, false);
+  stepAuntiePursuit(a3, 0, 1.0 + AUNTIE_MIRROR_DELAY_SEC + 0.01, 0.02, [], 15);
+  assert.equal(a3.isJumping, true);
+
+  // 5. Mirroring into a tall Bajaj is blocked for safety
+  const a4 = createInitialAuntiePursuit(0);
+  a4.x = 0;
+  a4.lane = 1;
+  queueAuntieMirroredAction(a4, 'lane_right', 1.0);
+  stepAuntiePursuit(
+    a4,
+    0,
+    1.0 + AUNTIE_MIRROR_DELAY_SEC + 0.02,
+    0.02,
+    [{ lane: 2, x: LANE_POSITIONS[2], z: a4.z - 1.5, kind: 'bajaj_parked' }],
+    15,
+  );
+  assert.notEqual(a4.lane, 2);
+});
+
+test('sini collectible pipeline covers idle wave/shadow, expanded collider, pop, magnet unlatch+pull, and Bezier HUD convergence', () => {
+  // 1. Spin rate strictly inside 180-270 deg/sec, consecutive phase shift creates rolling wave, high Sini shrinks shadow
+  assert.ok(SINI_SPIN_SPEED_RAD >= Math.PI && SINI_SPIN_SPEED_RAD <= Math.PI * 1.5);
+  const lowA = computeSiniIdlePose(0.72, 1.0, 0.0, 0.016);
+  const lowB = computeSiniIdlePose(0.72, 1.0, 1.4, 0.016);
+  assert.notEqual(lowA.bobOffset, lowB.bobOffset);
+  const highArc = computeSiniIdlePose(2.15, 1.0, 0.0, 0.016);
+  assert.ok(highArc.shadowScale < lowA.shadowScale);
+  assert.ok(highArc.shadowOpacity < lowA.shadowOpacity);
+
+  // 2. Expanded forgiving collider captures edge grazing Sini without loosening Rekebot jump rule
+  assert.equal(canCollectItem('sini', 0, false, 0.72, 1.15, 1.25), true);
+  assert.equal(canCollectItem('rekebot', 0, false, 2.55, 0, 0), false);
+
+  // 3. Contact scale pop peaks near 1.25x mid-pop
+  assert.ok(evaluateSiniPopScale(0.55) >= 1.24 && evaluateSiniPopScale(0.55) <= 1.26);
+
+  // 4. Buna Magnet: outward unlatch kick first, then aggressive ease-in acceleration with tilt toward runner
+  const unlatch = stepSiniMagnetMotion({
+    x: 2.2,
+    y: 0.72,
+    z: -4.0,
+    unlatchDirX: 1,
+    unlatchDirY: 0.5,
+    unlatchDirZ: -0.5,
+    magnetElapsed: 0.02,
+    targetX: 0,
+    targetY: 0.88,
+    targetZ: 0,
+    dt: 0.016,
+  });
+  assert.ok(unlatch.x > 2.2 && unlatch.y > 0.72); // outward/upward unlatch anticipation
+  assert.equal(unlatch.arrived, false);
+
+  const whip = stepSiniMagnetMotion({
+    x: 2.2,
+    y: 0.9,
+    z: -2.0,
+    unlatchDirX: 1,
+    unlatchDirY: 0.5,
+    unlatchDirZ: -0.5,
+    magnetElapsed: SINI_MAGNET_UNLATCH_DURATION + 0.16,
+    targetX: -2.2,
+    targetY: 1.5,
+    targetZ: 0,
+    dt: 0.032,
+  });
+  assert.ok(whip.x < 2.2 && whip.z > -2.0);
+  assert.ok(Math.abs(whip.tiltZ) > 0.1);
+  assert.ok(whip.spinSpeedMultiplier > 2.5);
+
+  // 5. Quadratic Bezier HUD flight bows outward/downward first, then lands cleanly at top-left HUD icon
+  const start = evaluateSiniFlightBezier(200, 520, 40, 68, 0, 1, 400, 800);
+  const mid = evaluateSiniFlightBezier(200, 520, 40, 68, 0.25, 1, 400, 800);
+  const end = evaluateSiniFlightBezier(200, 520, 40, 68, 1, 1, 400, 800);
+  assert.ok(mid.x > start.x || mid.y > 420); // curved bow rather than straight diagonal snap
+  assert.ok(Math.hypot(end.x - 40, end.y - 68) < 0.01);
+  assert.ok(end.scale < mid.scale && mid.scale < start.scale);
+});
+
+test('shield and nitro power-ups spawn high in the air and require jumping to collect', () => {
+  assert.ok(POWERUP_AIR_Y >= 2.4);
+  assert.equal(getPowerUpSpawnY('teff_shield'), POWERUP_AIR_Y);
+  assert.equal(getPowerUpSpawnY('jebena_boost'), POWERUP_AIR_Y);
+  assert.equal(getPowerUpSpawnY('buna_magnet'), POWERUP_GROUND_Y);
+
+  // Ground running never collects airborne Shield or Nitro
+  assert.equal(canCollectItem('powerup', 0, false, POWERUP_AIR_Y, 0, 0, 'teff_shield'), false);
+  assert.equal(canCollectItem('powerup', 0, false, POWERUP_AIR_Y, 0, 0, 'jebena_boost'), false);
+  // Jumping up into range collects both airborne Shield and Nitro cleanly
+  assert.equal(canCollectItem('powerup', 1.85, true, POWERUP_AIR_Y, 0.1, 0.1, 'teff_shield'), true);
+  assert.equal(canCollectItem('powerup', 1.85, true, POWERUP_AIR_Y, 0.1, 0.1, 'jebena_boost'), true);
+  // Magnet stays grounded and collectible without jumping
+  assert.equal(canCollectItem('powerup', 0, false, POWERUP_GROUND_Y, 0.1, 0.1, 'buna_magnet'), true);
+
+  // Pattern generator places spawned Shield & Nitro at POWERUP_AIR_Y and Magnet at POWERUP_GROUND_Y
+  let seenAirPowerup = false;
+  for (let i = 0; i < 400; i++) {
+    const p = generateTrackPattern(i * 25, Math.random, false);
+    for (const c of p.collectibles) {
+      if (c.kind === 'powerup' && (c.powerUpType === 'teff_shield' || c.powerUpType === 'jebena_boost')) {
+        assert.equal(c.y, POWERUP_AIR_Y);
+        seenAirPowerup = true;
+      } else if (c.kind === 'powerup' && c.powerUpType === 'buna_magnet') {
+        assert.equal(c.y, POWERUP_GROUND_Y);
+      }
+    }
+  }
+  assert.equal(seenAirPowerup, true);
+});
+
+test('speed increases smoothly by 10% every 1 minute of running with no upper limit', () => {
+  const s0 = getSpeedForRunTime(0);
+  const s1m = getSpeedForRunTime(60);
+  const s2m = getSpeedForRunTime(120);
+  const s3m = getSpeedForRunTime(180);
+  const s15m = getSpeedForRunTime(900);
+  const s25m = getSpeedForRunTime(1500);
+
+  assert.ok(Math.abs(s1m / s0 - 1.1) < 1e-6);
+  assert.ok(Math.abs(s2m / s1m - 1.1) < 1e-6);
+  assert.ok(Math.abs(s3m / s2m - 1.1) < 1e-6);
+  assert.ok(s15m > 50);
+  assert.ok(s25m > s15m);
+});
+
+test('track patterns reduce Sini spawn by 50%, keeping straight 3-5 streaks and 1m-3m bridges', () => {
+  let sawGapBridge = false;
+  let sawZeroSiniChunk = false;
+  let totalSinis = 0;
+  const sampleCount = 500;
+  const observedBridgeSteps = new Set<number>();
+
+  for (let i = 0; i < sampleCount; i++) {
+    const pattern = generateTrackPattern(i * 20);
+    const sinis = pattern.collectibles
+      .filter((c) => c.kind === 'sini')
+      .sort((a, b) => b.zOffset - a.zOffset);
+    totalSinis += sinis.length;
+
+    if (sinis.length === 0) {
+      sawZeroSiniChunk = true;
+      continue;
+    }
+
+    const primaryStreak = sinis.filter((s) => s.zOffset >= -6.5);
+    const bridgeStreak = sinis.filter((s) => s.zOffset < -7.5);
+
+    if (primaryStreak.length > 0) {
+      assert.ok(
+        primaryStreak.length >= SINI_MIN_STREAK && primaryStreak.length <= SINI_MAX_STREAK,
+        `Expected 3-5 primary Sini, got ${primaryStreak.length}`,
+      );
+      const lane0 = primaryStreak[0].lane;
+      for (let k = 0; k < primaryStreak.length; k++) {
+        assert.equal(primaryStreak[k].x, undefined);
+        assert.equal(primaryStreak[k].lane, lane0);
+        if (k > 0) {
+          const dz = Math.abs(primaryStreak[k - 1].zOffset - primaryStreak[k].zOffset);
+          assert.ok(Math.abs(dz - SINI_ROW_SPACING) < 0.01);
+        }
+      }
+    }
+
+    if (bridgeStreak.length > 0) {
+      sawGapBridge = true;
+      assert.ok(
+        bridgeStreak.length >= SINI_MIN_STREAK && bridgeStreak.length <= SINI_MAX_STREAK,
+        `Expected 3-5 bridge Sini, got ${bridgeStreak.length}`,
+      );
+      const bridgeLane = bridgeStreak[0].lane;
+      for (let k = 0; k < bridgeStreak.length; k++) {
+        assert.equal(bridgeStreak[k].x, undefined);
+        assert.equal(bridgeStreak[k].lane, bridgeLane);
+        if (k > 0) {
+          const dz = Math.abs(bridgeStreak[k - 1].zOffset - bridgeStreak[k].zOffset);
+          assert.ok(
+            dz >= SINI_BRIDGE_MIN_SPACING - 0.001 && dz <= SINI_BRIDGE_MAX_SPACING + 0.001,
+            `Expected 1m-3m bridge Sini spacing, got ${dz}`,
+          );
+          observedBridgeSteps.add(Math.round(dz * 10));
+        }
+      }
+    }
+
+    for (const s of sinis) {
+      const sx = s.x ?? LANE_POSITIONS[s.lane];
+      for (const obs of pattern.obstacles) {
+        if (obs.kind === 'bajaj_parked' || obs.kind === 'stacked_burlap') {
+          const ox = LANE_POSITIONS[obs.lane];
+          if (Math.abs(s.zOffset - obs.zOffset) < 1.5) {
+            assert.ok(Math.abs(sx - ox) > 1.8, 'Sini spawned inside a tall obstacle');
+          }
+        }
+      }
+    }
+  }
+
+  // Average Sini per chunk should reflect +10% increase (~2.0 to 3.4 vs ~2.4 previously)
+  const avgPerChunk = totalSinis / sampleCount;
+  assert.ok(avgPerChunk >= 2.0 && avgPerChunk <= 3.4, `Unexpected avg Sini/chunk: ${avgPerChunk}`);
+  assert.equal(sawGapBridge, true);
+  assert.equal(sawZeroSiniChunk, true);
+  assert.ok(observedBridgeSteps.size >= 6, 'Bridge spacing should vary randomly across 1m-3m');
+
+  // Verify obstacle-aware bridge spacing adapts between tall recovery vs jump/slide momentum
+  const tallStep = computeBridgeSiniSpacing(
+    [{ lane: 0, kind: 'bajaj_parked', zOffset: 0 }],
+    16,
+    4,
+    () => 0.5,
+  );
+  const cartStep = computeBridgeSiniSpacing(
+    [{ lane: 0, kind: 'market_cart', zOffset: 0 }],
+    16,
+    4,
+    () => 0.5,
+  );
+  assert.ok(tallStep > cartStep);
+  assert.ok(tallStep >= 1.75 && tallStep <= 3.0);
+  assert.ok(cartStep >= 1.2 && cartStep <= 2.45);
+});
+
+test('game difficulty escalates every 2 minutes while guaranteeing passability and reaction window', () => {
+  assert.equal(getDifficultyTierForRunTime(0), 0);
+  assert.equal(getDifficultyTierForRunTime(119), 0);
+  assert.equal(getDifficultyTierForRunTime(120), 1);
+  assert.equal(getDifficultyTierForRunTime(240), 2);
+  assert.equal(getDifficultyTierForRunTime(360), 3);
+
+  // Spacing tightens cleanly at higher 2-minute tiers while preserving >= 1.05s reaction gap
+  const s0 = getSpeedForRunTime(0);
+  const gapTier0 = getObstacleSpacingForSpeed(s0, 0, 0);
+  const gapTier2 = getObstacleSpacingForSpeed(s0, 0, 240);
+  assert.ok(gapTier2 < gapTier0);
+  assert.ok(gapTier2 / s0 >= 1.049);
+
+  let obsCountTier0 = 0;
+  let obsCountTier3 = 0;
+  let sawThreeLaneGauntlet = false;
+  for (let i = 0; i < 300; i++) {
+    const p0 = generateTrackPattern(200, Math.random, false, s0, 0);
+    const p3 = generateTrackPattern(200, Math.random, false, getSpeedForRunTime(360), 360);
+    assert.equal(isPatternPassable(p0.obstacles), true);
+    assert.equal(isPatternPassable(p3.obstacles), true);
+    obsCountTier0 += p0.obstacles.length;
+    obsCountTier3 += p3.obstacles.length;
+    if (p3.obstacles.length === 3) {
+      sawThreeLaneGauntlet = true;
+    }
+    // No Sini inside tall obstacles even in 3-lane gauntlets
+    for (const s of p3.collectibles.filter((c) => c.kind === 'sini')) {
+      for (const obs of p3.obstacles) {
+        if ((obs.kind === 'bajaj_parked' || obs.kind === 'stacked_burlap') && Math.abs(s.zOffset - obs.zOffset) < 1.5) {
+          assert.notEqual(s.lane, obs.lane);
+        }
+      }
+    }
+  }
+  assert.ok(obsCountTier3 > obsCountTier0);
+  assert.equal(sawThreeLaneGauntlet, true);
+});
+
+test('power-up durations scale correctly per upgrade level up to level 5', () => {
+  assert.equal(getPowerUpDuration('buna_magnet', 0), 8.0);
+  assert.equal(getPowerUpDuration('buna_magnet', 1), 13.0);
+  assert.equal(getPowerUpDuration('buna_magnet', 5), 33.0);
+  // Clamping
+  assert.equal(getPowerUpDuration('buna_magnet', -1), 8.0);
+  assert.equal(getPowerUpDuration('buna_magnet', 10), 33.0);
+
+  assert.equal(getPowerUpDuration('jebena_boost', 0), 5.5);
+  assert.equal(getPowerUpDuration('jebena_boost', 1), 10.5);
+  assert.equal(getPowerUpDuration('jebena_boost', 5), 30.5);
+
+  assert.equal(getPowerUpDuration('teff_shield', 0), 10.0);
+  assert.equal(getPowerUpDuration('teff_shield', 1), 15.0);
+  assert.equal(getPowerUpDuration('teff_shield', 5), 35.0);
+});
+
+test('power-up upgrade costs follow calibrated tier costs and cap at max level', () => {
+  assert.equal(getPowerUpUpgradeCost(0), 250);
+  assert.equal(getPowerUpUpgradeCost(1), 500);
+  assert.equal(getPowerUpUpgradeCost(2), 1000);
+  assert.equal(getPowerUpUpgradeCost(3), 2000);
+  assert.equal(getPowerUpUpgradeCost(4), 4000);
+  assert.equal(getPowerUpUpgradeCost(5), null);
+  assert.equal(getPowerUpUpgradeCost(6), null);
+});
+
+test('upgradePowerUp service enforces balances, deducts costs, and increments levels', () => {
+  let profile = createDefaultProfile('test_user', 'Tester');
+  profile.totalSini = 700;
+
+  // Level 0 -> 1 costs 250
+  const step1 = upgradePowerUp(profile, 'buna_magnet');
+  assert.equal(step1.success, true);
+  assert.equal(step1.updatedProfile.powerUpLevels.buna_magnet, 1);
+  assert.equal(step1.updatedProfile.totalSini, 450);
+
+  // Level 1 -> 2 costs 500 (balance 450 is insufficient)
+  const step2 = upgradePowerUp(step1.updatedProfile, 'buna_magnet');
+  assert.equal(step2.success, false);
+  assert.equal(step2.updatedProfile.powerUpLevels.buna_magnet, 1);
+  assert.equal(step2.updatedProfile.totalSini, 450);
+
+  // With enough Sini, upgrade further
+  profile = { ...step1.updatedProfile, totalSini: 10000 };
+  const step3 = upgradePowerUp(profile, 'buna_magnet'); // to 2
+  const step4 = upgradePowerUp(step3.updatedProfile, 'buna_magnet'); // to 3
+  const step5 = upgradePowerUp(step4.updatedProfile, 'buna_magnet'); // to 4
+  const step6 = upgradePowerUp(step5.updatedProfile, 'buna_magnet'); // to 5 (max)
+  assert.equal(step6.updatedProfile.powerUpLevels.buna_magnet, 5);
+
+  // Trying to upgrade past max level returns failure
+  const stepMax = upgradePowerUp(step6.updatedProfile, 'buna_magnet');
+  assert.equal(stepMax.success, false);
+  assert.equal(stepMax.updatedProfile.powerUpLevels.buna_magnet, 5);
+});
+
+test('surprise box costs 300 Sini and generates only 1-3 Rekebots or 300-1000 Sini in steps of 100 with higher gifts rarer', () => {
+  assert.equal(SURPRISE_BOX_COST_SINI, 300);
+
+  const allowedSiniAmounts = new Set([300, 400, 500, 600, 700, 800, 900, 1000]);
+  const allowedRekebotAmounts = new Set([1, 2, 3]);
+
+  const siniCounts: Record<number, number> = {};
+  const rekebotCounts: Record<number, number> = {};
+
+  for (let i = 0; i < 2000; i++) {
+    const reward = rollSurpriseBoxReward();
+    if (reward.type === 'sini') {
+      assert.ok(allowedSiniAmounts.has(reward.amount), `Invalid Sini amount: ${reward.amount}`);
+      assert.equal(reward.amount % 100, 0, `Sini amount not in 100 gap: ${reward.amount}`);
+      siniCounts[reward.amount] = (siniCounts[reward.amount] ?? 0) + 1;
+    } else {
+      assert.ok(allowedRekebotAmounts.has(reward.amount), `Invalid Rekebot amount: ${reward.amount}`);
+      rekebotCounts[reward.amount] = (rekebotCounts[reward.amount] ?? 0) + 1;
+    }
+  }
+
+  // Higher gifts are rarer:
+  // 300/400 Sini should be substantially more common than 1000 Sini
+  assert.ok((siniCounts[300] ?? 0) > (siniCounts[1000] ?? 0));
+  assert.ok((siniCounts[400] ?? 0) > (siniCounts[900] ?? 0));
+  // 1 Rekebot should be more common than 3 Rekebots
+  assert.ok((rekebotCounts[1] ?? 0) > (rekebotCounts[3] ?? 0));
+});
+
+test('purchaseSurpriseBox service deducts 300 Sini and deposits reward', () => {
+  const poorProfile = createDefaultProfile('p1', 'Poor Runner');
+  poorProfile.totalSini = 200;
+  const failRes = purchaseSurpriseBox(poorProfile);
+  assert.equal(failRes.success, false);
+  assert.equal(failRes.updatedProfile.totalSini, 200);
+
+  const richProfile = createDefaultProfile('p2', 'Rich Runner');
+  richProfile.totalSini = 1000;
+  richProfile.totalRekebots = 5;
+
+  // Deterministic mock reward test with predictable rng
+  // First entry in SURPRISE_BOX_LOOT_TABLE is 300 Sini (weight 26 out of 100, so rng = 0.05 rolls 300 Sini)
+  const roll300 = purchaseSurpriseBox(richProfile, () => 0.05);
+  assert.equal(roll300.success, true);
+  assert.equal(roll300.reward?.type, 'sini');
+  assert.equal(roll300.reward?.amount, 300);
+  // Net change: -300 + 300 = 1000
+  assert.equal(roll300.updatedProfile.totalSini, 1000);
+
+  // Roll Rekebot reward (3 Rekebots is in the final range 99.0 to 100.0, e.g. rng = 0.999)
+  const rollRekebot = purchaseSurpriseBox(richProfile, () => 0.999);
+  assert.equal(rollRekebot.success, true);
+  assert.equal(rollRekebot.reward?.type, 'rekebot');
+  assert.equal(rollRekebot.reward?.amount, 3);
+  // Net change: -300 Sini, +3 Rekebots -> 700 Sini, 8 Rekebots
+  assert.equal(rollRekebot.updatedProfile.totalSini, 700);
+  assert.equal(rollRekebot.updatedProfile.totalRekebots, 8);
+});
