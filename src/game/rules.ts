@@ -38,10 +38,8 @@ export const REKEBOT_BASE_INTERVAL_METERS = 1000;
 export const REKEBOT_INTERVAL_STEP_METERS = 50;
 export const REKEBOT_MIN_INTERVAL_METERS = 200;
 
-export function getPowerUpSpawnY(type: PowerUpType): number {
-  return type === 'teff_shield' || type === 'jebena_boost'
-    ? POWERUP_AIR_Y
-    : POWERUP_GROUND_Y;
+export function getPowerUpSpawnY(_type: PowerUpType): number {
+  return POWERUP_AIR_Y;
 }
 
 export function getRekebotSpawnIntervalMeters(multiplierLevel: number): number {
@@ -122,7 +120,7 @@ export function rollSurpriseBoxReward(rng: () => number = Math.random): Surprise
 
 export const POWERUP_LABELS: Record<PowerUpType, { title: string; subtitle: string }> = {
   buna_magnet: {
-    title: 'Buna Magnet',
+    title: 'Magnet Tena Adam',
     subtitle: 'Draws nearby ሲኒ & Rekebots',
   },
   jebena_boost: {
@@ -1274,9 +1272,7 @@ export function canCollectItem(
   const maxDy = kind === 'sini' ? 1.28 : 1.15;
   if (dx >= maxDx || dz >= maxDz) return false;
   const requiresJump =
-    kind === 'rekebot' ||
-    (kind === 'powerup' &&
-      (powerUpType === 'teff_shield' || powerUpType === 'jebena_boost' || itemY >= 2.0));
+    kind === 'rekebot' || kind === 'powerup' || itemY >= 2.0;
   if (requiresJump && !isJumping && runnerY < 0.3) {
     return false;
   }

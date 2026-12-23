@@ -110,16 +110,80 @@ export function PowerUpSvgIcon({
 }) {
   if (type === 'buna_magnet') {
     return (
-      <svg viewBox="0 0 24 24" className={className} aria-hidden="true">
+      <svg
+        viewBox="0 0 24 24"
+        className={`${className} drop-shadow-[0_0_4px_rgba(250,204,21,0.65)]`}
+        aria-hidden="true"
+      >
+        {/* Subtle warm golden aura glow */}
+        <circle cx="12" cy="11.5" r="8.5" fill="#fde047" opacity="0.18" />
+
+        {/* Central green stem + side shoots with thin gold stroke outline */}
         <path
-          d="M6 5v7a6 6 0 0 0 12 0V5"
+          d="M12 20.5V7.8M12 15.8L7.4 11.4M12 13.6L16.6 9.8"
           fill="none"
-          stroke="#ea580c"
-          strokeWidth="4"
+          stroke="#facc15"
+          strokeWidth="2.8"
           strokeLinecap="round"
+          strokeLinejoin="round"
         />
-        <rect x="4" y="4" width="4" height="3.5" rx="0.8" fill="#e2e8f0" />
-        <rect x="16" y="4" width="4" height="3.5" rx="0.8" fill="#e2e8f0" />
+        <path
+          d="M12 20.5V7.8M12 15.8L7.4 11.4M12 13.6L16.6 9.8"
+          fill="none"
+          stroke="#65a34e"
+          strokeWidth="1.5"
+          strokeLinecap="round"
+          strokeLinejoin="round"
+        />
+
+        {/* Compound glaucous blue-green Tena Adam leaflets with thin gold outline */}
+        <path
+          d="M12 13.2C9.5 11.7 7.1 11.6 5.2 13.2C6.4 15.2 9.1 15.2 12 13.2Z"
+          fill="#6fa58f"
+          stroke="#facc15"
+          strokeWidth="0.7"
+          strokeLinejoin="round"
+        />
+        <path
+          d="M12 13.2C14.5 11.7 16.9 11.6 18.8 13.2C17.6 15.2 14.9 15.2 12 13.2Z"
+          fill="#6fa58f"
+          stroke="#facc15"
+          strokeWidth="0.7"
+          strokeLinejoin="round"
+        />
+        <path
+          d="M10.4 11.4C8.4 9.2 6.8 8.3 4.8 8.9C5.5 11.1 7.6 12.1 10.4 11.4Z"
+          fill="#7fb49e"
+          stroke="#facc15"
+          strokeWidth="0.7"
+          strokeLinejoin="round"
+        />
+        <path
+          d="M13.6 10.8C15.6 8.6 17.2 7.7 19.2 8.3C18.5 10.5 16.4 11.5 13.6 10.8Z"
+          fill="#7fb49e"
+          stroke="#facc15"
+          strokeWidth="0.7"
+          strokeLinejoin="round"
+        />
+        <path
+          d="M12 10.2C9.6 8.4 9.2 6.2 10.7 4.7C12.2 6 12.8 8 12 10.2Z"
+          fill="#8fbe86"
+          stroke="#facc15"
+          strokeWidth="0.7"
+          strokeLinejoin="round"
+        />
+        <path
+          d="M12 10.2C14.4 8.4 14.8 6.2 13.3 4.7C11.8 6 11.2 8 12 10.2Z"
+          fill="#8fbe86"
+          stroke="#facc15"
+          strokeWidth="0.7"
+          strokeLinejoin="round"
+        />
+
+        {/* Delicate chartreuse-gold Tena Adam blossom crown */}
+        <circle cx="12" cy="4.4" r="1.55" fill="#fde047" stroke="#facc15" strokeWidth="0.55" />
+        <circle cx="9.6" cy="5.8" r="1.05" fill="#e5d94c" stroke="#facc15" strokeWidth="0.45" />
+        <circle cx="14.4" cy="5.8" r="1.05" fill="#e5d94c" stroke="#facc15" strokeWidth="0.45" />
       </svg>
     );
   }

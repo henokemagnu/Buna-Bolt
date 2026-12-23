@@ -648,31 +648,29 @@ test('sini collectible pipeline covers idle wave/shadow, expanded collider, pop,
   assert.ok(end.scale < mid.scale && mid.scale < start.scale);
 });
 
-test('shield and nitro power-ups spawn high in the air and require jumping to collect', () => {
+test('all power-ups including Magnet Tena Adam spawn high in the air and require jumping to collect', () => {
   assert.ok(POWERUP_AIR_Y >= 2.4);
   assert.equal(getPowerUpSpawnY('teff_shield'), POWERUP_AIR_Y);
   assert.equal(getPowerUpSpawnY('jebena_boost'), POWERUP_AIR_Y);
-  assert.equal(getPowerUpSpawnY('buna_magnet'), POWERUP_GROUND_Y);
+  assert.equal(getPowerUpSpawnY('buna_magnet'), POWERUP_AIR_Y);
 
-  // Ground running never collects airborne Shield or Nitro
+  // Ground running never collects airborne Shield, Nitro, or Magnet Tena Adam
   assert.equal(canCollectItem('powerup', 0, false, POWERUP_AIR_Y, 0, 0, 'teff_shield'), false);
   assert.equal(canCollectItem('powerup', 0, false, POWERUP_AIR_Y, 0, 0, 'jebena_boost'), false);
-  // Jumping up into range collects both airborne Shield and Nitro cleanly
+  assert.equal(canCollectItem('powerup', 0, false, POWERUP_AIR_Y, 0, 0, 'buna_magnet'), false);
+  // Jumping up into range collects all airborne power-ups cleanly
   assert.equal(canCollectItem('powerup', 1.85, true, POWERUP_AIR_Y, 0.1, 0.1, 'teff_shield'), true);
   assert.equal(canCollectItem('powerup', 1.85, true, POWERUP_AIR_Y, 0.1, 0.1, 'jebena_boost'), true);
-  // Magnet stays grounded and collectible without jumping
-  assert.equal(canCollectItem('powerup', 0, false, POWERUP_GROUND_Y, 0.1, 0.1, 'buna_magnet'), true);
+  assert.equal(canCollectItem('powerup', 1.85, true, POWERUP_AIR_Y, 0.1, 0.1, 'buna_magnet'), true);
 
-  // Pattern generator places spawned Shield & Nitro at POWERUP_AIR_Y and Magnet at POWERUP_GROUND_Y
+  // Pattern generator places all spawned power-ups at POWERUP_AIR_Y
   let seenAirPowerup = false;
   for (let i = 0; i < 400; i++) {
     const p = generateTrackPattern(i * 25, Math.random, false);
     for (const c of p.collectibles) {
-      if (c.kind === 'powerup' && (c.powerUpType === 'teff_shield' || c.powerUpType === 'jebena_boost')) {
+      if (c.kind === 'powerup') {
         assert.equal(c.y, POWERUP_AIR_Y);
         seenAirPowerup = true;
-      } else if (c.kind === 'powerup' && c.powerUpType === 'buna_magnet') {
-        assert.equal(c.y, POWERUP_GROUND_Y);
       }
     }
   }

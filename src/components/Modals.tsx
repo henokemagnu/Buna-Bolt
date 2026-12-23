@@ -983,8 +983,8 @@ const POWERUPS_CONFIG: readonly {
 }[] = [
   {
     type: 'buna_magnet',
-    name: 'Buna Magnet',
-    amharic: 'ቡና ማግኔት',
+    name: 'Magnet Tena Adam',
+    amharic: 'ማግኔት ጤና አዳም',
     tagline: 'Draws all Sini cups across all 3 lanes automatically',
   },
   {

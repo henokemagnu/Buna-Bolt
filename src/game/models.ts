@@ -3388,25 +3388,162 @@ export function createPowerUpMesh(type: PowerUpType, textures?: WorldTextures): 
   const group = new THREE.Group();
 
   if (type === 'buna_magnet') {
-    const copperMat = new THREE.MeshStandardMaterial({
-      color: 0xea580c,
-      emissive: 0x9a3412,
-      emissiveIntensity: 0.35,
-      roughness: 0.25,
-      metalness: 0.8,
+    // Tena Adam (Ruta chalepensis / ጤና አዳም) herb sprig with thin gold stroke outline & soft warm glow
+    const stemMat = new THREE.MeshStandardMaterial({
+      color: 0x6ea352,
+      emissive: 0x2f5a22,
+      emissiveIntensity: 0.34,
+      roughness: 0.62,
+      metalness: 0.04,
     });
-    const tipMat = new THREE.MeshStandardMaterial({
-      color: 0xe2e8f0,
-      roughness: 0.18,
-      metalness: 0.9,
+    const leafMat = new THREE.MeshStandardMaterial({
+      color: 0x76a892, // distinctive glaucous blue-green sage foliage
+      emissive: 0x3b6e56,
+      emissiveIntensity: 0.38,
+      roughness: 0.56,
+      metalness: 0.05,
     });
-    const arc = new THREE.Mesh(new THREE.TorusGeometry(0.32, 0.085, 12, 20, Math.PI), copperMat);
-    group.add(arc);
-    [-0.32, 0.32].forEach((tx) => {
-      const tip = new THREE.Mesh(new THREE.CylinderGeometry(0.085, 0.085, 0.18, 12), tipMat);
-      tip.position.set(tx, -0.09, 0);
-      group.add(tip);
+    const youngLeafMat = new THREE.MeshStandardMaterial({
+      color: 0x93be82, // lighter fresh inner leaves
+      emissive: 0x4f7836,
+      emissiveIntensity: 0.38,
+      roughness: 0.52,
+      metalness: 0.04,
     });
+    const flowerMat = new THREE.MeshStandardMaterial({
+      color: 0xe5d94c, // chartreuse-yellow blossom buds
+      emissive: 0xfacc15,
+      emissiveIntensity: 0.62,
+      roughness: 0.4,
+      metalness: 0.08,
+    });
+    const goldOutlineMat = new THREE.MeshBasicMaterial({
+      color: 0xfacc15,
+      side: THREE.BackSide,
+    });
+
+    const addOutlinedMesh = (
+      parent: THREE.Object3D,
+      geo: THREE.BufferGeometry,
+      mat: THREE.Material,
+      pos: [number, number, number],
+      rot: [number, number, number],
+      scl: [number, number, number],
+      outlineFactor = 1.13,
+    ) => {
+      const m = new THREE.Mesh(geo, mat);
+      m.position.set(pos[0], pos[1], pos[2]);
+      m.rotation.set(rot[0], rot[1], rot[2]);
+      m.scale.set(scl[0], scl[1], scl[2]);
+      parent.add(m);
+
+      const outline = new THREE.Mesh(geo, goldOutlineMat);
+      outline.scale.set(outlineFactor, outlineFactor, outlineFactor);
+      m.add(outline);
+      return m;
+    };
+
+    // Sculpted elongated teardrop leaflet geometry (shared across sprig clusters)
+    const leafShape = new THREE.Shape();
+    leafShape.moveTo(0, -0.02);
+    leafShape.bezierCurveTo(0.068, 0.04, 0.072, 0.16, 0, 0.25);
+    leafShape.bezierCurveTo(-0.072, 0.16, -0.068, 0.04, 0, -0.02);
+    const leafGeo = new THREE.ExtrudeGeometry(leafShape, {
+      depth: 0.026,
+      bevelEnabled: true,
+      bevelThickness: 0.008,
+      bevelSize: 0.007,
+      bevelSegments: 1,
+      curveSegments: 8,
+    });
+    leafGeo.translate(0, 0, -0.013);
+    leafGeo.computeVertexNormals();
+
+    const stemGeo = new THREE.CylinderGeometry(0.021, 0.032, 0.62, 7);
+    const branchGeo = new THREE.CylinderGeometry(0.014, 0.02, 0.3, 6);
+    const budGeo = new THREE.SphereGeometry(0.048, 8, 7);
+
+    const herbGroup = new THREE.Group();
+    herbGroup.scale.setScalar(1.22);
+
+    // Main central upright stem + two curved side shoots
+    addOutlinedMesh(herbGroup, stemGeo, stemMat, [0, -0.05, 0], [0, 0, 0.05], [1, 1, 1], 1.18);
+    addOutlinedMesh(herbGroup, branchGeo, stemMat, [-0.12, 0.02, 0.02], [0.1, 0, 0.68], [1, 1, 1], 1.2);
+    addOutlinedMesh(herbGroup, branchGeo, stemMat, [0.12, 0.06, -0.02], [-0.1, 0, -0.64], [1, 1, 1], 1.2);
+
+    // Fanned compound lobe clusters characteristic of Ethiopian Tena Adam
+    const addLeafCluster = (
+      cx: number,
+      cy: number,
+      cz: number,
+      tiltZ: number,
+      tiltX: number,
+      clusterScale: number,
+      mat: THREE.Material,
+    ) => {
+      const cluster = new THREE.Group();
+      cluster.position.set(cx, cy, cz);
+      cluster.rotation.set(tiltX, 0, tiltZ);
+      cluster.scale.setScalar(clusterScale);
+
+      const lobes: ReadonlyArray<[number, number, number, number, number]> = [
+        [0, 0.01, 0, 0, 1.05],
+        [-0.01, 0, 0.01, 0.56, 0.88],
+        [0.01, 0, -0.01, -0.56, 0.88],
+        [-0.015, -0.02, -0.012, 1.08, 0.72],
+        [0.015, -0.02, 0.012, -1.08, 0.72],
+      ];
+      lobes.forEach(([lx, ly, lz, rz, ls], i) => {
+        const rx = i % 2 === 0 ? 0.14 : -0.14;
+        addOutlinedMesh(cluster, leafGeo, mat, [lx, ly, lz], [rx, 0.18 * (i - 2), rz], [ls, ls, ls], 1.14);
+      });
+      herbGroup.add(cluster);
+    };
+
+    // Lower broad blue-green clusters
+    addLeafCluster(-0.22, -0.08, 0.04, 0.76, 0.18, 0.96, leafMat);
+    addLeafCluster(0.22, -0.04, -0.04, -0.74, -0.16, 0.96, leafMat);
+    addLeafCluster(0, -0.16, 0.09, 0.12, 0.42, 0.85, leafMat);
+    addLeafCluster(0, -0.16, -0.09, -0.12, -0.42, 0.85, leafMat);
+
+    // Mid-height fanned sage rosettes
+    addLeafCluster(-0.18, 0.14, -0.03, 0.52, -0.22, 0.88, leafMat);
+    addLeafCluster(0.18, 0.16, 0.04, -0.5, 0.22, 0.88, leafMat);
+
+    // Fresh bright-green inner crown foliage
+    addLeafCluster(0, 0.21, 0.03, 0.1, 0.2, 0.76, youngLeafMat);
+    addLeafCluster(0, 0.21, -0.03, -0.1, -0.2, 0.74, youngLeafMat);
+
+    // Tiny golden-yellow blossom clusters crowning the stem tips (matches ref photo 3)
+    const blossomCoords: ReadonlyArray<[number, number, number, number]> = [
+      [0, 0.36, 0, 1.05],
+      [-0.075, 0.33, 0.045, 0.8],
+      [0.075, 0.33, -0.04, 0.8],
+      [-0.24, 0.15, 0.03, 0.72],
+      [0.24, 0.18, -0.02, 0.72],
+    ];
+    blossomCoords.forEach(([bx, by, bz, bs]) => {
+      addOutlinedMesh(herbGroup, budGeo, flowerMat, [bx, by, bz], [0, 0, 0], [bs, bs, bs], 1.18);
+    });
+
+    group.add(herbGroup);
+
+    // Subtle soft golden glow halo behind the sprig
+    if (textures) {
+      const glowSprite = new THREE.Sprite(
+        new THREE.SpriteMaterial({
+          map: textures.moonGlowMap,
+          color: 0xfde047,
+          transparent: true,
+          opacity: 0.42,
+          blending: THREE.AdditiveBlending,
+          depthWrite: false,
+        }),
+      );
+      glowSprite.scale.set(1.38, 1.38, 1);
+      glowSprite.position.y = 0.06;
+      group.add(glowSprite);
+    }
   } else if (type === 'jebena_boost') {
     const clayMat = new THREE.MeshStandardMaterial({
       color: 0x1c1917,
@@ -3458,37 +3595,37 @@ export function createPowerUpMesh(type: PowerUpType, textures?: WorldTextures): 
     group.add(boss);
   }
 
-  if (type === 'teff_shield' || type === 'jebena_boost') {
-    const auraColor = type === 'teff_shield' ? 0x38bdf8 : 0xfacc15;
-    const haloRing = new THREE.Mesh(
-      new THREE.TorusGeometry(0.56, 0.022, 10, 32),
+  // All 3 power-ups float high in the air with glowing halo ring & ground lane shadow
+  const auraColor =
+    type === 'teff_shield' ? 0x38bdf8 : type === 'buna_magnet' ? 0xfacc15 : 0xfacc15;
+  const haloRing = new THREE.Mesh(
+    new THREE.TorusGeometry(0.56, 0.022, 10, 32),
+    new THREE.MeshBasicMaterial({
+      color: auraColor,
+      transparent: true,
+      opacity: type === 'buna_magnet' ? 0.56 : 0.68,
+      blending: THREE.AdditiveBlending,
+      depthWrite: false,
+    }),
+  );
+  haloRing.rotation.x = Math.PI / 2.2;
+  group.add(haloRing);
+  group.userData.haloRing = haloRing;
+
+  if (textures) {
+    const shadow = new THREE.Mesh(
+      new THREE.CircleGeometry(0.42, 18),
       new THREE.MeshBasicMaterial({
-        color: auraColor,
+        map: textures.contactShadowMap,
         transparent: true,
-        opacity: 0.68,
-        blending: THREE.AdditiveBlending,
         depthWrite: false,
+        opacity: 0.26,
       }),
     );
-    haloRing.rotation.x = Math.PI / 2.2;
-    group.add(haloRing);
-    group.userData.haloRing = haloRing;
-
-    if (textures) {
-      const shadow = new THREE.Mesh(
-        new THREE.CircleGeometry(0.42, 18),
-        new THREE.MeshBasicMaterial({
-          map: textures.contactShadowMap,
-          transparent: true,
-          depthWrite: false,
-          opacity: 0.26,
-        }),
-      );
-      shadow.rotation.x = -Math.PI / 2;
-      shadow.position.y = 0.025 - 2.55;
-      group.add(shadow);
-      group.userData.shadow = shadow;
-    }
+    shadow.rotation.x = -Math.PI / 2;
+    shadow.position.y = 0.025 - 2.55;
+    group.add(shadow);
+    group.userData.shadow = shadow;
   }
 
   return group;

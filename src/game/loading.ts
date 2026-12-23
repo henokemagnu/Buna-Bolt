@@ -26,7 +26,7 @@ export const GAMEPLAY_HINTS: GameplayHint[] = [
   {
     id: 'pickups',
     title: 'Collect ሲኒ & Power-Ups',
-    body: 'Grab golden ሲኒ cups to unlock runners in "Me", plus Jebena Nitro, Gasha Shield, and Buna Magnet boosts.',
+    body: 'Grab golden ሲኒ cups to unlock runners in "Me", plus Jebena Nitro, Gasha Shield, and Magnet Tena Adam boosts.',
   },
   {
     id: 'missions',
