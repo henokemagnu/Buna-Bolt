@@ -1284,7 +1284,7 @@ export function mountBunaWorld(
   function buildSnapshot(): RunStats {
     const distInt = Math.floor(distanceMeters);
     const hasNitro = hasActivePowerUp(powerUpStack, 'jebena_boost');
-    const speed = getSpeedForRunTime(runElapsedSeconds) * (hasNitro ? 1.42 : 1);
+    const speed = getSpeedForRunTime(runElapsedSeconds) * (hasNitro ? 2.0 : 1);
     return {
       distance: distInt,
       multiplierLevel: baseMultiplier,
@@ -1816,12 +1816,12 @@ export function mountBunaWorld(
 
         const hasNitro = hasActivePowerUp(powerUpStack, 'jebena_boost');
         runElapsedSeconds += dt;
-        const speedBoost = hasNitro ? 1.42 : 1.0;
+        const speedBoost = hasNitro ? 2.0 : 1.0;
         const speed = getSpeedForRunTime(runElapsedSeconds) * speedBoost;
         const moveDist = speed * dt;
         distanceMeters += moveDist;
         const speedNorm = THREE.MathUtils.clamp(
-          (speed - BASE_SPEED) / (32.0 * 1.42 - BASE_SPEED),
+          (speed - BASE_SPEED) / (32.0 * 2.0 - BASE_SPEED),
           0,
           1,
         );
