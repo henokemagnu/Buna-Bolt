@@ -1,5 +1,6 @@
 import React, { useEffect, useRef, useState } from 'react';
 import {
+  AlertTriangle,
   Award,
   CheckCircle2,
   ChevronLeft,
@@ -595,6 +596,25 @@ export function SettingsModal({
   const [resetBusy, setResetBusy] = useState(false);
   const [resetMessage, setResetMessage] = useState<'success' | 'error' | null>(null);
 
+  const handleCloseResetDialog = () => {
+    if (resetBusy) return;
+    audioManager.playMenuClick();
+    setConfirmReset(false);
+  };
+
+  useEffect(() => {
+    if (!confirmReset) return;
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.code === 'Escape' && !resetBusy) {
+        e.preventDefault();
+        e.stopPropagation();
+        setConfirmReset(false);
+      }
+    };
+    window.addEventListener('keydown', onKeyDown, true);
+    return () => window.removeEventListener('keydown', onKeyDown, true);
+  }, [confirmReset, resetBusy]);
+
   const handleConfirmReset = async () => {
     setResetBusy(true);
     setResetMessage(null);
@@ -800,57 +820,108 @@ export function SettingsModal({
               {t.resetWarningBody}
             </p>
 
-            {resetMessage && (
+            {resetMessage && !confirmReset && (
               <div
                 data-testid="reset-progress-status"
-                className="text-xs font-bold text-[#86efac]"
+                className={`text-xs font-bold ${
+                  resetMessage === 'success' ? 'text-[#86efac]' : 'text-[#fca5a5]'
+                }`}
               >
                 {resetMessage === 'success' ? t.resetSuccess : t.resetFailed}
               </div>
             )}
 
-            {!confirmReset ? (
-              <button
-                type="button"
-                data-testid="reset-progress-trigger"
-                onClick={() => {
-                  setResetMessage(null);
-                  setConfirmReset(true);
-                }}
-                className="w-full py-2 px-3 rounded-xl bg-[#7f1d1d]/80 hover:bg-[#991b1b] border border-[#ef4444]/60 text-xs font-bold text-[#fee2e2] flex items-center justify-center gap-1.5 cursor-pointer"
-              >
-                <Trash2 className="w-3.5 h-3.5" />
-                <span>{t.resetAllProgress}</span>
-              </button>
-            ) : (
-              <div className="space-y-2">
-                <div className="text-[11px] font-semibold text-[#fecaca]">
-                  {t.resetConfirmPrompt}
-                </div>
-                <div className="flex gap-2">
-                  <button
-                    type="button"
-                    data-testid="reset-progress-confirm"
-                    disabled={resetBusy}
-                    onClick={handleConfirmReset}
-                    className="flex-1 py-2 px-3 rounded-xl bg-[#dc2626] hover:bg-[#ef4444] disabled:opacity-60 text-xs font-bold text-white cursor-pointer"
-                  >
-                    {resetBusy ? t.resetting : t.confirmReset}
-                  </button>
-                  <button
-                    type="button"
-                    disabled={resetBusy}
-                    onClick={() => setConfirmReset(false)}
-                    className="px-3.5 py-2 rounded-xl bg-[#261409] hover:bg-[#381d0e] border border-[#78350f] text-xs font-bold text-[#fde68a] cursor-pointer"
-                  >
-                    {t.cancel}
-                  </button>
-                </div>
-              </div>
-            )}
+            <button
+              type="button"
+              data-testid="reset-progress-trigger"
+              onClick={() => {
+                audioManager.playMenuClick();
+                setResetMessage(null);
+                setConfirmReset(true);
+              }}
+              className="w-full py-2 px-3 rounded-xl bg-[#7f1d1d]/80 hover:bg-[#991b1b] border border-[#ef4444]/60 text-xs font-bold text-[#fee2e2] flex items-center justify-center gap-1.5 cursor-pointer"
+            >
+              <Trash2 className="w-3.5 h-3.5" />
+              <span>{t.resetAllProgress}</span>
+            </button>
           </div>
         </div>
       </div>
+
+      {/* Warning Pop-up Dialog for Reset All Progress */}
+      {confirmReset && (
+        <div
+          data-testid="reset-warning-backdrop"
+          onClick={(e) => {
+            if (e.target === e.currentTarget) {
+              handleCloseResetDialog();
+            }
+          }}
+          style={{
+            backdropFilter: 'blur(4px)',
+            WebkitBackdropFilter: 'blur(4px)',
+          }}
+          className="animate-modal-backdrop-in absolute inset-0 z-40 flex items-center justify-center bg-black/70 p-4"
+        >
+          <div
+            role="alertdialog"
+            aria-modal="true"
+            aria-labelledby="reset-warning-title"
+            aria-describedby="reset-warning-desc"
+            dir={languageMeta.dir}
+            data-testid="reset-warning-dialog"
+            className="animate-modal-pop-in w-full max-w-[320px] rounded-2xl bg-[#220e0b] border-2 border-[#ef4444] p-5 shadow-[0_20px_50px_rgba(0,0,0,0.8),0_0_26px_rgba(239,68,68,0.28)] space-y-4 text-center"
+          >
+            <div className="flex flex-col items-center gap-2.5">
+              <div className="w-14 h-14 rounded-2xl bg-[#450a0a]/90 border-2 border-[#f59e0b]/90 flex items-center justify-center shadow-[0_0_18px_rgba(245,158,11,0.3)]">
+                <AlertTriangle className="w-8 h-8 text-[#facc15]" />
+              </div>
+              <h3
+                id="reset-warning-title"
+                className="font-laser uppercase text-xl leading-tight text-[#fca5a5]"
+              >
+                {t.resetAllProgress}
+              </h3>
+            </div>
+
+            <div className="rounded-xl bg-[#140705] border border-[#991b1b]/75 p-3 space-y-1.5">
+              <p id="reset-warning-desc" className="text-xs font-semibold text-[#fecaca] leading-snug">
+                {t.resetConfirmPrompt}
+              </p>
+              <p className="text-[11px] text-[#fde68a]/80 leading-snug">
+                {t.resetWarningBody}
+              </p>
+              {resetMessage === 'error' && (
+                <p className="text-[11px] font-bold text-[#f87171] pt-1">
+                  {t.resetFailed}
+                </p>
+              )}
+            </div>
+
+            <div className="flex gap-2">
+              <button
+                type="button"
+                data-testid="reset-progress-cancel"
+                disabled={resetBusy}
+                onClick={handleCloseResetDialog}
+                className="flex-1 py-2.5 px-3 rounded-xl bg-[#2b170b] hover:bg-[#3d2110] disabled:opacity-60 border border-[#78350f] text-xs font-bold text-[#fde68a] cursor-pointer"
+              >
+                {t.cancel}
+              </button>
+              <button
+                type="button"
+                data-testid="reset-progress-confirm"
+                disabled={resetBusy}
+                onClick={handleConfirmReset}
+                className="flex-1 py-2.5 px-3 rounded-xl bg-[#dc2626] hover:bg-[#ef4444] disabled:opacity-60 border border-[#fca5a5]/50 text-xs font-extrabold text-white flex items-center justify-center gap-1.5 cursor-pointer shadow-md"
+              >
+                <Trash2 className="w-3.5 h-3.5 shrink-0" />
+                <span>{resetBusy ? t.resetting : t.confirmReset}</span>
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
     </div>
   );
 }
