@@ -1681,29 +1681,18 @@ export function MeModal({
           {/* Action Buttons */}
           <div className="w-full space-y-2 pt-1">
             {boxState === 'reward' ? (
-              <div className="flex gap-2 w-full">
-                <button
-                  type="button"
-                  data-testid="claim-reward-btn"
-                  onClick={() => {
-                    audioManager.playMenuClick();
-                    setBoxState('idle');
-                  }}
-                  className="flex-1 py-2.5 px-3 rounded-xl bg-[#f59e0b] hover:bg-[#fbbf24] text-[#231208] text-xs font-extrabold cursor-pointer shadow-lg"
-                >
-                  {t.claim}
-                </button>
+              <div className="flex w-full">
                 <button
                   type="button"
                   data-testid="open-another-box-btn"
                   onClick={handleOpenBox}
-                  className={`flex-1 py-2.5 px-3 rounded-xl text-xs font-bold flex items-center justify-center gap-1.5 cursor-pointer transition-colors ${
+                  className={`w-full py-3 px-4 rounded-xl text-sm font-extrabold flex items-center justify-center gap-2 cursor-pointer transition-colors ${
                     profile.totalSini >= SURPRISE_BOX_COST_SINI
                       ? 'bg-[#15803d] hover:bg-[#16a34a] border border-[#4ade80]/60 text-white shadow-md'
                       : 'bg-[#292524] hover:bg-[#3a3432] border border-[#78350f]/80 text-[#fde68a]/85'
                   }`}
                 >
-                  <Gift className="w-3.5 h-3.5" />
+                  <Gift className="w-4 h-4 shrink-0" />
                   <span>{t.openAnother}</span>
                 </button>
               </div>
