@@ -841,9 +841,9 @@ test('power-up durations scale correctly per upgrade level up to level 5', () =>
   assert.equal(getPowerUpDuration('buna_magnet', -1), 8.0);
   assert.equal(getPowerUpDuration('buna_magnet', 10), 33.0);
 
-  assert.equal(getPowerUpDuration('jebena_boost', 0), 5.5);
-  assert.equal(getPowerUpDuration('jebena_boost', 1), 10.5);
-  assert.equal(getPowerUpDuration('jebena_boost', 5), 30.5);
+  assert.equal(getPowerUpDuration('jebena_boost', 0), 5.0);
+  assert.equal(getPowerUpDuration('jebena_boost', 1), 10.0);
+  assert.equal(getPowerUpDuration('jebena_boost', 5), 30.0);
 
   assert.equal(getPowerUpDuration('teff_shield', 0), 10.0);
   assert.equal(getPowerUpDuration('teff_shield', 1), 15.0);

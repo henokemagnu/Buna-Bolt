@@ -1365,11 +1365,11 @@ export function MeModal({
                   />
                 ))}
               </div>
-              <span className="text-[10px] font-semibold text-[#fde68a]/75">
-                {formatText(t.swipeToBrowse, {
-                  current: previewIndex + 1,
-                  total: RUNNER_CHARACTERS.length,
-                })}
+              <span
+                dir="ltr"
+                className="text-[10px] font-semibold tabular-nums text-[#fde68a]/75"
+              >
+                {previewIndex + 1}/{RUNNER_CHARACTERS.length}
               </span>
             </div>
 
@@ -1529,7 +1529,7 @@ export function MeModal({
 
                     <div className="flex items-center justify-between text-[11px] text-[#fde68a]/80 tabular-nums">
                       <span className="font-baltime text-[12.1px] leading-tight text-[#fde047]">
-                        Duration: {currentDur.toFixed(1)}s
+                        Duration: {Math.round(currentDur)}s
                       </span>
                       {!isMax && (
                         <span className="text-[#4ade80] font-semibold">
@@ -1859,11 +1859,11 @@ export function MeModal({
                     {purchasePrompt.target.kind === 'powerup' && (
                       <div className="flex items-center justify-center gap-1.5 text-[11px] font-bold tabular-nums">
                         <span className="font-baltime text-[#fde047]">
-                          {purchasePrompt.target.currentDuration.toFixed(1)}s
+                          {Math.round(purchasePrompt.target.currentDuration)}s
                         </span>
                         <span className="text-[#fde68a]/60">→</span>
                         <span className="font-baltime text-[#4ade80]">
-                          {purchasePrompt.target.nextDuration.toFixed(1)}s
+                          {Math.round(purchasePrompt.target.nextDuration)}s
                         </span>
                       </div>
                     )}

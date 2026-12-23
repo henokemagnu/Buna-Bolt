@@ -54,7 +54,7 @@ export function getRekebotSpawnIntervalMeters(multiplierLevel: number): number {
 
 export const POWERUP_DURATIONS: Record<PowerUpType, number> = {
   buna_magnet: 8.0,
-  jebena_boost: 5.5,
+  jebena_boost: 5.0,
   teff_shield: 10.0,
 };
 
