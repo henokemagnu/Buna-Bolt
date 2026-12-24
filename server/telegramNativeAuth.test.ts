@@ -48,6 +48,9 @@ import {
 } from './store.ts';
 import {
   generateSignupVerificationCode,
+  parseUnsafeTelegramWebAppInitData,
+  resolveTelegramBotToken,
+  resolveTelegramConfig,
   sendTelegramBotVerificationCode,
   verifyTelegramWebAppInitData,
 } from './telegramAuth.ts';
@@ -435,5 +438,63 @@ test('Delete Account Captcha generation/validation and permanent local + server 
     deleteServerAccountCompletely(testTgId, testUid);
   }
 });
+
+test('TELEGRAM_BOT_TOKEN || BOT_TOKEN precedence and preview initDataUnsafe fallback parser', () => {
+  assert.equal(
+    resolveTelegramBotToken({
+      TELEGRAM_BOT_TOKEN: '11111:PRIMARY_TG_TOKEN',
+      BOT_TOKEN: '22222:FALLBACK_BOT_TOKEN',
+    } as unknown as NodeJS.ProcessEnv),
+    '11111:PRIMARY_TG_TOKEN',
+  );
+  assert.equal(
+    resolveTelegramBotToken({
+      BOT_TOKEN: '22222:FALLBACK_BOT_TOKEN',
+    } as unknown as NodeJS.ProcessEnv),
+    '22222:FALLBACK_BOT_TOKEN',
+  );
+  assert.equal(resolveTelegramBotToken({} as unknown as NodeJS.ProcessEnv), null);
+
+  const cfgFromTg = resolveTelegramConfig({
+    TELEGRAM_BOT_TOKEN: '11111:PRIMARY_TG_TOKEN',
+    BOT_TOKEN: '22222:FALLBACK_BOT_TOKEN',
+  } as unknown as NodeJS.ProcessEnv);
+  assert.equal(cfgFromTg.mode, 'bot');
+  if (cfgFromTg.mode === 'bot') {
+    assert.equal(cfgFromTg.botToken, '11111:PRIMARY_TG_TOKEN');
+  }
+
+  // Fallback parses user from raw initData query when token is unset
+  const fromInitData = parseUnsafeTelegramWebAppInitData(
+    new URLSearchParams({
+      user: JSON.stringify({
+        id: 888777666,
+        first_name: 'Hana',
+        last_name: 'Girma',
+        username: 'hana_g',
+        photo_url: 'javascript:alert(1)',
+      }),
+    }).toString(),
+  );
+  assert.equal(fromInitData.telegramId, '888777666');
+  assert.equal(fromInitData.displayName, 'Hana Girma');
+  assert.equal(fromInitData.username, 'hana_g');
+  assert.equal(fromInitData.photoUrl, null);
+
+  // Fallback reads initDataUnsafe.user directly when initData string is empty
+  const fromUnsafeUser = parseUnsafeTelegramWebAppInitData('', {
+    id: 999111222,
+    first_name: 'Biruk',
+    username: 'biruk_run',
+    photo_url: 'https://t.me/i/userpic/320/biruk.jpg',
+  });
+  assert.equal(fromUnsafeUser.telegramId, '999111222');
+  assert.equal(fromUnsafeUser.displayName, 'Biruk');
+  assert.equal(fromUnsafeUser.username, 'biruk_run');
+  assert.equal(fromUnsafeUser.photoUrl, 'https://t.me/i/userpic/320/biruk.jpg');
+
+  assert.throws(() => parseUnsafeTelegramWebAppInitData('', null));
+});
+
 
 

@@ -182,3 +182,42 @@ export function isValidSignupVerificationCodeFormat(raw: unknown): boolean {
   return typeof raw === 'string' && /^\d{6}$/.test(raw.trim());
 }
 
+export const LEADERBOARD_TOP_LIMIT = 10;
+export const LEADERBOARD_WEEK_MS = 7 * 24 * 60 * 60 * 1000;
+
+/**
+ * Computes the UTC timestamp (ms) of Monday 00:00:00.000 UTC
+ * for the weekly leaderboard window containing `nowMs`.
+ */
+export function getUtcWeekStartMs(nowMs: number = Date.now()): number {
+  const d = new Date(nowMs);
+  const utcDay = d.getUTCDay(); // 0 = Sun, 1 = Mon, ... 6 = Sat
+  const daysSinceMonday = (utcDay + 6) % 7;
+  return Date.UTC(
+    d.getUTCFullYear(),
+    d.getUTCMonth(),
+    d.getUTCDate() - daysSinceMonday,
+    0,
+    0,
+    0,
+    0,
+  );
+}
+
+export function isTimestampInUtcWeek(tsMs: unknown, weekStartMs: number): boolean {
+  const num = typeof tsMs === 'number' ? tsMs : Number(tsMs);
+  if (!Number.isFinite(num) || num <= 0) return false;
+  return num >= weekStartMs && num < weekStartMs + LEADERBOARD_WEEK_MS;
+}
+
+export function getCountryFlagEmoji(country?: string | null): string {
+  if (typeof country !== 'string') return '🌍';
+  const trimmed = country.trim();
+  if (!trimmed) return '🌍';
+  const lower = trimmed.toLowerCase();
+  const match = COUNTRY_OPTIONS.find(
+    (c) => c.name.toLowerCase() === lower || c.code.toLowerCase() === lower,
+  );
+  return match ? match.flag : '🌍';
+}
+

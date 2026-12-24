@@ -4,6 +4,9 @@ import { isValidMissionId } from '../src/game/missions.ts';
 import { calculateFinalScore } from '../src/game/rules.ts';
 import type { LeaderboardEntry, PlayerProfile, RunnerId } from '../src/game/types.ts';
 import {
+  getUtcWeekStartMs,
+  isTimestampInUtcWeek,
+  LEADERBOARD_TOP_LIMIT,
   sanitizeAvatarOrPresetUrl,
   validateOnboardingAge,
   validateOnboardingCountry,
@@ -387,6 +390,8 @@ export function updateServerUserAccount(input: {
     store.leaderboard[uid] = {
       ...store.leaderboard[uid],
       runnerName: trimmedName,
+      photoUrl: updated.photoUrl ?? null,
+      country: updated.country ?? null,
     };
   }
 
@@ -475,6 +480,22 @@ export function resetServerProfileAndScore(uid: string, displayName: string): Pl
   return fresh;
 }
 
+function lookupPublicUserLeaderboardMeta(
+  store: StoreData,
+  uid: string,
+): { photoUrl: string | null; country: string | null } {
+  const users = store.users ?? {};
+  const tgKey = uid.startsWith('tg_') ? uid.slice(3) : uid;
+  let user: BunaBoltUserRecord | undefined = users[tgKey];
+  if (!user) {
+    user = Object.values(users).find((u) => u?.uid === uid);
+  }
+  return {
+    photoUrl: sanitizeAvatarOrPresetUrl(user?.photoUrl ?? null),
+    country: validateOnboardingCountry(user?.country ?? null),
+  };
+}
+
 export function submitServerLeaderboardRun(
   uid: string,
   runnerName: string,
@@ -486,7 +507,10 @@ export function submitServerLeaderboardRun(
     rekebots?: unknown;
     powerUpScoreBonus?: unknown;
     characterId?: unknown;
+    photoUrl?: unknown;
+    country?: unknown;
   },
+  nowMs: number = Date.now(),
 ): { submitted: boolean; isNewBest: boolean; entry: LeaderboardEntry } {
   const store = getStore();
   const distance = toInt(payload.distance, 0);
@@ -502,15 +526,29 @@ export function submitServerLeaderboardRun(
   // Enforce exact scoring formula server-side (+1/Sini, +3/Rekebot, +5/s active power-up)
   const score = calculateFinalScore(distance, multiplier, sini, rekebots, powerUpScoreBonus);
   const cleanName = sanitizeDisplayName(runnerName, 32);
+  const weekStartMs = getUtcWeekStartMs(nowMs);
   const existing = store.leaderboard[uid];
+  const existingInCurrentWeek = existing ? isTimestampInUtcWeek(existing.updatedAtMs, weekStartMs) : false;
 
-  if (existing && score < existing.score) {
+  if (existing && existingInCurrentWeek && score < existing.score) {
     return { submitted: false, isNewBest: false, entry: existing };
   }
+
+  const publicMeta = lookupPublicUserLeaderboardMeta(store, uid);
+  const photoUrl =
+    payload.photoUrl !== undefined
+      ? sanitizeAvatarOrPresetUrl(payload.photoUrl) ?? publicMeta.photoUrl
+      : publicMeta.photoUrl;
+  const country =
+    payload.country !== undefined
+      ? validateOnboardingCountry(payload.country) ?? publicMeta.country
+      : publicMeta.country;
 
   const nextEntry: LeaderboardEntry & { updatedAtMs: number } = {
     userId: uid,
     runnerName: cleanName,
+    photoUrl,
+    country,
     score,
     distance,
     multiplier,
@@ -518,14 +556,14 @@ export function submitServerLeaderboardRun(
     powerups,
     rekebots,
     characterId,
-    updatedAtMs: Date.now(),
+    updatedAtMs: nowMs,
   };
   store.leaderboard[uid] = nextEntry;
   persistStore();
 
   return {
     submitted: true,
-    isNewBest: !existing || score > existing.score,
+    isNewBest: !existingInCurrentWeek || score > existing.score,
     entry: nextEntry,
   };
 }
@@ -533,10 +571,18 @@ export function submitServerLeaderboardRun(
 export function mergeLeaderboardEntries(
   primary: LeaderboardEntry[],
   secondary: LeaderboardEntry[],
-  limitCount = 25,
+  limitCount = LEADERBOARD_TOP_LIMIT,
+  nowMs: number = Date.now(),
 ): LeaderboardEntry[] {
+  const weekStartMs = getUtcWeekStartMs(nowMs);
   const byUser = new Map<string, LeaderboardEntry>();
   for (const entry of [...secondary, ...primary]) {
+    if (
+      entry.updatedAtMs !== undefined &&
+      !isTimestampInUtcWeek(entry.updatedAtMs, weekStartMs)
+    ) {
+      continue;
+    }
     const prev = byUser.get(entry.userId);
     if (!prev || entry.score > prev.score) {
       byUser.set(entry.userId, entry);
@@ -547,9 +593,22 @@ export function mergeLeaderboardEntries(
     .slice(0, limitCount);
 }
 
-export function listServerLeaderboard(limitCount = 25): LeaderboardEntry[] {
+export function listServerLeaderboard(
+  limitCount = LEADERBOARD_TOP_LIMIT,
+  nowMs: number = Date.now(),
+): LeaderboardEntry[] {
   const store = getStore();
+  const weekStartMs = getUtcWeekStartMs(nowMs);
   return Object.values(store.leaderboard)
+    .filter((entry) => isTimestampInUtcWeek(entry.updatedAtMs, weekStartMs))
+    .map((entry) => {
+      const publicMeta = lookupPublicUserLeaderboardMeta(store, entry.userId);
+      return {
+        ...entry,
+        photoUrl: sanitizeAvatarOrPresetUrl(entry.photoUrl ?? null) ?? publicMeta.photoUrl,
+        country: validateOnboardingCountry(entry.country ?? null) ?? publicMeta.country,
+      };
+    })
     .sort((a, b) => b.score - a.score)
     .slice(0, limitCount);
 }

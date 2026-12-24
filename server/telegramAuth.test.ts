@@ -24,6 +24,7 @@ import {
 } from './telegramAuth.ts';
 import {
   createServerUserAccount,
+  deleteServerAccountCompletely,
   deleteServerUserByTelegramId,
   findServerUserByTelegramId,
   getOrInitServerProfile,
@@ -31,7 +32,14 @@ import {
   mergeLeaderboardEntries,
   resetServerProfileAndScore,
   submitServerLeaderboardRun,
+  updateServerUserAccount,
 } from './store.ts';
+import {
+  getCountryFlagEmoji,
+  getUtcWeekStartMs,
+  isTimestampInUtcWeek,
+  LEADERBOARD_TOP_LIMIT,
+} from '../src/services/profileHelpers.ts';
 
 function signTelegramBotPayload(
   fields: Record<string, string | number>,
@@ -489,3 +497,128 @@ test('verifyTelegramWebAppInitData validates signed Mini App initData and reject
   );
   assert.throws(() => verifyTelegramWebAppInitData(noUserInitData, botToken, nowSec));
 });
+
+test('getUtcWeekStartMs aligns strictly to Monday 00:00:00 UTC and getCountryFlagEmoji maps flags safely', () => {
+  const mondayStart = Date.UTC(2026, 2, 16, 0, 0, 0, 0); // Mon Mar 16 2026 00:00 UTC
+  const wednesdayMid = Date.UTC(2026, 2, 18, 14, 30, 0, 0); // Wed Mar 18 2026
+  const sundayEnd = Date.UTC(2026, 2, 22, 23, 59, 59, 999); // Sun Mar 22 2026 23:59:59 UTC
+  const nextMondayStart = Date.UTC(2026, 2, 23, 0, 0, 0, 0); // Mon Mar 23 2026 00:00 UTC
+
+  assert.equal(getUtcWeekStartMs(mondayStart), mondayStart);
+  assert.equal(getUtcWeekStartMs(wednesdayMid), mondayStart);
+  assert.equal(getUtcWeekStartMs(sundayEnd), mondayStart);
+  assert.equal(getUtcWeekStartMs(nextMondayStart), nextMondayStart);
+
+  assert.equal(isTimestampInUtcWeek(sundayEnd, mondayStart), true);
+  assert.equal(isTimestampInUtcWeek(sundayEnd, nextMondayStart), false);
+  assert.equal(isTimestampInUtcWeek(nextMondayStart, nextMondayStart), true);
+
+  assert.equal(getCountryFlagEmoji('Ethiopia'), '🇪🇹');
+  assert.equal(getCountryFlagEmoji('us'), '🇺🇸');
+  assert.equal(getCountryFlagEmoji('Unknown Land'), '🌍');
+  assert.equal(getCountryFlagEmoji(null), '🌍');
+});
+
+test('weekly leaderboard filters expired weeks at Monday 00:00 UTC, enriches photo/country, and caps at Top 10', () => {
+  const prevSundayMs = Date.UTC(2026, 2, 22, 23, 55, 0, 0);
+  const newMondayMs = Date.UTC(2026, 2, 23, 0, 5, 0, 0);
+  const testTgIds = Array.from({ length: 12 }, (_, idx) => `998800${idx}`);
+
+  try {
+    for (const tgId of testTgIds) {
+      deleteServerAccountCompletely(tgId, `tg_${tgId}`);
+    }
+
+    // Create user 0 with custom photo & country and submit a massive previous-week run
+    const user0Id = testTgIds[0];
+    createServerUserAccount({
+      telegramId: user0Id,
+      displayName: 'Dawit Weekly',
+      username: 'dawit_secret_handle',
+      photoUrl: 'https://t.me/i/userpic/320/dawit_weekly.jpg',
+      age: 26,
+      gender: 'Male',
+      country: 'Ethiopia',
+    });
+    const oldRun = submitServerLeaderboardRun(
+      `tg_${user0Id}`,
+      'Dawit Weekly',
+      { distance: 5000, multiplier: 2, sini: 0, powerups: 0, rekebots: 0 },
+      prevSundayMs,
+    );
+    assert.equal(oldRun.submitted, true);
+    assert.equal(oldRun.entry.score, 10000);
+    assert.equal(listServerLeaderboard(LEADERBOARD_TOP_LIMIT, prevSundayMs).some((e) => e.userId === `tg_${user0Id}`), true);
+
+    // At Monday 00:05 UTC, old-week run expires automatically and a lower new-week score is accepted
+    assert.equal(
+      listServerLeaderboard(LEADERBOARD_TOP_LIMIT, newMondayMs).some((e) => e.userId === `tg_${user0Id}`),
+      false,
+    );
+    const freshWeekRun = submitServerLeaderboardRun(
+      `tg_${user0Id}`,
+      'Dawit Weekly',
+      { distance: 250, multiplier: 1, sini: 0, powerups: 0, rekebots: 0 },
+      newMondayMs,
+    );
+    assert.equal(freshWeekRun.submitted, true);
+    assert.equal(freshWeekRun.isNewBest, true);
+    assert.equal(freshWeekRun.entry.score, 250);
+    assert.equal(freshWeekRun.entry.photoUrl, 'https://t.me/i/userpic/320/dawit_weekly.jpg');
+    assert.equal(freshWeekRun.entry.country, 'Ethiopia');
+
+    // Profile edit syncs updated photo & country onto existing leaderboard entry
+    updateServerUserAccount({
+      telegramId: user0Id,
+      displayName: 'Dawit Updated',
+      photoUrl: 'https://t.me/i/userpic/320/dawit_v2.jpg',
+      country: 'Kenya',
+    });
+
+    // Populate 11 more users in current week -> total 12 in week -> top 10 strictly returned
+    for (let i = 1; i < testTgIds.length; i++) {
+      submitServerLeaderboardRun(
+        `tg_${testTgIds[i]}`,
+        `Runner ${i}`,
+        { distance: 300 + i * 50, multiplier: 1, sini: 0, powerups: 0, rekebots: 0 },
+        newMondayMs + i * 1000,
+      );
+    }
+
+    const top10 = listServerLeaderboard(LEADERBOARD_TOP_LIMIT, newMondayMs + 60_000);
+    assert.equal(top10.length, 10);
+    for (let i = 1; i < top10.length; i++) {
+      assert.ok(top10[i - 1].score >= top10[i].score);
+    }
+
+    // mergeLeaderboardEntries also drops previous-week entries and caps to 10
+    const merged = mergeLeaderboardEntries(
+      [oldRun.entry],
+      top10,
+      LEADERBOARD_TOP_LIMIT,
+      newMondayMs + 60_000,
+    );
+    assert.equal(merged.length, 10);
+    assert.equal(merged.some((e) => e.score === 10000), false);
+
+    // Ensure user 0 still retains updated photoUrl & country if submitted above threshold
+    submitServerLeaderboardRun(
+      `tg_${user0Id}`,
+      'Dawit Updated',
+      { distance: 1200, multiplier: 1, sini: 0, powerups: 0, rekebots: 0 },
+      newMondayMs + 120_000,
+    );
+    const updatedTop = listServerLeaderboard(LEADERBOARD_TOP_LIMIT, newMondayMs + 120_000);
+    const user0Row = updatedTop.find((e) => e.userId === `tg_${user0Id}`);
+    assert.equal(user0Row?.runnerName, 'Dawit Updated');
+    assert.equal(user0Row?.photoUrl, 'https://t.me/i/userpic/320/dawit_v2.jpg');
+    assert.equal(user0Row?.country, 'Kenya');
+    assert.equal('username' in (user0Row ?? {}), false);
+    assert.equal('age' in (user0Row ?? {}), false);
+  } finally {
+    for (const tgId of testTgIds) {
+      deleteServerAccountCompletely(tgId, `tg_${tgId}`);
+    }
+  }
+});
+

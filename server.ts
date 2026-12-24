@@ -44,9 +44,17 @@ import {
 import { getShopPackageById, SHOP_PACKAGES } from './src/game/shop.ts';
 import type { LeaderboardEntry, RunnerId } from './src/game/types.ts';
 import {
+  getUtcWeekStartMs,
+  isTimestampInUtcWeek,
+  LEADERBOARD_TOP_LIMIT,
+  sanitizeAvatarOrPresetUrl,
+  validateOnboardingCountry,
+} from './src/services/profileHelpers.ts';
+import {
   decodeTgAuthResultBase64,
   generateSignupVerificationCode,
   getPublicTelegramClientId,
+  parseUnsafeTelegramWebAppInitData,
   resolveTelegramBotToken,
   resolveTelegramConfig,
   sendTelegramBotVerificationCode,
@@ -209,18 +217,11 @@ app.post('/api/auth/telegram/verify', async (req, res) => {
 
   const config = resolveTelegramConfig();
   const clientId = getPublicTelegramClientId(config);
-  if (config.mode === 'unconfigured' || !clientId) {
-    res.status(500).json({
-      setupRequired: true,
-      error:
-        'Telegram Sign-In requires TELEGRAM_CLIENT_ID / VITE_TELEGRAM_CLIENT_ID (or TELEGRAM_BOT_TOKEN) on the backend to verify sign-in tokens.',
-      origin: getExpectedOrigin(),
-    });
-    return;
-  }
+  const botToken = resolveTelegramBotToken();
 
   const body = req.body as {
     initData?: unknown;
+    initDataUnsafeUser?: unknown;
     id_token?: unknown;
     idToken?: unknown;
     state?: unknown;
@@ -235,6 +236,13 @@ app.post('/api/auth/telegram/verify', async (req, res) => {
 
   try {
     const rawInitData = typeof body?.initData === 'string' ? body.initData.trim() : '';
+    const hasUnsafeMiniAppUser = Boolean(
+      body?.initDataUnsafeUser &&
+        typeof body.initDataUnsafeUser === 'object' &&
+        !Array.isArray(body.initDataUnsafeUser),
+    );
+    const isMiniAppPayload = Boolean(rawInitData || hasUnsafeMiniAppUser);
+
     const rawIdToken =
       typeof body?.id_token === 'string'
         ? body.id_token.trim()
@@ -243,63 +251,79 @@ app.post('/api/auth/telegram/verify', async (req, res) => {
           : '';
 
     let user;
-    if (rawInitData) {
-      const botToken = config.botToken;
-      if (!botToken) {
-        res.status(400).json({
-          setupRequired: true,
-          error:
-            'Telegram Mini App sign-in requires TELEGRAM_BOT_TOKEN in backend Secrets so the server can verify Telegram initData.',
-          origin: getExpectedOrigin(),
-        });
-        return;
-      }
-      user = verifyTelegramWebAppInitData(rawInitData, botToken);
-    } else if (rawIdToken) {
-      user = await verifyTelegramIdToken(rawIdToken, clientId);
-    } else {
-      let payload: Record<string, unknown> | null = null;
-      if (typeof body?.tgAuthResult === 'string' && body.tgAuthResult.trim().length > 0) {
-        payload = decodeTgAuthResultBase64(body.tgAuthResult);
-      } else if (
-        body?.queryAuth &&
-        typeof body.queryAuth === 'object' &&
-        !Array.isArray(body.queryAuth)
-      ) {
-        payload = body.queryAuth as Record<string, unknown>;
-      } else if (body?.user && typeof body.user === 'object' && !Array.isArray(body.user)) {
-        payload = body.user as Record<string, unknown>;
-      } else if (body?.id !== undefined) {
-        payload = body as unknown as Record<string, unknown>;
-      }
-
-      if (!payload) {
-        res.status(400).json({ error: 'Missing Telegram authentication payload' });
-        return;
-      }
-
-      const botToken = config.mode === 'bot' ? config.botToken : config.botToken;
-      if (!botToken) {
-        const keys = Object.keys(payload).join(', ') || 'none';
-        res.status(400).json({
-          setupRequired: true,
-          error: `Telegram returned a user auth payload (received keys: ${keys}). Configure TELEGRAM_BOT_TOKEN in backend Secrets so the server can verify its HMAC signature.`,
-          origin: getExpectedOrigin(),
-        });
-        return;
-      }
-
-      if (typeof body?.state === 'string' && body.state.length > 0) {
-        const stateNonce = req.cookies?.[STATE_COOKIE_NAME] as string | undefined;
-        res.clearCookie(STATE_COOKIE_NAME, STATE_COOKIE_BASE);
-        const stateCheck = consumeOAuthState(body.state, stateNonce);
-        if (!stateCheck.valid) {
-          res.status(400).json({ error: 'Invalid or expired Telegram login state' });
+    if (isMiniAppPayload) {
+      if (botToken) {
+        if (!rawInitData) {
+          res.status(400).json({
+            setupRequired: true,
+            error:
+              'Unable to verify Telegram Mini App session because signed initData is missing. Please reopen Buna Bolt from the Telegram bot.',
+            origin: getExpectedOrigin(),
+          });
           return;
         }
+        user = verifyTelegramWebAppInitData(rawInitData, botToken);
+      } else {
+        // Preview/staging fallback when TELEGRAM_BOT_TOKEN / BOT_TOKEN is not set yet:
+        // read user profile safely from initData or initDataUnsafe.user without blocking Sign-In / Sign-Up.
+        user = parseUnsafeTelegramWebAppInitData(rawInitData, body?.initDataUnsafeUser);
+      }
+    } else {
+      if (config.mode === 'unconfigured' || !clientId) {
+        res.status(500).json({
+          setupRequired: true,
+          error:
+            'Telegram Sign-In requires TELEGRAM_CLIENT_ID / VITE_TELEGRAM_CLIENT_ID (or TELEGRAM_BOT_TOKEN) on the backend to verify sign-in tokens.',
+          origin: getExpectedOrigin(),
+        });
+        return;
       }
 
-      user = verifyTelegramBotAuthPayload(payload, botToken);
+      if (rawIdToken) {
+        user = await verifyTelegramIdToken(rawIdToken, clientId);
+      } else {
+        let payload: Record<string, unknown> | null = null;
+        if (typeof body?.tgAuthResult === 'string' && body.tgAuthResult.trim().length > 0) {
+          payload = decodeTgAuthResultBase64(body.tgAuthResult);
+        } else if (
+          body?.queryAuth &&
+          typeof body.queryAuth === 'object' &&
+          !Array.isArray(body.queryAuth)
+        ) {
+          payload = body.queryAuth as Record<string, unknown>;
+        } else if (body?.user && typeof body.user === 'object' && !Array.isArray(body.user)) {
+          payload = body.user as Record<string, unknown>;
+        } else if (body?.id !== undefined) {
+          payload = body as unknown as Record<string, unknown>;
+        }
+
+        if (!payload) {
+          res.status(400).json({ error: 'Missing Telegram authentication payload' });
+          return;
+        }
+
+        if (!botToken) {
+          const keys = Object.keys(payload).join(', ') || 'none';
+          res.status(400).json({
+            setupRequired: true,
+            error: `Telegram returned a user auth payload (received keys: ${keys}). Configure TELEGRAM_BOT_TOKEN in backend Secrets so the server can verify its HMAC signature.`,
+            origin: getExpectedOrigin(),
+          });
+          return;
+        }
+
+        if (typeof body?.state === 'string' && body.state.length > 0) {
+          const stateNonce = req.cookies?.[STATE_COOKIE_NAME] as string | undefined;
+          res.clearCookie(STATE_COOKIE_NAME, STATE_COOKIE_BASE);
+          const stateCheck = consumeOAuthState(body.state, stateNonce);
+          if (!stateCheck.valid) {
+            res.status(400).json({ error: 'Invalid or expired Telegram login state' });
+            return;
+          }
+        }
+
+        user = verifyTelegramBotAuthPayload(payload, botToken);
+      }
     }
 
     const existingAccount = findServerUserByTelegramId(user.telegramId);
@@ -397,6 +421,7 @@ app.post('/api/telegram/send-signup-code', async (req, res) => {
     ok: true,
     delivered: false,
     fallback: true,
+    fallbackReason: delivery.botApiError ? 'bot_api_error' : 'missing_token',
     fallbackCode: code,
     fallbackMessage: delivery.message,
     ...(delivery.botApiError ? { botApiError: delivery.botApiError } : {}),
@@ -714,11 +739,13 @@ async function fetchPublicFirestoreLeaderboard(): Promise<LeaderboardEntry[]> {
     const rows = (await resp.json()) as Array<{
       document?: {
         name?: string;
+        updateTime?: string;
         fields?: Record<string, { stringValue?: string; integerValue?: string; doubleValue?: number }>;
       };
     }>;
 
     const validRunners = new Set<RunnerId>(['abebe', 'selam', 'dawit']);
+    const weekStartMs = getUtcWeekStartMs();
     const parsed: LeaderboardEntry[] = [];
     for (const row of rows) {
       const fields = row.document?.fields;
@@ -732,9 +759,22 @@ async function fetchPublicFirestoreLeaderboard(): Promise<LeaderboardEntry[]> {
         const parsedNum = Number(val);
         return Number.isFinite(parsedNum) ? Math.max(0, Math.floor(parsedNum)) : fallback;
       };
+      const updatedFromField = numField('updatedAtMs', 0);
+      const updatedFromDoc = row.document?.updateTime ? Date.parse(row.document.updateTime) : 0;
+      const updatedAtMs =
+        updatedFromField > 0
+          ? updatedFromField
+          : Number.isFinite(updatedFromDoc) && updatedFromDoc > 0
+            ? updatedFromDoc
+            : 0;
+      if (!isTimestampInUtcWeek(updatedAtMs, weekStartMs)) {
+        continue;
+      }
       parsed.push({
         userId: fields['userId']?.stringValue || docId,
         runnerName: fields['runnerName']?.stringValue || 'Runner',
+        photoUrl: sanitizeAvatarOrPresetUrl(fields['photoUrl']?.stringValue ?? null),
+        country: validateOnboardingCountry(fields['country']?.stringValue ?? null),
         score: numField('score', 0),
         distance: numField('distance', 0),
         multiplier: Math.max(1, numField('multiplier', 1)),
@@ -742,6 +782,7 @@ async function fetchPublicFirestoreLeaderboard(): Promise<LeaderboardEntry[]> {
         powerups: numField('powerups', 0),
         rekebots: numField('rekebots', 0),
         characterId: validRunners.has(rawChar as RunnerId) ? (rawChar as RunnerId) : 'abebe',
+        updatedAtMs,
       });
     }
 
@@ -753,9 +794,20 @@ async function fetchPublicFirestoreLeaderboard(): Promise<LeaderboardEntry[]> {
 }
 
 app.get('/api/leaderboard', async (_req, res) => {
-  const localEntries = listServerLeaderboard(25);
+  const nowMs = Date.now();
+  const localEntries = listServerLeaderboard(LEADERBOARD_TOP_LIMIT, nowMs);
   const publicEntries = await fetchPublicFirestoreLeaderboard();
-  res.json({ entries: mergeLeaderboardEntries(localEntries, publicEntries, 25) });
+  const merged = mergeLeaderboardEntries(localEntries, publicEntries, LEADERBOARD_TOP_LIMIT, nowMs);
+  res.json({
+    entries: merged.map((entry) => ({
+      userId: entry.userId,
+      runnerName: entry.runnerName,
+      photoUrl: entry.photoUrl ?? null,
+      country: entry.country ?? null,
+      score: entry.score,
+      updatedAtMs: entry.updatedAtMs,
+    })),
+  });
 });
 
 app.post('/api/leaderboard', (req, res) => {
@@ -776,12 +828,18 @@ app.post('/api/leaderboard', (req, res) => {
     sini?: unknown;
     powerups?: unknown;
     rekebots?: unknown;
+    powerUpScoreBonus?: unknown;
     characterId?: unknown;
   };
+  const storedUser = findServerUserByTelegramId(user.telegramId);
   const result = submitServerLeaderboardRun(
     user.uid,
     typeof body.runnerName === 'string' && body.runnerName.trim() ? body.runnerName : user.displayName,
-    body,
+    {
+      ...body,
+      photoUrl: storedUser?.photoUrl ?? user.photoUrl ?? null,
+      country: storedUser?.country ?? user.country ?? null,
+    },
   );
   res.json(result);
 });

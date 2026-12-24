@@ -1,5 +1,5 @@
 import React, { useEffect, useRef, useState } from 'react';
-import { CheckCircle2, ExternalLink, Loader2, Star, X } from 'lucide-react';
+import { AlertCircle, CheckCircle2, ExternalLink, Loader2, Star, X } from 'lucide-react';
 import { audioManager } from '../game/audio';
 import {
   isValidTelegramInvoiceUrl,
@@ -47,7 +47,8 @@ export function ShopModal({
     orderId: string;
     invoiceUrl: string;
     pkg: ShopPackage;
-    status: 'pending' | 'paid' | 'failed';
+    status: 'pending' | 'cancelled' | 'failed' | 'paid';
+    profileSynced?: boolean;
   } | null>(null);
   const [notice, setNotice] = useState<{
     tone: 'error' | 'setup' | 'success';
@@ -71,34 +72,49 @@ export function ShopModal({
   }, []);
 
   useEffect(() => {
-    if (!activeOrder || activeOrder.status !== 'pending') return;
+    if (
+      !activeOrder ||
+      (activeOrder.status !== 'pending' &&
+        !(activeOrder.status === 'paid' && !activeOrder.profileSynced))
+    ) {
+      return;
+    }
 
     let cancelled = false;
+    let attempts = 0;
     const poll = async () => {
+      attempts += 1;
       const res = await fetchShopOrderStatus(activeOrder.orderId);
-      if (cancelled || !res.order) return;
-      if (res.order.status === 'paid') {
-        setActiveOrder((prev) => (prev ? { ...prev, status: 'paid' } : null));
+      if (cancelled) return;
+      if (res.order?.status === 'paid') {
         if (res.profile) {
           onProfileUpdatedRef.current(res.profile);
         }
-        audioManager.playIntroCelebrate();
-        setNotice({
-          tone: 'success',
-          message: `Payment received! Added ${activeOrder.pkg.title} to your profile.`,
-        });
-      } else if (res.order.status === 'failed') {
-        setActiveOrder((prev) => (prev ? { ...prev, status: 'failed' } : null));
-        setNotice({
-          tone: 'error',
-          message: 'Payment could not be completed. No Stars were charged.',
-        });
-      } else {
-        pollTimerRef.current = window.setTimeout(poll, 2500);
+        if (activeOrder.status !== 'paid') {
+          audioManager.playIntroCelebrate();
+        }
+        setNotice(null);
+        setActiveOrder((prev) =>
+          prev && prev.orderId === activeOrder.orderId
+            ? { ...prev, status: 'paid', profileSynced: true }
+            : prev,
+        );
+      } else if (res.order?.status === 'failed' && activeOrder.status === 'pending') {
+        setNotice(null);
+        setActiveOrder((prev) =>
+          prev && prev.orderId === activeOrder.orderId
+            ? { ...prev, status: 'failed' }
+            : prev,
+        );
+      } else if (activeOrder.status === 'pending' || attempts < 6) {
+        pollTimerRef.current = window.setTimeout(poll, activeOrder.status === 'paid' ? 1200 : 2500);
       }
     };
 
-    pollTimerRef.current = window.setTimeout(poll, 2500);
+    pollTimerRef.current = window.setTimeout(
+      poll,
+      activeOrder.status === 'paid' ? 400 : 2500,
+    );
     return () => {
       cancelled = true;
       if (pollTimerRef.current !== null) {
@@ -106,7 +122,7 @@ export function ShopModal({
         pollTimerRef.current = null;
       }
     };
-  }, [activeOrder?.orderId, activeOrder?.status, activeOrder?.pkg.title]);
+  }, [activeOrder?.orderId, activeOrder?.status, activeOrder?.profileSynced]);
 
   const handleBuyPackage = async (pkg: ShopPackage) => {
     audioManager.playMenuClick();
@@ -156,19 +172,23 @@ export function ShopModal({
         invoiceUrl: res.invoiceUrl,
         pkg,
         status: 'pending',
+        profileSynced: false,
       });
 
       const openedNatively = tryOpenTelegramNativeInvoice(res.invoiceUrl, (status) => {
-        if (status === 'cancelled') {
+        if (status === 'cancelled' || status === 'failed') {
+          setNotice(null);
           setActiveOrder((prev) =>
-            prev && prev.orderId === res.orderId ? { ...prev, status: 'failed' } : prev,
+            prev && prev.orderId === res.orderId ? { ...prev, status } : prev,
           );
-          setNotice({ tone: 'error', message: 'Checkout cancelled.' });
-        } else if (status === 'failed') {
+        } else if (status === 'paid') {
+          setNotice(null);
+          audioManager.playIntroCelebrate();
           setActiveOrder((prev) =>
-            prev && prev.orderId === res.orderId ? { ...prev, status: 'failed' } : prev,
+            prev && prev.orderId === res.orderId
+              ? { ...prev, status: 'paid', profileSynced: false }
+              : prev,
           );
-          setNotice({ tone: 'error', message: 'Telegram Stars payment failed.' });
         }
       });
 
@@ -280,31 +300,90 @@ export function ShopModal({
             </div>
           )}
 
-          {/* Active Pending Order Card */}
-          {activeOrder && activeOrder.status === 'pending' && (
+          {/* Telegram Stars Invoice Status Card */}
+          {activeOrder && (
             <div
               data-testid="shop-pending-order"
-              className="rounded-xl bg-[#0c4a6e]/40 border border-[#38bdf8]/80 p-3 space-y-2"
+              data-order-status={activeOrder.status}
+              className={`rounded-xl border p-3 space-y-2 ${
+                activeOrder.status === 'paid'
+                  ? 'bg-[#14532d]/70 border-[#4ade80]/85'
+                  : activeOrder.status === 'cancelled' || activeOrder.status === 'failed'
+                    ? 'bg-[#450a0a]/75 border-[#f87171]/80'
+                    : 'bg-[#0c4a6e]/40 border-[#38bdf8]/80'
+              }`}
             >
-              <div className="flex items-center gap-2 text-xs font-bold text-[#e0f2fe]">
-                <Loader2 className="w-4 h-4 animate-spin text-[#7dd3fc] shrink-0" />
-                <span>Waiting for {activeOrder.pkg.starsPrice} Stars payment…</span>
-              </div>
-              <p className="text-[11px] text-[#bae6fd]/90 leading-snug">
-                Complete your Telegram Stars invoice for <strong>{activeOrder.pkg.title}</strong>.
-                Your balance will update automatically once Telegram confirms payment.
-              </p>
-              {isValidTelegramInvoiceUrl(activeOrder.invoiceUrl) && (
-                <a
-                  href={activeOrder.invoiceUrl}
-                  target="_blank"
-                  rel="noopener noreferrer"
-                  className="inline-flex items-center justify-center gap-1.5 w-full py-2 px-3 rounded-lg bg-[#0284c7] hover:bg-[#0369a1] text-white text-xs font-bold"
-                >
-                  <TelegramSvgIcon className="w-4 h-4 shrink-0" />
-                  <span>Open Telegram Invoice</span>
-                  <ExternalLink className="w-3.5 h-3.5 shrink-0" />
-                </a>
+              {activeOrder.status === 'pending' ? (
+                <>
+                  <div className="flex items-center gap-2 text-xs font-bold text-[#e0f2fe]">
+                    <Loader2 className="w-4 h-4 animate-spin text-[#7dd3fc] shrink-0" />
+                    <span>Waiting for {activeOrder.pkg.starsPrice} Stars payment…</span>
+                  </div>
+                  <p className="text-[11px] text-[#bae6fd]/90 leading-snug">
+                    Complete your Telegram Stars invoice for <strong>{activeOrder.pkg.title}</strong>.
+                    Your balance will update automatically once Telegram confirms payment.
+                  </p>
+                  {isValidTelegramInvoiceUrl(activeOrder.invoiceUrl) && (
+                    <a
+                      href={activeOrder.invoiceUrl}
+                      target="_blank"
+                      rel="noopener noreferrer"
+                      className="inline-flex items-center justify-center gap-1.5 w-full py-2 px-3 rounded-lg bg-[#0284c7] hover:bg-[#0369a1] text-white text-xs font-bold"
+                    >
+                      <TelegramSvgIcon className="w-4 h-4 shrink-0" />
+                      <span>Open Telegram Invoice</span>
+                      <ExternalLink className="w-3.5 h-3.5 shrink-0" />
+                    </a>
+                  )}
+                </>
+              ) : activeOrder.status === 'paid' ? (
+                <div className="flex items-start justify-between gap-2">
+                  <div className="space-y-1 min-w-0">
+                    <div className="flex items-center gap-2 text-xs font-bold text-[#dcfce7]">
+                      <CheckCircle2 className="w-4 h-4 text-[#4ade80] shrink-0" />
+                      <span>Payment successful! Thank you for your purchase.</span>
+                    </div>
+                    <p className="text-[11px] text-[#bbf7d0]/90 leading-snug">
+                      <strong>{activeOrder.pkg.title}</strong> has been added to your account.
+                    </p>
+                  </div>
+                  <button
+                    type="button"
+                    data-testid="shop-order-dismiss"
+                    aria-label="Dismiss payment status"
+                    onClick={() => {
+                      audioManager.playMenuClick();
+                      setActiveOrder(null);
+                    }}
+                    className="w-6 h-6 rounded-lg bg-black/25 border border-[#4ade80]/40 flex items-center justify-center text-[#bbf7d0] hover:text-white shrink-0 cursor-pointer"
+                  >
+                    <X className="w-3.5 h-3.5" />
+                  </button>
+                </div>
+              ) : (
+                <div className="flex items-start justify-between gap-2">
+                  <div className="space-y-1 min-w-0">
+                    <div className="flex items-center gap-2 text-xs font-bold text-[#fecaca]">
+                      <AlertCircle className="w-4 h-4 text-[#f87171] shrink-0" />
+                      <span>Purchase has been cancelled</span>
+                    </div>
+                    <p className="text-[11px] text-[#fecaca]/85 leading-snug">
+                      No Stars were charged for <strong>{activeOrder.pkg.title}</strong>.
+                    </p>
+                  </div>
+                  <button
+                    type="button"
+                    data-testid="shop-order-dismiss"
+                    aria-label="Dismiss payment status"
+                    onClick={() => {
+                      audioManager.playMenuClick();
+                      setActiveOrder(null);
+                    }}
+                    className="w-6 h-6 rounded-lg bg-black/25 border border-[#f87171]/40 flex items-center justify-center text-[#fecaca] hover:text-white shrink-0 cursor-pointer"
+                  >
+                    <X className="w-3.5 h-3.5" />
+                  </button>
+                </div>
               )}
             </div>
           )}

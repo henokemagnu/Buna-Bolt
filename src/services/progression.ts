@@ -21,6 +21,11 @@ import type {
   SurpriseBoxReward,
 } from '../game/types';
 import { fetchWithTimeout } from './network';
+import {
+  getUtcWeekStartMs,
+  isTimestampInUtcWeek,
+  LEADERBOARD_TOP_LIMIT,
+} from './profileHelpers';
 
 const LOCAL_PROFILE_KEY = 'buna_bolt_profile_v1';
 const PENDING_PROFILE_SYNC_KEY = 'buna_bolt_pending_profile_v1';
@@ -218,14 +223,46 @@ export function queuePendingRunSubmission(item: PendingLeaderboardRun): void {
   safeWriteJson(PENDING_RUNS_SYNC_KEY, trimmed);
 }
 
-export function loadCachedLeaderboard(): LeaderboardEntry[] {
-  const raw = safeReadJson<LeaderboardEntry[]>(LEADERBOARD_CACHE_KEY);
-  return Array.isArray(raw) ? raw : [];
+interface CachedLeaderboardPayload {
+  weekStartMs: number;
+  entries: LeaderboardEntry[];
 }
 
-export function saveCachedLeaderboard(entries: LeaderboardEntry[]): void {
+export function loadCachedLeaderboard(nowMs: number = Date.now()): LeaderboardEntry[] {
+  const currentWeekStart = getUtcWeekStartMs(nowMs);
+  const raw = safeReadJson<CachedLeaderboardPayload | LeaderboardEntry[]>(LEADERBOARD_CACHE_KEY);
+  if (!raw) return [];
+  if (Array.isArray(raw)) {
+    return raw
+      .filter(
+        (entry) =>
+          entry.updatedAtMs !== undefined &&
+          isTimestampInUtcWeek(entry.updatedAtMs, currentWeekStart),
+      )
+      .slice(0, LEADERBOARD_TOP_LIMIT);
+  }
+  if (raw.weekStartMs !== currentWeekStart || !Array.isArray(raw.entries)) {
+    return [];
+  }
+  return raw.entries
+    .filter(
+      (entry) =>
+        entry.updatedAtMs === undefined ||
+        isTimestampInUtcWeek(entry.updatedAtMs, currentWeekStart),
+    )
+    .slice(0, LEADERBOARD_TOP_LIMIT);
+}
+
+export function saveCachedLeaderboard(
+  entries: LeaderboardEntry[],
+  nowMs: number = Date.now(),
+): void {
   if (!Array.isArray(entries)) return;
-  safeWriteJson(LEADERBOARD_CACHE_KEY, entries.slice(0, 100));
+  const payload: CachedLeaderboardPayload = {
+    weekStartMs: getUtcWeekStartMs(nowMs),
+    entries: entries.slice(0, LEADERBOARD_TOP_LIMIT),
+  };
+  safeWriteJson(LEADERBOARD_CACHE_KEY, payload);
 }
 
 export async function loadOrCreateCloudProfile(
@@ -367,7 +404,7 @@ export async function fetchGlobalLeaderboard(): Promise<LeaderboardEntry[]> {
     throw new Error('Unable to load global leaderboard.');
   }
   const data = (await resp.json()) as { entries?: LeaderboardEntry[] };
-  const entries = Array.isArray(data.entries) ? data.entries : [];
+  const entries = (Array.isArray(data.entries) ? data.entries : []).slice(0, LEADERBOARD_TOP_LIMIT);
   saveCachedLeaderboard(entries);
   return entries;
 }

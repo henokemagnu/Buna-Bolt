@@ -832,8 +832,9 @@ function BunaBoltApp() {
       });
       setProfile(updatedProfile);
       void saveCloudProfileWithQueue(updatedProfile);
+      void refreshLeaderboard();
     },
-    [activeSession],
+    [activeSession, refreshLeaderboard],
   );
 
   const handleDeleteAccount = useCallback(async () => {

@@ -3,7 +3,7 @@ import type { ShopPackage } from '../src/game/shop.ts';
 import { isValidTelegramInvoiceUrl } from '../src/game/shop.ts';
 
 export function getTelegramBotToken(): string {
-  return (process.env['TELEGRAM_BOT_TOKEN'] || '').trim();
+  return (process.env['TELEGRAM_BOT_TOKEN'] || process.env['BOT_TOKEN'] || '').trim();
 }
 
 export function getTelegramWebhookSecret(): string {

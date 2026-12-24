@@ -699,13 +699,16 @@ export function OnboardingAuthModal({ onAuthenticated }: OnboardingAuthModalProp
 
             {codeDeliveryInfo?.fallback && (
               <div
+                role="status"
                 data-testid="auth-signup-fallback-banner"
                 className="rounded-2xl bg-[#0c1a24] border border-[#38bdf8]/60 p-3 text-xs text-[#bae6fd] space-y-1"
               >
-                <div className="font-bold text-[#7dd3fc]">
-                  Preview Fallback (Bot Inbox Simulation)
+                <div className="font-bold text-[#7dd3fc] select-all">
+                  {codeDeliveryInfo.fallbackReason === 'bot_api_error'
+                    ? `Dev preview code: ${codeDeliveryInfo.fallbackCode ?? ''} — Bot DM delivery failed (${codeDeliveryInfo.botApiError || 'check TELEGRAM_BOT_TOKEN'})`
+                    : `Dev preview code: ${codeDeliveryInfo.fallbackCode ?? ''} — add TELEGRAM_BOT_TOKEN in Secrets for live bot DM delivery`}
                 </div>
-                <p className="text-[11px] leading-snug text-[#e0f2fe]">
+                <p className="text-[11px] leading-snug text-[#e0f2fe]/85">
                   {codeDeliveryInfo.fallbackMessage ||
                     `Your Buna Bolt verification code is: ${codeDeliveryInfo.fallbackCode}. If you didn't request this, you can safely ignore this message.`}
                 </p>

@@ -156,6 +156,8 @@ export interface PlayerProfile {
 export interface LeaderboardEntry {
   userId: string;
   runnerName: string;
+  photoUrl?: string | null;
+  country?: string | null;
   score: number;
   distance: number;
   multiplier: number;

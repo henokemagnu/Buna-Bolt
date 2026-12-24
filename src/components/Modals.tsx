@@ -11,6 +11,7 @@ import {
   Loader2,
   Lock,
   LogOut,
+  Medal,
   Music,
   Play,
   RefreshCw,
@@ -73,7 +74,9 @@ import {
   DEFAULT_PROFILE_ICON_URL,
   GENDER_OPTIONS,
   generateDeleteAccountCaptchaCode,
+  getCountryFlagEmoji,
   isValidSignupVerificationCodeFormat,
+  LEADERBOARD_TOP_LIMIT,
   ONBOARDING_MAX_AGE,
   ONBOARDING_MIN_AGE,
   PRESET_AVATARS,
@@ -455,6 +458,39 @@ export function MissionsModal({ profile, onClose }: MissionsModalProps) {
   );
 }
 
+function LeaderboardAvatar({
+  photoUrl,
+  name,
+  ringClass,
+}: {
+  photoUrl?: string | null;
+  name: string;
+  ringClass: string;
+}) {
+  const [imgFailed, setImgFailed] = useState(false);
+
+  useEffect(() => {
+    setImgFailed(false);
+  }, [photoUrl]);
+
+  const resolvedSrc = !imgFailed && photoUrl ? photoUrl : DEFAULT_PROFILE_ICON_URL;
+  const isDefaultIcon = resolvedSrc === DEFAULT_PROFILE_ICON_URL;
+
+  return (
+    <span
+      className={`w-9 h-9 rounded-full overflow-hidden shrink-0 border ${ringClass} bg-[#1a0d05] flex items-center justify-center`}
+    >
+      <img
+        src={resolvedSrc}
+        alt={name}
+        onError={() => setImgFailed(true)}
+        referrerPolicy="no-referrer"
+        className={`w-full h-full object-cover object-center ${isDefaultIcon ? 'scale-115' : ''}`}
+      />
+    </span>
+  );
+}
+
 interface LeaderboardModalProps {
   entries: LeaderboardEntry[];
   loading: boolean;
@@ -477,6 +513,10 @@ export function LeaderboardModal({
   onClose,
 }: LeaderboardModalProps) {
   const { t, languageMeta } = useLanguage();
+  const topEntries = [...entries]
+    .sort((a, b) => b.score - a.score)
+    .slice(0, LEADERBOARD_TOP_LIMIT);
+
   return (
     <div className="absolute inset-0 z-30 flex items-center justify-center bg-black/60 p-3.5">
       <div
@@ -488,13 +528,13 @@ export function LeaderboardModal({
       >
         <div className="flex items-center justify-between mb-3">
           <div className="flex items-center gap-2">
-            <Trophy className="w-6 h-6 text-[#4ade80]" />
+            <Trophy className="w-6 h-6 text-[#4ade80] shrink-0" />
             <div>
               <h2 className="font-laser uppercase text-xl sm:text-2xl text-[#fef3c7] leading-tight">
                 {t.leaderboardTitle}
               </h2>
-              <p className="text-xs text-[#86efac]">
-                {formatText(t.leaderboardSub, { score: profile.bestScore })}
+              <p className="text-xs text-[#86efac]" data-testid="leaderboard-subtitle">
+                {t.leaderboardSub}
               </p>
             </div>
           </div>
@@ -502,7 +542,7 @@ export function LeaderboardModal({
             type="button"
             aria-label={t.close}
             onClick={onClose}
-            className="w-9 h-9 rounded-xl bg-[#1a0d05] border border-[#78350f] flex items-center justify-center text-[#fde68a] cursor-pointer"
+            className="w-9 h-9 rounded-xl bg-[#1a0d05] border border-[#78350f] flex items-center justify-center text-[#fde68a] cursor-pointer shrink-0"
           >
             <X className="w-4 h-4" />
           </button>
@@ -538,46 +578,103 @@ export function LeaderboardModal({
                 {t.retry}
               </button>
             </div>
-          ) : entries.length === 0 ? (
+          ) : topEntries.length === 0 ? (
             <div className="py-10 text-center text-sm text-[#fde68a]/80">
               {t.noOnlineRuns}
             </div>
           ) : (
-            entries.map((entry, idx) => {
+            topEntries.map((entry, idx) => {
               const isMe = entry.userId === profile.uid;
+              const flagEmoji = getCountryFlagEmoji(entry.country);
+
+              const rowBannerClass =
+                idx === 0
+                  ? 'bg-gradient-to-r from-[#784b06] via-[#b47409] to-[#4e3004] border-[#fde047] shadow-[0_4px_16px_rgba(250,204,21,0.28)]'
+                  : idx === 1
+                    ? 'bg-gradient-to-r from-[#334155] via-[#475569] to-[#1e293b] border-[#e2e8f0] shadow-[0_4px_14px_rgba(226,232,240,0.2)]'
+                    : idx === 2
+                      ? 'bg-gradient-to-r from-[#6c2e12] via-[#9a3412] to-[#4a1d0b] border-[#fb923c] shadow-[0_4px_14px_rgba(251,146,60,0.22)]'
+                      : isMe
+                        ? 'bg-[#14532d]/60 border-[#4ade80]'
+                        : 'bg-[#1a0d05] border-[#78350f]/70';
+
+              const medalBadgeClass =
+                idx === 0
+                  ? 'bg-gradient-to-b from-[#fef08a] to-[#eab308] text-[#231208] border border-[#fef9c3] shadow-sm'
+                  : idx === 1
+                    ? 'bg-gradient-to-b from-[#f8fafc] to-[#cbd5e1] text-[#0f172a] border border-white shadow-sm'
+                    : idx === 2
+                      ? 'bg-gradient-to-b from-[#fed7aa] to-[#ea580c] text-[#231208] border border-[#ffedd5] shadow-sm'
+                      : 'bg-[#2c180b] text-[#fde68a] border border-[#78350f]/60';
+
+              const avatarRingClass =
+                idx === 0
+                  ? 'border-[#fde047]'
+                  : idx === 1
+                    ? 'border-[#e2e8f0]'
+                    : idx === 2
+                      ? 'border-[#fb923c]'
+                      : isMe
+                        ? 'border-[#4ade80]'
+                        : 'border-[#78350f]';
+
+              const scoreColorClass =
+                idx === 0
+                  ? 'text-[#fef08a]'
+                  : idx === 1
+                    ? 'text-[#f8fafc]'
+                    : idx === 2
+                      ? 'text-[#fed7aa]'
+                      : 'text-[#fde047]';
+
               return (
                 <div
                   key={entry.userId}
-                  className={`flex items-center justify-between gap-3 px-3.5 py-2.5 rounded-2xl border ${
-                    isMe
-                      ? 'bg-[#14532d]/60 border-[#4ade80]'
-                      : 'bg-[#1a0d05] border-[#78350f]/70'
+                  data-testid="leaderboard-row"
+                  data-rank={idx + 1}
+                  className={`flex items-center justify-between gap-2.5 px-3 py-2.5 rounded-2xl border ${rowBannerClass} ${
+                    isMe && idx < 3 ? 'ring-2 ring-[#4ade80]' : ''
                   }`}
                 >
-                  <div className="flex items-center gap-3 min-w-0">
+                  <div className="flex items-center gap-2.5 min-w-0 flex-1">
                     <span
-                      className={`w-7 h-7 rounded-lg flex items-center justify-center text-xs font-extrabold tabular-nums ${
-                        idx === 0
-                          ? 'bg-[#facc15] text-[#231208]'
-                          : idx === 1
-                            ? 'bg-[#e2e8f0] text-[#0f172a]'
-                            : idx === 2
-                              ? 'bg-[#d97706] text-[#fff8eb]'
-                              : 'bg-[#2c180b] text-[#fde68a]'
-                      }`}
+                      aria-hidden="true"
+                      className={`w-8 h-8 rounded-xl flex items-center justify-center shrink-0 text-xs font-extrabold tabular-nums ${medalBadgeClass}`}
                     >
-                      {idx + 1}
+                      {idx < 3 ? (
+                        <Medal className="w-4 h-4 shrink-0" />
+                      ) : (
+                        idx + 1
+                      )}
                     </span>
-                    <div className="min-w-0">
-                      <div className="text-sm font-bold text-[#fff8eb] truncate">
+
+                    <LeaderboardAvatar
+                      photoUrl={entry.photoUrl}
+                      name={entry.runnerName}
+                      ringClass={avatarRingClass}
+                    />
+
+                    <div className="flex items-center gap-1.5 min-w-0 flex-1">
+                      <span
+                        className="text-sm font-bold text-[#fff8eb] truncate"
+                        data-testid="leaderboard-player-name"
+                      >
                         {entry.runnerName}
-                      </div>
-                      <div className="text-[11px] text-[#fde68a]/70 tabular-nums">
-                        {entry.distance}m · {entry.sini} {t.sini} · {entry.rekebots} {t.rekebots}
-                      </div>
+                      </span>
+                      <span
+                        className="text-base leading-none shrink-0"
+                        data-testid="leaderboard-country-flag"
+                        aria-label={entry.country || 'Country flag'}
+                      >
+                        {flagEmoji}
+                      </span>
                     </div>
                   </div>
-                  <div className="text-lg font-extrabold tracking-tight tabular-nums text-[#fde047]">
+
+                  <div
+                    data-testid="leaderboard-player-score"
+                    className={`text-base sm:text-lg font-extrabold tracking-tight tabular-nums shrink-0 ${scoreColorClass}`}
+                  >
                     {entry.score}
                   </div>
                 </div>
@@ -2281,8 +2378,10 @@ export function TelegramAuthNoticeModal({
                     data-testid="notice-signup-fallback-banner"
                     className="rounded-xl bg-[#2c190a] border border-[#f59e0b]/80 p-2.5 text-left space-y-1"
                   >
-                    <div className="text-[10px] font-extrabold uppercase tracking-wider text-[#fcd34d]">
-                      Preview Bot Inbox Notice (No BOT_TOKEN Configured)
+                    <div className="text-[10px] font-extrabold text-[#fcd34d] select-all">
+                      {codeDeliveryInfo.fallbackReason === 'bot_api_error'
+                        ? `Dev preview code: ${codeDeliveryInfo.fallbackCode ?? ''} — Bot DM delivery failed (${codeDeliveryInfo.botApiError || 'check TELEGRAM_BOT_TOKEN'})`
+                        : `Dev preview code: ${codeDeliveryInfo.fallbackCode ?? ''} — add TELEGRAM_BOT_TOKEN in Secrets for live bot DM delivery`}
                     </div>
                     <p className="text-[11px] text-[#fef3c7] leading-snug select-all">
                       {codeDeliveryInfo.fallbackMessage}

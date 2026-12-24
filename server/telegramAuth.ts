@@ -37,7 +37,7 @@ let jwksCache: CachedJwks | null = null;
 export function resolveTelegramConfig(env: NodeJS.ProcessEnv = process.env): TelegramConfigMode {
   const clientId = (env['TELEGRAM_CLIENT_ID'] || env['VITE_TELEGRAM_CLIENT_ID'] || '').trim();
   const clientSecret = (env['TELEGRAM_CLIENT_SECRET'] || '').trim() || undefined;
-  const botToken = (env['BOT_TOKEN'] || env['TELEGRAM_BOT_TOKEN'] || '').trim();
+  const botToken = (env['TELEGRAM_BOT_TOKEN'] || env['BOT_TOKEN'] || '').trim();
   const validBotToken = botToken && botToken.includes(':') ? botToken : undefined;
 
   if (clientId) {
@@ -261,13 +261,24 @@ export function verifyTelegramWebAppInitData(
     throw new Error('Malformed Telegram Mini App user payload');
   }
 
-  const userObj = parsedUser as Record<string, unknown>;
+  return sanitizeTelegramMiniAppUser(parsedUser);
+}
+
+/**
+ * Normalizes and validates a raw Telegram WebApp `user` object (used both after
+ * HMAC verification and as a non-production fallback when TELEGRAM_BOT_TOKEN is unset).
+ */
+export function sanitizeTelegramMiniAppUser(rawUser: unknown): TelegramSessionUser {
+  if (!rawUser || typeof rawUser !== 'object' || Array.isArray(rawUser)) {
+    throw new Error('Malformed Telegram Mini App user payload');
+  }
+  const userObj = rawUser as Record<string, unknown>;
   const rawId = userObj['id'];
-  if (rawId === undefined || rawId === null || !/^\d{1,30}$/.test(String(rawId))) {
+  if (rawId === undefined || rawId === null || !/^\d{1,30}$/.test(String(rawId).trim())) {
     throw new Error('Missing or invalid Telegram user id');
   }
 
-  const telegramId = String(rawId);
+  const telegramId = String(rawId).trim();
   return {
     uid: buildTelegramUid(telegramId),
     telegramId,
@@ -275,10 +286,42 @@ export function verifyTelegramWebAppInitData(
     displayName: formatTelegramDisplayName({
       firstName: userObj['first_name'],
       lastName: userObj['last_name'],
+      name: userObj['name'],
       username: userObj['username'],
     }),
     photoUrl: sanitizePhotoUrl(userObj['photo_url']),
   };
+}
+
+/**
+ * Preview/dev fallback parser used ONLY when neither TELEGRAM_BOT_TOKEN nor BOT_TOKEN
+ * is set in backend secrets yet. Extracts the Telegram Mini App user from `initData` or
+ * `initDataUnsafe.user` without cryptographic HMAC verification.
+ */
+export function parseUnsafeTelegramWebAppInitData(
+  initDataRaw: string,
+  unsafeUserFallback?: unknown,
+): TelegramSessionUser {
+  const trimmed = typeof initDataRaw === 'string' ? initDataRaw.trim() : '';
+  if (trimmed && trimmed.length <= 8192) {
+    const params = new URLSearchParams(trimmed);
+    const rawUserJson = params.get('user');
+    if (rawUserJson) {
+      let parsedUser: unknown;
+      try {
+        parsedUser = JSON.parse(rawUserJson);
+      } catch {
+        throw new Error('Malformed Telegram Mini App user payload');
+      }
+      return sanitizeTelegramMiniAppUser(parsedUser);
+    }
+  }
+
+  if (unsafeUserFallback && typeof unsafeUserFallback === 'object' && !Array.isArray(unsafeUserFallback)) {
+    return sanitizeTelegramMiniAppUser(unsafeUserFallback);
+  }
+
+  throw new Error('Telegram Mini App user data is missing.');
 }
 
 function decodeBase64UrlBuffer(segment: string): Buffer {
@@ -458,7 +501,7 @@ export async function verifyTelegramIdToken(
 }
 
 export function resolveTelegramBotToken(env: NodeJS.ProcessEnv = process.env): string | null {
-  const token = (env['BOT_TOKEN'] || env['TELEGRAM_BOT_TOKEN'] || '').trim();
+  const token = (env['TELEGRAM_BOT_TOKEN'] || env['BOT_TOKEN'] || '').trim();
   return token && token.includes(':') ? token : null;
 }
 

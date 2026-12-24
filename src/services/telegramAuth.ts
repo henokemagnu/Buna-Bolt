@@ -145,6 +145,7 @@ export type NormalizedTelegramAuthPayload =
   | {
       kind: 'webapp_init_data';
       initData: string;
+      initDataUnsafeUser?: TelegramWebAppUser | null;
       keys: string[];
     };
 
@@ -657,7 +658,12 @@ async function verifyTelegramAuthWithBackend(
 ): Promise<TelegramSignInFlowResult> {
   const baseBody =
     normalized.kind === 'webapp_init_data'
-      ? { initData: normalized.initData }
+      ? {
+          initData: normalized.initData,
+          ...(normalized.initDataUnsafeUser
+            ? { initDataUnsafeUser: normalized.initDataUnsafeUser }
+            : {}),
+        }
       : normalized.kind === 'id_token'
         ? { id_token: normalized.idToken }
         : normalized.kind === 'tg_auth_result'
@@ -751,6 +757,7 @@ async function verifyTelegramAuthWithBackend(
 export interface SignupVerificationCodeResult {
   delivered: boolean;
   fallback: boolean;
+  fallbackReason?: 'missing_token' | 'bot_api_error';
   fallbackCode?: string;
   fallbackMessage?: string;
   botApiError?: string;
@@ -779,6 +786,7 @@ export async function sendTelegramSignupCode(
     ok?: boolean;
     delivered?: boolean;
     fallback?: boolean;
+    fallbackReason?: 'missing_token' | 'bot_api_error';
     fallbackCode?: string;
     fallbackMessage?: string;
     botApiError?: string;
@@ -792,6 +800,9 @@ export async function sendTelegramSignupCode(
   return {
     delivered: Boolean(data.delivered),
     fallback: Boolean(data.fallback),
+    ...(data.fallbackReason === 'missing_token' || data.fallbackReason === 'bot_api_error'
+      ? { fallbackReason: data.fallbackReason }
+      : {}),
     ...(typeof data.fallbackCode === 'string' ? { fallbackCode: data.fallbackCode } : {}),
     ...(typeof data.fallbackMessage === 'string' ? { fallbackMessage: data.fallbackMessage } : {}),
     ...(typeof data.botApiError === 'string' ? { botApiError: data.botApiError } : {}),
@@ -948,18 +959,13 @@ export async function signInWithTelegramMiniApp(
   }
 
   const rawInitData = typeof webApp?.initData === 'string' ? webApp.initData.trim() : '';
-  if (!rawInitData) {
-    throw new TelegramAuthError(
-      'Unable to verify Telegram Mini App session because signed initData is missing. Please reopen Buna Bolt from the Telegram bot.',
-      { setupRequired: true },
-    );
-  }
 
   return await verifyTelegramAuthWithBackend(
     {
       kind: 'webapp_init_data',
       initData: rawInitData,
-      keys: ['initData'],
+      initDataUnsafeUser: miniAppUser,
+      keys: rawInitData ? ['initData', 'initDataUnsafeUser'] : ['initDataUnsafeUser'],
     },
     intent,
   );

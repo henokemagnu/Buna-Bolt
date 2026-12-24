@@ -14,6 +14,10 @@ import {
   setMiniAppSignedOutThisSession,
   TelegramAuthError,
 } from '../services/telegramAuth.ts';
+import {
+  loadCachedLeaderboard,
+  saveCachedLeaderboard,
+} from '../services/progression.ts';
 
 function toBase64Url(input: string): string {
   return Buffer.from(input, 'utf8')
@@ -227,4 +231,48 @@ test('Telegram Mini App detection checks initDataUnsafe.user and tracks per-sess
   assert.equal(initTelegramMiniApp(webAppOnlyWin), true);
   assert.equal(readyCalls, 1);
   assert.equal(expandCalls, 1);
+});
+
+test('leaderboard cache expires on weekly rollover and caps stored rows to Top 10', () => {
+  const prevDescriptor = Object.getOwnPropertyDescriptor(globalThis, 'localStorage');
+  const mem = createMemoryStorage();
+  Object.defineProperty(globalThis, 'localStorage', {
+    configurable: true,
+    value: mem,
+  });
+
+  try {
+    const sundayMs = Date.UTC(2026, 2, 22, 23, 50, 0, 0);
+    const mondayMs = Date.UTC(2026, 2, 23, 0, 1, 0, 0);
+
+    const sampleEntries = Array.from({ length: 12 }, (_, idx) => ({
+      userId: `tg_${idx}`,
+      runnerName: `Runner ${idx}`,
+      photoUrl: null,
+      country: 'Ethiopia',
+      score: 1000 - idx * 10,
+      distance: 500,
+      multiplier: 1,
+      sini: 10,
+      powerups: 1,
+      rekebots: 1,
+      characterId: 'abebe' as const,
+      updatedAtMs: sundayMs,
+    }));
+
+    saveCachedLeaderboard(sampleEntries, sundayMs);
+    const sameWeekLoaded = loadCachedLeaderboard(sundayMs + 60_000);
+    assert.equal(sameWeekLoaded.length, 10);
+    assert.equal(sameWeekLoaded[0]?.score, 1000);
+
+    // On Monday 00:01 UTC the previous week cache expires cleanly
+    const rolledOver = loadCachedLeaderboard(mondayMs);
+    assert.deepEqual(rolledOver, []);
+  } finally {
+    if (prevDescriptor) {
+      Object.defineProperty(globalThis, 'localStorage', prevDescriptor);
+    } else {
+      delete (globalThis as { localStorage?: Storage }).localStorage;
+    }
+  }
 });
