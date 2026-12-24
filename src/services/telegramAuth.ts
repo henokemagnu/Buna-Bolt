@@ -153,16 +153,35 @@ export class TelegramAuthError extends Error {
   setupRequired: boolean;
   callbackUrl?: string;
   origin?: string;
+  rateLimited?: boolean;
+  retryAfterSeconds?: number;
+  sentAt?: number;
+  expiresAt?: number;
+  codeReason?: string;
 
   constructor(
     message: string,
-    opts?: { setupRequired?: boolean; callbackUrl?: string; origin?: string },
+    opts?: {
+      setupRequired?: boolean;
+      callbackUrl?: string;
+      origin?: string;
+      rateLimited?: boolean;
+      retryAfterSeconds?: number;
+      sentAt?: number;
+      expiresAt?: number;
+      codeReason?: string;
+    },
   ) {
     super(message);
     this.name = 'TelegramAuthError';
     this.setupRequired = Boolean(opts?.setupRequired);
     this.callbackUrl = opts?.callbackUrl;
     this.origin = opts?.origin;
+    this.rateLimited = opts?.rateLimited;
+    this.retryAfterSeconds = opts?.retryAfterSeconds;
+    this.sentAt = opts?.sentAt;
+    this.expiresAt = opts?.expiresAt;
+    this.codeReason = opts?.codeReason;
   }
 }
 
@@ -761,6 +780,9 @@ export interface SignupVerificationCodeResult {
   fallbackCode?: string;
   fallbackMessage?: string;
   botApiError?: string;
+  sentAt?: number;
+  expiresAt?: number;
+  cooldownSeconds?: number;
 }
 
 export async function sendTelegramSignupCode(
@@ -790,11 +812,22 @@ export async function sendTelegramSignupCode(
     fallbackCode?: string;
     fallbackMessage?: string;
     botApiError?: string;
+    sentAt?: number;
+    expiresAt?: number;
+    cooldownSeconds?: number;
+    rateLimited?: boolean;
+    retryAfterSeconds?: number;
     error?: string;
   };
 
   if (!resp.ok || !data.ok) {
-    throw new TelegramAuthError(data.error || 'Unable to send Telegram verification code.');
+    throw new TelegramAuthError(data.error || 'Unable to send Telegram verification code.', {
+      rateLimited: Boolean(data.rateLimited || resp.status === 429),
+      retryAfterSeconds:
+        typeof data.retryAfterSeconds === 'number' ? data.retryAfterSeconds : undefined,
+      sentAt: typeof data.sentAt === 'number' ? data.sentAt : undefined,
+      expiresAt: typeof data.expiresAt === 'number' ? data.expiresAt : undefined,
+    });
   }
 
   return {
@@ -806,6 +839,9 @@ export async function sendTelegramSignupCode(
     ...(typeof data.fallbackCode === 'string' ? { fallbackCode: data.fallbackCode } : {}),
     ...(typeof data.fallbackMessage === 'string' ? { fallbackMessage: data.fallbackMessage } : {}),
     ...(typeof data.botApiError === 'string' ? { botApiError: data.botApiError } : {}),
+    ...(typeof data.sentAt === 'number' ? { sentAt: data.sentAt } : {}),
+    ...(typeof data.expiresAt === 'number' ? { expiresAt: data.expiresAt } : {}),
+    ...(typeof data.cooldownSeconds === 'number' ? { cooldownSeconds: data.cooldownSeconds } : {}),
   };
 }
 
@@ -850,10 +886,13 @@ export async function completeTelegramAccountCreation(params: {
     user?: TelegramUser;
     account?: BunaBoltUserRecord;
     error?: string;
+    codeReason?: string;
   };
 
   if (!resp.ok || !data.ok || !data.user || !data.account) {
-    throw new TelegramAuthError(data.error || 'Unable to create Buna Bolt account.');
+    throw new TelegramAuthError(data.error || 'Unable to create Buna Bolt account.', {
+      codeReason: typeof data.codeReason === 'string' ? data.codeReason : undefined,
+    });
   }
 
   const savedAccount = saveLocalUserRecord(data.account);

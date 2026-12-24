@@ -182,6 +182,111 @@ export function isValidSignupVerificationCodeFormat(raw: unknown): boolean {
   return typeof raw === 'string' && /^\d{6}$/.test(raw.trim());
 }
 
+export const SIGNUP_CODE_COOLDOWN_SECONDS = 60;
+export const SIGNUP_CODE_COOLDOWN_MS = SIGNUP_CODE_COOLDOWN_SECONDS * 1000;
+export const SIGNUP_CODE_COOLDOWN_STORAGE_KEY = 'buna_bolt_signup_code_cooldown_v1';
+export const SIGNUP_CODE_MISMATCH_MESSAGE =
+  'Incorrect verification code. Please check the 6-digit code sent by the bot.';
+export const SIGNUP_CODE_EXPIRED_MESSAGE =
+  'Verification code expired. Please tap Resend 6-Digit Code.';
+
+export interface SignupCodeCooldownRecord {
+  telegramId: string;
+  sentAtMs: number;
+  expiresAtMs: number;
+}
+
+interface CooldownStorageLike {
+  getItem(key: string): string | null;
+  setItem(key: string, value: string): void;
+  removeItem?: (key: string) => void;
+}
+
+function getCooldownStorage(override?: CooldownStorageLike): CooldownStorageLike | null {
+  if (override) return override;
+  try {
+    return typeof localStorage !== 'undefined' ? localStorage : null;
+  } catch {
+    return null;
+  }
+}
+
+export function computeRemainingCooldownSeconds(
+  expiresAtMs: number | null | undefined,
+  nowMs: number = Date.now(),
+): number {
+  if (typeof expiresAtMs !== 'number' || !Number.isFinite(expiresAtMs) || expiresAtMs <= nowMs) {
+    return 0;
+  }
+  return Math.min(SIGNUP_CODE_COOLDOWN_SECONDS, Math.ceil((expiresAtMs - nowMs) / 1000));
+}
+
+export function saveSignupCodeCooldown(
+  telegramId: string,
+  sentAtMs: number,
+  expiresAtMs: number,
+  storageOverride?: CooldownStorageLike,
+): void {
+  const cleanTgId = String(telegramId ?? '').trim();
+  const storage = getCooldownStorage(storageOverride);
+  if (!cleanTgId || !storage) return;
+  try {
+    const raw = storage.getItem(SIGNUP_CODE_COOLDOWN_STORAGE_KEY);
+    const parsed = raw ? (JSON.parse(raw) as Record<string, SignupCodeCooldownRecord>) : {};
+    const map = parsed && typeof parsed === 'object' && !Array.isArray(parsed) ? parsed : {};
+    map[cleanTgId] = { telegramId: cleanTgId, sentAtMs, expiresAtMs };
+    storage.setItem(SIGNUP_CODE_COOLDOWN_STORAGE_KEY, JSON.stringify(map));
+  } catch {
+    // Ignore storage errors
+  }
+}
+
+export function loadSignupCodeCooldown(
+  telegramId: string,
+  nowMs: number = Date.now(),
+  storageOverride?: CooldownStorageLike,
+): (SignupCodeCooldownRecord & { remainingSeconds: number }) | null {
+  const cleanTgId = String(telegramId ?? '').trim();
+  const storage = getCooldownStorage(storageOverride);
+  if (!cleanTgId || !storage) return null;
+  try {
+    const raw = storage.getItem(SIGNUP_CODE_COOLDOWN_STORAGE_KEY);
+    if (!raw) return null;
+    const map = JSON.parse(raw) as Record<string, SignupCodeCooldownRecord>;
+    const entry = map?.[cleanTgId];
+    if (!entry) return null;
+    const remainingSeconds = computeRemainingCooldownSeconds(entry.expiresAtMs, nowMs);
+    if (remainingSeconds <= 0) {
+      delete map[cleanTgId];
+      storage.setItem(SIGNUP_CODE_COOLDOWN_STORAGE_KEY, JSON.stringify(map));
+      return null;
+    }
+    return { ...entry, remainingSeconds };
+  } catch {
+    return null;
+  }
+}
+
+export function clearSignupCodeCooldown(
+  telegramId: string,
+  storageOverride?: CooldownStorageLike,
+): void {
+  const cleanTgId = String(telegramId ?? '').trim();
+  const storage = getCooldownStorage(storageOverride);
+  if (!cleanTgId || !storage) return;
+  try {
+    const raw = storage.getItem(SIGNUP_CODE_COOLDOWN_STORAGE_KEY);
+    if (!raw) return;
+    const map = JSON.parse(raw) as Record<string, SignupCodeCooldownRecord>;
+    if (map && typeof map === 'object' && cleanTgId in map) {
+      delete map[cleanTgId];
+      storage.setItem(SIGNUP_CODE_COOLDOWN_STORAGE_KEY, JSON.stringify(map));
+    }
+  } catch {
+    // Ignore storage errors
+  }
+}
+
 export const LEADERBOARD_TOP_LIMIT = 10;
 export const LEADERBOARD_WEEK_MS = 7 * 24 * 60 * 60 * 1000;
 

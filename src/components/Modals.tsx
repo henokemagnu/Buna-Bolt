@@ -1,5 +1,6 @@
 import React, { useEffect, useRef, useState } from 'react';
 import {
+  AlertCircle,
   AlertTriangle,
   Award,
   CheckCircle2,
@@ -63,12 +64,15 @@ import {
 import { processAvatarUploadFile } from '../services/avatarUpload';
 import {
   sendTelegramSignupCode,
+  TelegramAuthError,
   type PendingTelegramRegistration,
   type SignupVerificationCodeResult,
   type TelegramUser,
 } from '../services/telegramAuth';
 import { sanitizeAccountDisplayName, type BunaBoltSessionRecord } from '../services/userStore';
 import {
+  clearSignupCodeCooldown,
+  computeRemainingCooldownSeconds,
   COUNTRY_OPTIONS,
   DEFAULT_COUNTRY_NAME,
   DEFAULT_PROFILE_ICON_URL,
@@ -77,9 +81,15 @@ import {
   getCountryFlagEmoji,
   isValidSignupVerificationCodeFormat,
   LEADERBOARD_TOP_LIMIT,
+  loadSignupCodeCooldown,
   ONBOARDING_MAX_AGE,
   ONBOARDING_MIN_AGE,
   PRESET_AVATARS,
+  saveSignupCodeCooldown,
+  SIGNUP_CODE_COOLDOWN_MS,
+  SIGNUP_CODE_COOLDOWN_SECONDS,
+  SIGNUP_CODE_EXPIRED_MESSAGE,
+  SIGNUP_CODE_MISMATCH_MESSAGE,
   validateDeleteAccountCaptchaInput,
   validateOnboardingAge,
   validateOnboardingCountry,
@@ -2208,24 +2218,56 @@ export function TelegramAuthNoticeModal({
     pendingRegistration?.suggestedDisplayName ?? '',
   );
   const [validationError, setValidationError] = useState<string | null>(null);
+  const [codeError, setCodeError] = useState<string | null>(null);
   const [creating, setCreating] = useState(false);
   const [codeStepActive, setCodeStepActive] = useState(false);
   const [verificationCode, setVerificationCode] = useState('');
   const [sendingCode, setSendingCode] = useState(false);
   const [codeDeliveryInfo, setCodeDeliveryInfo] =
     useState<SignupVerificationCodeResult | null>(null);
+  const [cooldownExpiresAtMs, setCooldownExpiresAtMs] = useState<number | null>(null);
+  const [remainingSeconds, setRemainingSeconds] = useState<number>(0);
 
   useEffect(() => {
     if (pendingRegistration) {
       setDisplayName(pendingRegistration.suggestedDisplayName || '');
       setValidationError(null);
+      setCodeError(null);
       setCreating(false);
       setCodeStepActive(false);
       setVerificationCode('');
       setSendingCode(false);
       setCodeDeliveryInfo(null);
+      const existing = loadSignupCodeCooldown(pendingRegistration.telegramUser.telegramId);
+      if (existing && existing.remainingSeconds > 0) {
+        setCooldownExpiresAtMs(existing.expiresAtMs);
+        setRemainingSeconds(existing.remainingSeconds);
+      } else {
+        setCooldownExpiresAtMs(null);
+        setRemainingSeconds(0);
+      }
+    } else {
+      setCooldownExpiresAtMs(null);
+      setRemainingSeconds(0);
     }
   }, [pendingRegistration]);
+
+  useEffect(() => {
+    if (cooldownExpiresAtMs === null) {
+      setRemainingSeconds(0);
+      return;
+    }
+    const tick = () => {
+      const next = computeRemainingCooldownSeconds(cooldownExpiresAtMs);
+      setRemainingSeconds(next);
+      if (next <= 0) {
+        setCooldownExpiresAtMs(null);
+      }
+    };
+    tick();
+    const timer = window.setInterval(tick, 250);
+    return () => window.clearInterval(timer);
+  }, [cooldownExpiresAtMs]);
 
   const effectiveOrigin =
     originUrl ||
@@ -2242,12 +2284,60 @@ export function TelegramAuthNoticeModal({
           : 'Telegram Account';
     const initialChar = (previewName.replace(/^@/, '')[0] || 'T').toUpperCase();
 
-    const triggerSendCode = async () => {
+    const triggerSendCode = async (isResend = false) => {
+      if (isResend && remainingSeconds > 0) return;
+      const tgId = tgUser.telegramId;
+      const existingCooldown = loadSignupCodeCooldown(tgId);
+      if (existingCooldown && existingCooldown.remainingSeconds > 0) {
+        setCooldownExpiresAtMs(existingCooldown.expiresAtMs);
+        setRemainingSeconds(existingCooldown.remainingSeconds);
+        setVerificationCode('');
+        setCodeError(null);
+        setValidationError(null);
+        setCodeStepActive(true);
+        return;
+      }
+
       setSendingCode(true);
+      setCodeError(null);
+      setValidationError(null);
       try {
         const result = await sendTelegramSignupCode(pendingRegistration.pendingRegistrationToken);
+        const nowMs = Date.now();
+        const sentAtMs = typeof result.sentAt === 'number' ? result.sentAt : nowMs;
+        const expiresAtMs =
+          typeof result.expiresAt === 'number'
+            ? result.expiresAt
+            : sentAtMs + SIGNUP_CODE_COOLDOWN_MS;
+        saveSignupCodeCooldown(tgId, sentAtMs, expiresAtMs);
+        setCooldownExpiresAtMs(expiresAtMs);
+        setRemainingSeconds(
+          computeRemainingCooldownSeconds(expiresAtMs, nowMs) || SIGNUP_CODE_COOLDOWN_SECONDS,
+        );
         setCodeDeliveryInfo(result);
+        setVerificationCode('');
         setCodeStepActive(true);
+      } catch (err) {
+        if (err instanceof TelegramAuthError && err.rateLimited) {
+          const nowMs = Date.now();
+          const expiresAtMs =
+            typeof err.expiresAt === 'number'
+              ? err.expiresAt
+              : nowMs + (err.retryAfterSeconds ?? SIGNUP_CODE_COOLDOWN_SECONDS) * 1000;
+          const sentAtMs =
+            typeof err.sentAt === 'number' ? err.sentAt : expiresAtMs - SIGNUP_CODE_COOLDOWN_MS;
+          saveSignupCodeCooldown(tgId, sentAtMs, expiresAtMs);
+          setCooldownExpiresAtMs(expiresAtMs);
+          setRemainingSeconds(computeRemainingCooldownSeconds(expiresAtMs, nowMs));
+          if (!codeStepActive) {
+            setVerificationCode('');
+            setCodeStepActive(true);
+          } else {
+            setCodeError(err.message);
+          }
+          return;
+        }
+        throw err;
       } finally {
         setSendingCode(false);
       }
@@ -2262,10 +2352,11 @@ export function TelegramAuthNoticeModal({
         return;
       }
       setValidationError(null);
+      setCodeError(null);
 
       if (!codeStepActive) {
         try {
-          await triggerSendCode();
+          await triggerSendCode(false);
         } catch (err) {
           setValidationError(
             err instanceof Error ? err.message : 'Unable to send Telegram verification code.',
@@ -2276,16 +2367,29 @@ export function TelegramAuthNoticeModal({
 
       const cleanCode = verificationCode.trim();
       if (!isValidSignupVerificationCodeFormat(cleanCode)) {
-        setValidationError('Please enter the 6-digit code sent to your Telegram bot inbox.');
+        setCodeError(SIGNUP_CODE_MISMATCH_MESSAGE);
+        return;
+      }
+
+      if (cooldownExpiresAtMs !== null && Date.now() >= cooldownExpiresAtMs) {
+        setCooldownExpiresAtMs(null);
+        setRemainingSeconds(0);
+        setCodeError(SIGNUP_CODE_EXPIRED_MESSAGE);
+        return;
+      }
+
+      if (codeDeliveryInfo?.fallbackCode && cleanCode !== codeDeliveryInfo.fallbackCode) {
+        setCodeError(SIGNUP_CODE_MISMATCH_MESSAGE);
         return;
       }
 
       setCreating(true);
       try {
         await onCreateAccount(trimmed, cleanCode);
+        clearSignupCodeCooldown(tgUser.telegramId);
       } catch (err) {
-        setValidationError(
-          err instanceof Error ? err.message : 'Unable to create Buna Bolt account.',
+        setCodeError(
+          err instanceof Error ? err.message : SIGNUP_CODE_MISMATCH_MESSAGE,
         );
         setCreating(false);
       }
@@ -2402,15 +2506,31 @@ export function TelegramAuthNoticeModal({
                     type="text"
                     inputMode="numeric"
                     maxLength={6}
+                    aria-invalid={Boolean(codeError)}
                     value={verificationCode}
                     disabled={creating || sendingCode}
                     onChange={(e) => {
                       setVerificationCode(e.target.value.replace(/\D/g, '').slice(0, 6));
+                      if (codeError) setCodeError(null);
                       if (validationError) setValidationError(null);
                     }}
                     placeholder="000000"
-                    className="w-full px-3 py-2 rounded-xl bg-[#1a0d05] border border-[#78350f] focus:border-[#38bdf8] focus:outline-none text-base tracking-[0.3em] text-center text-[#fef3c7] font-extrabold tabular-nums"
+                    className={`w-full px-3 py-2 rounded-xl bg-[#1a0d05] border ${
+                      codeError
+                        ? 'border-[#f87171] focus:border-[#f87171]'
+                        : 'border-[#78350f] focus:border-[#38bdf8]'
+                    } focus:outline-none text-base tracking-[0.3em] text-center text-[#fef3c7] font-extrabold tabular-nums`}
                   />
+                  {codeError && (
+                    <p
+                      role="alert"
+                      data-testid="notice-code-error"
+                      className="mt-1 flex items-start gap-1.5 text-xs font-bold text-[#f87171] leading-snug"
+                    >
+                      <AlertCircle className="w-3.5 h-3.5 shrink-0 mt-0.5" />
+                      <span>{codeError}</span>
+                    </p>
+                  )}
                 </div>
 
                 <div className="flex items-center justify-between text-[11px]">
@@ -2419,6 +2539,7 @@ export function TelegramAuthNoticeModal({
                     disabled={creating || sendingCode}
                     onClick={() => {
                       setCodeStepActive(false);
+                      setCodeError(null);
                       setValidationError(null);
                     }}
                     className="text-[#fde68a] hover:underline font-semibold cursor-pointer"
@@ -2427,27 +2548,33 @@ export function TelegramAuthNoticeModal({
                   </button>
                   <button
                     type="button"
-                    disabled={creating || sendingCode}
+                    disabled={creating || sendingCode || remainingSeconds > 0}
+                    data-testid="notice-resend-code-btn"
                     onClick={() => {
+                      setCodeError(null);
                       setValidationError(null);
-                      void triggerSendCode().catch((err) => {
-                        setValidationError(
+                      void triggerSendCode(true).catch((err) => {
+                        setCodeError(
                           err instanceof Error
                             ? err.message
                             : 'Unable to resend Telegram verification code.',
                         );
                       });
                     }}
-                    className="text-[#7dd3fc] hover:underline font-semibold cursor-pointer"
+                    className="text-[#7dd3fc] hover:underline disabled:opacity-50 disabled:no-underline disabled:cursor-not-allowed font-semibold tabular-nums cursor-pointer"
                   >
-                    {sendingCode ? 'Sending...' : 'Resend Code'}
+                    {sendingCode
+                      ? 'Sending...'
+                      : remainingSeconds > 0
+                        ? `Resend 6-Digit Code (${remainingSeconds}s)`
+                        : 'Resend 6-Digit Code'}
                   </button>
                 </div>
               </div>
             )}
 
             {validationError && (
-              <p role="alert" className="text-[11px] text-rose-400 font-semibold">
+              <p role="alert" className="text-[11px] text-[#f87171] font-semibold">
                 {validationError}
               </p>
             )}

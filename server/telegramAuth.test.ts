@@ -2,6 +2,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import crypto from 'node:crypto';
 import {
+  clearSignupCodeCooldownForTelegramId,
   consumeOAuthState,
   consumePendingRegistration,
   createOAuthState,
@@ -9,8 +10,11 @@ import {
   deletePendingRegistration,
   deleteSessionUser,
   getSessionUser,
+  getSignupCodeCooldownStatus,
   isAllowedRequestOrigin,
+  issuePendingSignupCode,
   saveSessionUser,
+  verifyPendingSignupCode,
 } from './oauthHelpers.ts';
 import {
   decodeAndValidateTelegramIdToken,
@@ -622,3 +626,80 @@ test('weekly leaderboard filters expired weeks at Monday 00:00 UTC, enriches pho
   }
 });
 
+test('signup verification code expires after 60s, invalidates old codes on resend, and locks cooldown by telegramId', () => {
+  const tgId = '90011223344';
+  const baseNow = 1_750_000_000_000;
+  let token1: string | undefined;
+  let token2: string | undefined;
+
+  try {
+    token1 = createPendingRegistration({
+      uid: `tg_${tgId}`,
+      telegramId: tgId,
+      displayName: 'Test Runner',
+      username: 'test_runner',
+      photoUrl: null,
+    });
+
+    const issued1 = issuePendingSignupCode(token1, tgId, '112233', baseNow);
+    assert.equal(issued1.sentAtMs, baseNow);
+    assert.equal(issued1.expiresAtMs, baseNow + 60_000);
+
+    // Active cooldown immediately after send
+    const cooldownStart = getSignupCodeCooldownStatus(tgId, baseNow + 100);
+    assert.equal(cooldownStart.active, true);
+    assert.equal(cooldownStart.remainingSeconds, 60);
+
+    // Mismatch on wrong digits
+    assert.deepEqual(verifyPendingSignupCode(token1, '999999', baseNow + 1000), {
+      ok: false,
+      reason: 'mismatch',
+    });
+
+    // Valid right before 60s boundary (59_999ms elapsed)
+    assert.deepEqual(verifyPendingSignupCode(token1, '112233', baseNow + 59_999), {
+      ok: true,
+    });
+
+    // Expired at 60s boundary (60_000ms elapsed)
+    assert.deepEqual(verifyPendingSignupCode(token1, '112233', baseNow + 60_000), {
+      ok: false,
+      reason: 'expired',
+    });
+    assert.equal(getSignupCodeCooldownStatus(tgId, baseNow + 60_000).active, false);
+
+    // Resend invalidates previous code and issues new 60s timer
+    const issued2 = issuePendingSignupCode(token1, tgId, '445566', baseNow + 60_000);
+    assert.equal(issued2.expiresAtMs, baseNow + 120_000);
+    assert.deepEqual(verifyPendingSignupCode(token1, '112233', baseNow + 61_000), {
+      ok: false,
+      reason: 'mismatch',
+    });
+
+    // Deleting pending registration does NOT bypass the 60s telegramId cooldown
+    deletePendingRegistration(token1);
+    token1 = undefined;
+    const afterCancel = getSignupCodeCooldownStatus(tgId, baseNow + 70_000);
+    assert.equal(afterCancel.active, true);
+    assert.equal(afterCancel.remainingSeconds, 50);
+
+    // New registration token after cooldown expires succeeds and consumePendingRegistration clears cooldown
+    token2 = createPendingRegistration({
+      uid: `tg_${tgId}`,
+      telegramId: tgId,
+      displayName: 'Test Runner',
+      username: 'test_runner',
+      photoUrl: null,
+    });
+    issuePendingSignupCode(token2, tgId, '778899', baseNow + 125_000);
+    assert.deepEqual(verifyPendingSignupCode(token2, '778899', baseNow + 130_000), { ok: true });
+    const consumed = consumePendingRegistration(token2);
+    token2 = undefined;
+    assert.equal(consumed?.telegramId, tgId);
+    assert.equal(getSignupCodeCooldownStatus(tgId, baseNow + 131_000).active, false);
+  } finally {
+    deletePendingRegistration(token1);
+    deletePendingRegistration(token2);
+    clearSignupCodeCooldownForTelegramId(tgId);
+  }
+});

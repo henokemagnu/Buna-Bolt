@@ -1,4 +1,4 @@
-import React, { useMemo, useRef, useState } from 'react';
+import React, { useEffect, useMemo, useRef, useState } from 'react';
 import {
   AlertCircle,
   ArrowLeft,
@@ -12,13 +12,21 @@ import {
 } from 'lucide-react';
 import { processAvatarUploadFile } from '../services/avatarUpload';
 import {
+  clearSignupCodeCooldown,
+  computeRemainingCooldownSeconds,
   COUNTRY_OPTIONS,
   DEFAULT_COUNTRY_NAME,
   GENDER_OPTIONS,
   isValidSignupVerificationCodeFormat,
+  loadSignupCodeCooldown,
   ONBOARDING_MAX_AGE,
   ONBOARDING_MIN_AGE,
   PRESET_AVATARS,
+  saveSignupCodeCooldown,
+  SIGNUP_CODE_COOLDOWN_MS,
+  SIGNUP_CODE_COOLDOWN_SECONDS,
+  SIGNUP_CODE_EXPIRED_MESSAGE,
+  SIGNUP_CODE_MISMATCH_MESSAGE,
   TELEGRAM_AUTH_ERRORS,
   TELEGRAM_BOT_URL,
   validateOnboardingAge,
@@ -73,8 +81,44 @@ export function OnboardingAuthModal({ onAuthenticated }: OnboardingAuthModalProp
   const [verificationCodeInput, setVerificationCodeInput] = useState('');
   const [codeError, setCodeError] = useState<string | null>(null);
   const [codeDeliveryInfo, setCodeDeliveryInfo] = useState<SignupVerificationCodeResult | null>(null);
+  const [cooldownExpiresAtMs, setCooldownExpiresAtMs] = useState<number | null>(null);
+  const [remainingSeconds, setRemainingSeconds] = useState<number>(0);
 
   const fileInputRef = useRef<HTMLInputElement | null>(null);
+
+  useEffect(() => {
+    const tgId = pendingReg?.telegramUser?.telegramId;
+    if (!tgId) {
+      setCooldownExpiresAtMs(null);
+      setRemainingSeconds(0);
+      return;
+    }
+    const existing = loadSignupCodeCooldown(tgId);
+    if (existing && existing.remainingSeconds > 0) {
+      setCooldownExpiresAtMs(existing.expiresAtMs);
+      setRemainingSeconds(existing.remainingSeconds);
+    } else {
+      setCooldownExpiresAtMs(null);
+      setRemainingSeconds(0);
+    }
+  }, [pendingReg?.telegramUser?.telegramId]);
+
+  useEffect(() => {
+    if (cooldownExpiresAtMs === null) {
+      setRemainingSeconds(0);
+      return;
+    }
+    const tick = () => {
+      const next = computeRemainingCooldownSeconds(cooldownExpiresAtMs);
+      setRemainingSeconds(next);
+      if (next <= 0) {
+        setCooldownExpiresAtMs(null);
+      }
+    };
+    tick();
+    const timer = window.setInterval(tick, 250);
+    return () => window.clearInterval(timer);
+  }, [cooldownExpiresAtMs]);
 
   const miniAppPreviewName = useMemo(() => {
     if (!miniAppUser) return '';
@@ -212,33 +256,98 @@ export function OnboardingAuthModal({ onAuthenticated }: OnboardingAuthModalProp
       return;
     }
 
+    const tgId = pendingReg.telegramUser.telegramId;
+    const existingCooldown = loadSignupCodeCooldown(tgId);
+    if (existingCooldown && existingCooldown.remainingSeconds > 0) {
+      setFullName(cleanName);
+      setCooldownExpiresAtMs(existingCooldown.expiresAtMs);
+      setRemainingSeconds(existingCooldown.remainingSeconds);
+      setVerificationCodeInput('');
+      setCodeError(null);
+      setStep('verify-code');
+      return;
+    }
+
     setBusyAction('send-code');
     try {
       const delivery = await sendTelegramSignupCode(pendingReg.pendingRegistrationToken);
+      const nowMs = Date.now();
+      const sentAtMs = typeof delivery.sentAt === 'number' ? delivery.sentAt : nowMs;
+      const expiresAtMs =
+        typeof delivery.expiresAt === 'number'
+          ? delivery.expiresAt
+          : sentAtMs + SIGNUP_CODE_COOLDOWN_MS;
+      saveSignupCodeCooldown(tgId, sentAtMs, expiresAtMs);
+      setCooldownExpiresAtMs(expiresAtMs);
+      setRemainingSeconds(
+        computeRemainingCooldownSeconds(expiresAtMs, nowMs) || SIGNUP_CODE_COOLDOWN_SECONDS,
+      );
       setFullName(cleanName);
       setCodeDeliveryInfo(delivery);
       setVerificationCodeInput('');
+      setCodeError(null);
       setStep('verify-code');
     } catch (err) {
-      setProfileError(
-        err instanceof Error
-          ? err.message
-          : 'Unable to send Telegram verification code. Please try again.',
-      );
+      if (err instanceof TelegramAuthError && err.rateLimited) {
+        const nowMs = Date.now();
+        const expiresAtMs =
+          typeof err.expiresAt === 'number'
+            ? err.expiresAt
+            : nowMs + (err.retryAfterSeconds ?? SIGNUP_CODE_COOLDOWN_SECONDS) * 1000;
+        const sentAtMs =
+          typeof err.sentAt === 'number' ? err.sentAt : expiresAtMs - SIGNUP_CODE_COOLDOWN_MS;
+        saveSignupCodeCooldown(tgId, sentAtMs, expiresAtMs);
+        setCooldownExpiresAtMs(expiresAtMs);
+        setRemainingSeconds(computeRemainingCooldownSeconds(expiresAtMs, nowMs));
+        setFullName(cleanName);
+        setVerificationCodeInput('');
+        setCodeError(null);
+        setStep('verify-code');
+      } else {
+        setProfileError(
+          err instanceof Error
+            ? err.message
+            : 'Unable to send Telegram verification code. Please try again.',
+        );
+      }
     } finally {
       setBusyAction(null);
     }
   };
 
   const handleResendSignupCode = async () => {
-    if (!pendingReg || busyAction) return;
+    if (!pendingReg || busyAction || remainingSeconds > 0) return;
     setCodeError(null);
     setBusyAction('send-code');
+    const tgId = pendingReg.telegramUser.telegramId;
     try {
       const delivery = await sendTelegramSignupCode(pendingReg.pendingRegistrationToken);
+      const nowMs = Date.now();
+      const sentAtMs = typeof delivery.sentAt === 'number' ? delivery.sentAt : nowMs;
+      const expiresAtMs =
+        typeof delivery.expiresAt === 'number'
+          ? delivery.expiresAt
+          : sentAtMs + SIGNUP_CODE_COOLDOWN_MS;
+      saveSignupCodeCooldown(tgId, sentAtMs, expiresAtMs);
+      setCooldownExpiresAtMs(expiresAtMs);
+      setRemainingSeconds(
+        computeRemainingCooldownSeconds(expiresAtMs, nowMs) || SIGNUP_CODE_COOLDOWN_SECONDS,
+      );
       setCodeDeliveryInfo(delivery);
       setVerificationCodeInput('');
     } catch (err) {
+      if (err instanceof TelegramAuthError && err.rateLimited) {
+        const nowMs = Date.now();
+        const expiresAtMs =
+          typeof err.expiresAt === 'number'
+            ? err.expiresAt
+            : nowMs + (err.retryAfterSeconds ?? SIGNUP_CODE_COOLDOWN_SECONDS) * 1000;
+        const sentAtMs =
+          typeof err.sentAt === 'number' ? err.sentAt : expiresAtMs - SIGNUP_CODE_COOLDOWN_MS;
+        saveSignupCodeCooldown(tgId, sentAtMs, expiresAtMs);
+        setCooldownExpiresAtMs(expiresAtMs);
+        setRemainingSeconds(computeRemainingCooldownSeconds(expiresAtMs, nowMs));
+      }
       setCodeError(
         err instanceof Error ? err.message : 'Unable to resend verification code.',
       );
@@ -254,7 +363,19 @@ export function OnboardingAuthModal({ onAuthenticated }: OnboardingAuthModalProp
 
     const cleanCode = verificationCodeInput.trim();
     if (!isValidSignupVerificationCodeFormat(cleanCode)) {
-      setCodeError('Please enter the 6-digit verification code.');
+      setCodeError(SIGNUP_CODE_MISMATCH_MESSAGE);
+      return;
+    }
+
+    if (cooldownExpiresAtMs !== null && Date.now() >= cooldownExpiresAtMs) {
+      setCooldownExpiresAtMs(null);
+      setRemainingSeconds(0);
+      setCodeError(SIGNUP_CODE_EXPIRED_MESSAGE);
+      return;
+    }
+
+    if (codeDeliveryInfo?.fallbackCode && cleanCode !== codeDeliveryInfo.fallbackCode) {
+      setCodeError(SIGNUP_CODE_MISMATCH_MESSAGE);
       return;
     }
 
@@ -276,13 +397,14 @@ export function OnboardingAuthModal({ onAuthenticated }: OnboardingAuthModalProp
         gender,
         country,
       });
+      clearSignupCodeCooldown(pendingReg.telegramUser.telegramId);
       const session = saveSessionFromUserRecord(created.account);
       onAuthenticated(session, created.user);
     } catch (err) {
       setCodeError(
         err instanceof Error
           ? err.message
-          : 'Unable to verify your 6-digit code. Please try again.',
+          : SIGNUP_CODE_MISMATCH_MESSAGE,
       );
     } finally {
       setBusyAction(null);
@@ -730,26 +852,30 @@ export function OnboardingAuthModal({ onAuthenticated }: OnboardingAuthModalProp
                 autoComplete="one-time-code"
                 maxLength={6}
                 placeholder="000000"
+                aria-invalid={Boolean(codeError)}
                 value={verificationCodeInput}
                 onChange={(e) => {
                   const digitsOnly = e.target.value.replace(/\D/g, '').slice(0, 6);
                   setVerificationCodeInput(digitsOnly);
                   setCodeError(null);
                 }}
-                className="w-full min-h-[48px] rounded-xl bg-[#1a0d05] border border-[#78350f] focus:border-[#f59e0b] focus:outline-none px-4 text-center font-mono text-2xl font-extrabold tracking-[0.35em] text-[#fde047] placeholder:text-[#fde68a]/25 tabular-nums"
+                className={`w-full min-h-[48px] rounded-xl bg-[#1a0d05] border ${
+                  codeError
+                    ? 'border-[#f87171] focus:border-[#f87171]'
+                    : 'border-[#78350f] focus:border-[#f59e0b]'
+                } focus:outline-none px-4 text-center font-mono text-2xl font-extrabold tracking-[0.35em] text-[#fde047] placeholder:text-[#fde68a]/25 tabular-nums`}
               />
+              {codeError && (
+                <p
+                  role="alert"
+                  data-testid="auth-code-error"
+                  className="mt-1.5 flex items-start gap-1.5 text-xs font-bold text-[#f87171] leading-snug"
+                >
+                  <AlertCircle className="w-4 h-4 shrink-0 mt-0.5" />
+                  <span>{codeError}</span>
+                </p>
+              )}
             </div>
-
-            {codeError && (
-              <p
-                role="alert"
-                data-testid="auth-code-error"
-                className="flex items-start gap-1.5 text-xs font-bold text-[#f87171] leading-snug"
-              >
-                <AlertCircle className="w-4 h-4 shrink-0 mt-0.5" />
-                <span>{codeError}</span>
-              </p>
-            )}
 
             <button
               type="submit"
@@ -769,12 +895,16 @@ export function OnboardingAuthModal({ onAuthenticated }: OnboardingAuthModalProp
 
             <button
               type="button"
-              disabled={isBusy}
+              disabled={isBusy || remainingSeconds > 0}
               data-testid="auth-resend-code-btn"
               onClick={() => void handleResendSignupCode()}
-              className="w-full min-h-[40px] py-2 rounded-xl bg-[#1a0d05] hover:bg-[#381d0e] disabled:opacity-60 border border-[#78350f] text-xs font-bold text-[#fde68a] cursor-pointer"
+              className="w-full min-h-[40px] py-2 rounded-xl bg-[#1a0d05] hover:bg-[#381d0e] disabled:opacity-60 disabled:cursor-not-allowed border border-[#78350f] text-xs font-bold text-[#fde68a] tabular-nums cursor-pointer"
             >
-              {busyAction === 'send-code' ? 'Sending...' : 'Resend 6-Digit Code'}
+              {busyAction === 'send-code'
+                ? 'Sending...'
+                : remainingSeconds > 0
+                  ? `Resend 6-Digit Code (${remainingSeconds}s)`
+                  : 'Resend 6-Digit Code'}
             </button>
           </form>
         )}

@@ -18,6 +18,7 @@ import {
   getPendingRegistrationUser,
   getRedirectUri,
   getSessionUser,
+  getSignupCodeCooldownStatus,
   isAllowedRequestOrigin,
   issuePendingSignupCode,
   renderOAuthCallbackHtml,
@@ -48,6 +49,9 @@ import {
   isTimestampInUtcWeek,
   LEADERBOARD_TOP_LIMIT,
   sanitizeAvatarOrPresetUrl,
+  SIGNUP_CODE_COOLDOWN_SECONDS,
+  SIGNUP_CODE_EXPIRED_MESSAGE,
+  SIGNUP_CODE_MISMATCH_MESSAGE,
   validateOnboardingCountry,
 } from './src/services/profileHelpers.ts';
 import {
@@ -399,8 +403,21 @@ app.post('/api/telegram/send-signup-code', async (req, res) => {
     return;
   }
 
+  const cooldown = getSignupCodeCooldownStatus(pendingUser.telegramId);
+  if (cooldown.active) {
+    res.status(429).json({
+      ok: false,
+      rateLimited: true,
+      retryAfterSeconds: cooldown.remainingSeconds,
+      sentAt: cooldown.sentAtMs,
+      expiresAt: cooldown.expiresAtMs,
+      error: `Please wait ${cooldown.remainingSeconds}s before requesting another 6-digit code.`,
+    });
+    return;
+  }
+
   const code = generateSignupVerificationCode();
-  issuePendingSignupCode(token, pendingUser.telegramId, code);
+  const issued = issuePendingSignupCode(token, pendingUser.telegramId, code);
 
   const delivery = await sendTelegramBotVerificationCode({
     chatId: pendingUser.telegramId,
@@ -413,6 +430,9 @@ app.post('/api/telegram/send-signup-code', async (req, res) => {
       ok: true,
       delivered: true,
       fallback: false,
+      sentAt: issued.sentAtMs,
+      expiresAt: issued.expiresAtMs,
+      cooldownSeconds: SIGNUP_CODE_COOLDOWN_SECONDS,
     });
     return;
   }
@@ -424,6 +444,9 @@ app.post('/api/telegram/send-signup-code', async (req, res) => {
     fallbackReason: delivery.botApiError ? 'bot_api_error' : 'missing_token',
     fallbackCode: code,
     fallbackMessage: delivery.message,
+    sentAt: issued.sentAtMs,
+    expiresAt: issued.expiresAtMs,
+    cooldownSeconds: SIGNUP_CODE_COOLDOWN_SECONDS,
     ...(delivery.botApiError ? { botApiError: delivery.botApiError } : {}),
   });
 });
@@ -473,17 +496,21 @@ app.post('/api/auth/telegram/register', (req, res) => {
     const codeCheck = verifyPendingSignupCode(token, submittedCode);
     if (!codeCheck.ok) {
       const reasonMessages = {
-        missing: 'Please send and enter your 6-digit Telegram verification code.',
-        expired: 'Verification code expired. Please tap Resend Code.',
-        too_many_attempts: 'Too many incorrect attempts. Please tap Resend Code.',
-        mismatch: 'Invalid 6-digit verification code. Please check and try again.',
+        missing: SIGNUP_CODE_MISMATCH_MESSAGE,
+        expired: SIGNUP_CODE_EXPIRED_MESSAGE,
+        too_many_attempts: 'Too many incorrect attempts. Please tap Resend 6-Digit Code.',
+        mismatch: SIGNUP_CODE_MISMATCH_MESSAGE,
       } as const;
-      res.status(400).json({ error: reasonMessages[codeCheck.reason] });
+      res.status(400).json({
+        error: reasonMessages[codeCheck.reason],
+        codeReason: codeCheck.reason,
+      });
       return;
     }
   } else {
     res.status(400).json({
-      error: 'Please enter the 6-digit verification code sent to your Telegram bot inbox.',
+      error: SIGNUP_CODE_MISMATCH_MESSAGE,
+      codeReason: 'missing',
     });
     return;
   }

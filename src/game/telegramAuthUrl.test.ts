@@ -18,6 +18,13 @@ import {
   loadCachedLeaderboard,
   saveCachedLeaderboard,
 } from '../services/progression.ts';
+import {
+  clearSignupCodeCooldown,
+  computeRemainingCooldownSeconds,
+  loadSignupCodeCooldown,
+  saveSignupCodeCooldown,
+  SIGNUP_CODE_COOLDOWN_MS,
+} from '../services/profileHelpers.ts';
 
 function toBase64Url(input: string): string {
   return Buffer.from(input, 'utf8')
@@ -276,3 +283,29 @@ test('leaderboard cache expires on weekly rollover and caps stored rows to Top 1
     }
   }
 });
+
+test('signup verification cooldown persists across reloads, counts down from 60s, and expires cleanly', () => {
+  const mem = createMemoryStorage();
+  const tgId = '5544332211';
+  const sentAt = 1_750_000_000_000;
+  const expiresAt = sentAt + SIGNUP_CODE_COOLDOWN_MS;
+
+  saveSignupCodeCooldown(tgId, sentAt, expiresAt, mem);
+
+  const initial = loadSignupCodeCooldown(tgId, sentAt + 500, mem);
+  assert.equal(initial?.remainingSeconds, 60);
+
+  const mid = loadSignupCodeCooldown(tgId, sentAt + 25_000, mem);
+  assert.equal(mid?.remainingSeconds, 35);
+  assert.equal(computeRemainingCooldownSeconds(expiresAt, sentAt + 59_100), 1);
+
+  const expired = loadSignupCodeCooldown(tgId, expiresAt, mem);
+  assert.equal(expired, null);
+
+  // Explicit clear removes active cooldown
+  saveSignupCodeCooldown(tgId, sentAt, expiresAt, mem);
+  assert.ok(loadSignupCodeCooldown(tgId, sentAt + 1000, mem));
+  clearSignupCodeCooldown(tgId, mem);
+  assert.equal(loadSignupCodeCooldown(tgId, sentAt + 1000, mem), null);
+});
+

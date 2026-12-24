@@ -38,9 +38,15 @@ interface PendingSignupCodeEntry {
   attempts: number;
 }
 
+interface SignupCodeCooldownEntry {
+  sentAtMs: number;
+  expiresAtMs: number;
+}
+
 const REGISTRATION_TTL_MS = 10 * 60 * 1000; // 10 minutes
 const MAX_PENDING_REGISTRATIONS = 1000;
-const SIGNUP_CODE_TTL_MS = 10 * 60 * 1000; // 10 minutes
+export const SIGNUP_CODE_TTL_MS = 60 * 1000; // 60 seconds
+export const SIGNUP_CODE_COOLDOWN_MS = 60 * 1000; // 60 seconds
 const MAX_SIGNUP_CODE_ATTEMPTS = 5;
 
 const globalStore = globalThis as typeof globalThis & {
@@ -48,12 +54,14 @@ const globalStore = globalThis as typeof globalThis & {
   __oauthSessions?: Map<string, SessionEntry>;
   __oauthPendingRegistrations?: Map<string, PendingRegistrationEntry>;
   __oauthPendingSignupCodes?: Map<string, PendingSignupCodeEntry>;
+  __oauthSignupCodeCooldowns?: Map<string, SignupCodeCooldownEntry>;
 };
 
 const pendingStates = (globalStore.__oauthPendingStates ??= new Map());
 const sessions = (globalStore.__oauthSessions ??= new Map());
 const pendingRegistrations = (globalStore.__oauthPendingRegistrations ??= new Map());
 const pendingSignupCodes = (globalStore.__oauthPendingSignupCodes ??= new Map());
+const signupCodeCooldowns = (globalStore.__oauthSignupCodeCooldowns ??= new Map());
 
 export const STATE_COOKIE_NAME = 'oauth_state_nonce';
 export const SESSION_COOKIE_NAME = 'oauth_session';
@@ -200,6 +208,7 @@ export function consumePendingRegistration(token: string | undefined): TelegramS
   pendingRegistrations.delete(token); // Single-use
   pendingSignupCodes.delete(token);
   if (entry.expiresAt <= Date.now()) return null;
+  clearSignupCodeCooldownForTelegramId(entry.telegramUser.telegramId);
   return entry.telegramUser;
 }
 
@@ -210,21 +219,71 @@ export function deletePendingRegistration(token: string | undefined): void {
   }
 }
 
+export function getSignupCodeCooldownStatus(
+  telegramId: string,
+  nowMs = Date.now(),
+): {
+  active: boolean;
+  remainingSeconds: number;
+  sentAtMs: number | null;
+  expiresAtMs: number | null;
+} {
+  for (const [id, entry] of signupCodeCooldowns.entries()) {
+    if (entry.expiresAtMs <= nowMs) {
+      signupCodeCooldowns.delete(id);
+    }
+  }
+  const cleanTgId = String(telegramId ?? '').trim();
+  if (!cleanTgId) {
+    return { active: false, remainingSeconds: 0, sentAtMs: null, expiresAtMs: null };
+  }
+  const entry = signupCodeCooldowns.get(cleanTgId);
+  if (!entry || entry.expiresAtMs <= nowMs) {
+    signupCodeCooldowns.delete(cleanTgId);
+    return { active: false, remainingSeconds: 0, sentAtMs: null, expiresAtMs: null };
+  }
+  const remainingSeconds = Math.min(60, Math.ceil((entry.expiresAtMs - nowMs) / 1000));
+  return {
+    active: true,
+    remainingSeconds,
+    sentAtMs: entry.sentAtMs,
+    expiresAtMs: entry.expiresAtMs,
+  };
+}
+
+export function clearSignupCodeCooldownForTelegramId(telegramId: string): void {
+  const cleanTgId = String(telegramId ?? '').trim();
+  if (cleanTgId) {
+    signupCodeCooldowns.delete(cleanTgId);
+  }
+}
+
 export function issuePendingSignupCode(
   token: string,
   telegramId: string,
   code: string,
   nowMs = Date.now(),
-): void {
+): { sentAtMs: number; expiresAtMs: number } {
+  const cleanTgId = String(telegramId ?? '').trim();
   for (const [key, entry] of pendingSignupCodes.entries()) {
-    if (entry.expiresAt <= nowMs) pendingSignupCodes.delete(key);
+    if (entry.expiresAt <= nowMs || (cleanTgId && entry.telegramId === cleanTgId)) {
+      pendingSignupCodes.delete(key);
+    }
   }
+  const expiresAtMs = nowMs + SIGNUP_CODE_TTL_MS;
   pendingSignupCodes.set(token, {
-    telegramId,
+    telegramId: cleanTgId,
     codeHash: sha256Hex(`${token}:${code}`),
-    expiresAt: nowMs + SIGNUP_CODE_TTL_MS,
+    expiresAt: expiresAtMs,
     attempts: 0,
   });
+  if (cleanTgId) {
+    signupCodeCooldowns.set(cleanTgId, {
+      sentAtMs: nowMs,
+      expiresAtMs: nowMs + SIGNUP_CODE_COOLDOWN_MS,
+    });
+  }
+  return { sentAtMs: nowMs, expiresAtMs };
 }
 
 export function verifyPendingSignupCode(
