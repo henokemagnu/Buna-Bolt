@@ -119,18 +119,95 @@ export async function fetchShopOrderStatus(orderId: string): Promise<OrderStatus
   }
 }
 
+export type TelegramInvoiceStatus = 'paid' | 'cancelled' | 'failed' | 'pending';
+
+interface TelegramInvoiceClosedEvent {
+  url?: string;
+  status?: TelegramInvoiceStatus;
+}
+
 interface TelegramMiniAppWebApp {
-  openInvoice?: (url: string, callback?: (status: 'paid' | 'cancelled' | 'failed' | 'pending') => void) => void;
+  openInvoice?: (url: string, callback?: (status: TelegramInvoiceStatus) => void) => void;
+  onEvent?: (
+    eventType: 'invoiceClosed',
+    callback: (event: TelegramInvoiceClosedEvent) => void,
+  ) => void;
+  offEvent?: (
+    eventType: 'invoiceClosed',
+    callback: (event: TelegramInvoiceClosedEvent) => void,
+  ) => void;
 }
 
 export function tryOpenTelegramNativeInvoice(
   invoiceUrl: string,
-  onStatus: (status: 'paid' | 'cancelled' | 'failed' | 'pending') => void,
+  onStatus: (status: TelegramInvoiceStatus) => void,
+  options?: {
+    win?: { Telegram?: { WebApp?: TelegramMiniAppWebApp } };
+    onCleanup?: (cleanup: () => void) => void;
+  },
 ): boolean {
-  const tg = (window as unknown as { Telegram?: { WebApp?: TelegramMiniAppWebApp } }).Telegram;
-  if (typeof tg?.WebApp?.openInvoice === 'function') {
-    tg.WebApp.openInvoice(invoiceUrl, onStatus);
-    return true;
+  const hostWindow =
+    options?.win ??
+    (typeof window !== 'undefined'
+      ? (window as unknown as { Telegram?: { WebApp?: TelegramMiniAppWebApp } })
+      : undefined);
+  const webApp = hostWindow?.Telegram?.WebApp;
+  if (typeof webApp?.openInvoice !== 'function') {
+    return false;
   }
-  return false;
+
+  let settled = false;
+
+  const cleanup = () => {
+    if (typeof webApp.offEvent === 'function') {
+      try {
+        webApp.offEvent('invoiceClosed', handleInvoiceClosed);
+      } catch {
+        // Ignore cleanup errors from older WebApp clients
+      }
+    }
+  };
+
+  const emitStatus = (rawStatus: unknown) => {
+    if (settled) return;
+    if (
+      rawStatus !== 'paid' &&
+      rawStatus !== 'cancelled' &&
+      rawStatus !== 'failed' &&
+      rawStatus !== 'pending'
+    ) {
+      return;
+    }
+    if (rawStatus !== 'pending') {
+      settled = true;
+      cleanup();
+    }
+    onStatus(rawStatus);
+  };
+
+  function handleInvoiceClosed(event?: TelegramInvoiceClosedEvent) {
+    if (!event) return;
+    if (event.url && event.url !== invoiceUrl) return;
+    emitStatus(event.status);
+  }
+
+  options?.onCleanup?.(cleanup);
+
+  if (typeof webApp.onEvent === 'function') {
+    try {
+      webApp.onEvent('invoiceClosed', handleInvoiceClosed);
+    } catch {
+      // Fallback safely to openInvoice callback alone
+    }
+  }
+
+  try {
+    webApp.openInvoice(invoiceUrl, (status) => {
+      emitStatus(status);
+    });
+  } catch (err) {
+    cleanup();
+    throw err;
+  }
+  return true;
 }

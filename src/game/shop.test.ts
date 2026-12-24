@@ -12,6 +12,7 @@ import {
   fulfillShopOrder,
   getOrInitServerProfile,
 } from '../../server/store';
+import { tryOpenTelegramNativeInvoice, type TelegramInvoiceStatus } from '../services/shop';
 
 test('shop catalog separates Sini and Rekebot packs with valid positive Stars prices', () => {
   assert.ok(SINI_SHOP_PACKAGES.length >= 3);
@@ -106,4 +107,77 @@ test('fulfillShopOrder credits once, rejects mismatches, and blocks charge repla
   assert.equal(replay.ok, true);
   assert.equal(replay.alreadyProcessed, true);
   assert.equal(replay.profile?.totalSini, startProfile.totalSini + 500);
+});
+
+test('tryOpenTelegramNativeInvoice handles openInvoice callbacks and invoiceClosed events cleanly', () => {
+  // Returns false when WebApp.openInvoice is missing
+  assert.equal(tryOpenTelegramNativeInvoice('https://t.me/$abc', () => {}, { win: {} }), false);
+
+  // 1. openInvoice callback handles cancelled, failed, and paid once + detaches listener
+  for (const terminalStatus of ['cancelled', 'failed', 'paid'] as const) {
+    const events: TelegramInvoiceStatus[] = [];
+    let attachedListener: ((e: { url?: string; status?: TelegramInvoiceStatus }) => void) | null = null;
+    let offCount = 0;
+
+    const opened = tryOpenTelegramNativeInvoice(
+      'https://t.me/$inv_1',
+      (status) => events.push(status),
+      {
+        win: {
+          Telegram: {
+            WebApp: {
+              onEvent: (_type, cb) => {
+                attachedListener = cb;
+              },
+              offEvent: (_type, cb) => {
+                if (cb === attachedListener) offCount += 1;
+              },
+              openInvoice: (_url, cb) => {
+                cb?.(terminalStatus);
+                // Duplicate invoiceClosed event after callback must be ignored
+                attachedListener?.({ url: 'https://t.me/$inv_1', status: terminalStatus });
+              },
+            },
+          },
+        },
+      },
+    );
+
+    assert.equal(opened, true);
+    assert.deepEqual(events, [terminalStatus]);
+    assert.equal(offCount, 1);
+  }
+
+  // 2. Handles invoiceClosed event when callback is not invoked directly and ignores unrelated URLs
+  const closedEvents: TelegramInvoiceStatus[] = [];
+  let listener: ((e: { url?: string; status?: TelegramInvoiceStatus }) => void) | null = null;
+  let detached = false;
+
+  const openedViaEvent = tryOpenTelegramNativeInvoice(
+    'https://t.me/$inv_2',
+    (status) => closedEvents.push(status),
+    {
+      win: {
+        Telegram: {
+          WebApp: {
+            onEvent: (_type, cb) => {
+              listener = cb;
+            },
+            offEvent: () => {
+              detached = true;
+            },
+            openInvoice: () => {
+              // Emits unrelated URL first, then matching cancelled event
+              listener?.({ url: 'https://t.me/$other_invoice', status: 'paid' });
+              listener?.({ url: 'https://t.me/$inv_2', status: 'cancelled' });
+            },
+          },
+        },
+      },
+    },
+  );
+
+  assert.equal(openedViaEvent, true);
+  assert.deepEqual(closedEvents, ['cancelled']);
+  assert.equal(detached, true);
 });

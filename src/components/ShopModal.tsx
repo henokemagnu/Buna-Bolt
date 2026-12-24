@@ -29,6 +29,7 @@ interface ShopModalProps {
 }
 
 export function ShopModal({
+  profile,
   initialTab = 'sini',
   isSignedIn,
   onSignIn,
@@ -58,8 +59,24 @@ export function ShopModal({
   } | null>(null);
 
   const pollTimerRef = useRef<number | null>(null);
+  const invoiceCleanupRef = useRef<(() => void) | null>(null);
+  const rewardedOrdersRef = useRef<Set<string>>(new Set());
+  const profileRef = useRef(profile);
+  profileRef.current = profile;
   const onProfileUpdatedRef = useRef(onProfileUpdated);
   onProfileUpdatedRef.current = onProfileUpdated;
+
+  const grantPackageRewardOnce = (orderId: string, pkg: ShopPackage) => {
+    if (rewardedOrdersRef.current.has(orderId)) return;
+    rewardedOrdersRef.current.add(orderId);
+    const current = profileRef.current;
+    const nextProfile: PlayerProfile =
+      pkg.kind === 'sini'
+        ? { ...current, totalSini: current.totalSini + pkg.amount }
+        : { ...current, totalRekebots: current.totalRekebots + pkg.amount };
+    profileRef.current = nextProfile;
+    onProfileUpdatedRef.current(nextProfile);
+  };
 
   useEffect(() => {
     let cancelled = false;
@@ -68,6 +85,8 @@ export function ShopModal({
     });
     return () => {
       cancelled = true;
+      invoiceCleanupRef.current?.();
+      invoiceCleanupRef.current = null;
     };
   }, []);
 
@@ -88,7 +107,11 @@ export function ShopModal({
       if (cancelled) return;
       if (res.order?.status === 'paid') {
         if (res.profile) {
+          rewardedOrdersRef.current.add(activeOrder.orderId);
+          profileRef.current = res.profile;
           onProfileUpdatedRef.current(res.profile);
+        } else {
+          grantPackageRewardOnce(activeOrder.orderId, activeOrder.pkg);
         }
         if (activeOrder.status !== 'paid') {
           audioManager.playIntroCelebrate();
@@ -167,30 +190,43 @@ export function ShopModal({
         return;
       }
 
+      const orderId = res.orderId;
       setActiveOrder({
-        orderId: res.orderId,
+        orderId,
         invoiceUrl: res.invoiceUrl,
         pkg,
         status: 'pending',
         profileSynced: false,
       });
 
-      const openedNatively = tryOpenTelegramNativeInvoice(res.invoiceUrl, (status) => {
-        if (status === 'cancelled' || status === 'failed') {
-          setNotice(null);
-          setActiveOrder((prev) =>
-            prev && prev.orderId === res.orderId ? { ...prev, status } : prev,
-          );
-        } else if (status === 'paid') {
-          setNotice(null);
-          audioManager.playIntroCelebrate();
-          setActiveOrder((prev) =>
-            prev && prev.orderId === res.orderId
-              ? { ...prev, status: 'paid', profileSynced: false }
-              : prev,
-          );
-        }
-      });
+      invoiceCleanupRef.current?.();
+      invoiceCleanupRef.current = null;
+
+      const openedNatively = tryOpenTelegramNativeInvoice(
+        res.invoiceUrl,
+        (status) => {
+          if (status === 'cancelled' || status === 'failed') {
+            setNotice(null);
+            setActiveOrder((prev) =>
+              prev && prev.orderId === orderId ? { ...prev, status } : prev,
+            );
+          } else if (status === 'paid') {
+            setNotice(null);
+            grantPackageRewardOnce(orderId, pkg);
+            audioManager.playIntroCelebrate();
+            setActiveOrder((prev) =>
+              prev && prev.orderId === orderId
+                ? { ...prev, status: 'paid', profileSynced: false }
+                : prev,
+            );
+          }
+        },
+        {
+          onCleanup: (cleanup) => {
+            invoiceCleanupRef.current = cleanup;
+          },
+        },
+      );
 
       if (!openedNatively) {
         // External browser: safe clickable https://t.me/ link renders below while polling order status
