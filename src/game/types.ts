@@ -100,7 +100,8 @@ export interface RunStats {
   coinsCollected: number; // ሲኒ collected in current run
   rekebotsCollected: number; // Rekebots collected in current run
   powerupsCollected: number; // Power-ups collected in current run
-  score: number; // (distance * multiplierLevel) + (coinsCollected * powerupsCollected)
+  powerUpScoreBonus?: number; // Bonus score accrued from active power-ups (+5/s per active power-up)
+  score: number; // (distance * multiplierLevel) + (coinsCollected * 1) + (rekebotsCollected * 3) + powerUpScoreBonus (+5/s per active power-up)
   jumpsCount: number;
   slidesCount: number;
   speed: number;

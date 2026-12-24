@@ -64,6 +64,7 @@ import {
   SINI_MAGNET_RADIUS,
   SINI_POP_DURATION,
   SINI_SPIN_SPEED_RAD,
+  SCORE_PER_POWERUP_SECOND,
   SLIDE_DURATION,
   stepAuntiePursuit,
   stepRunnerPhysics,
@@ -1057,6 +1058,7 @@ export function mountBunaWorld(
   let coinsCollected = 0;
   let rekebotsCollected = 0;
   let powerupsCollected = 0;
+  let powerUpScoreBonus = 0;
   let jumpsCount = 0;
   let slidesCount = 0;
   let powerUpLevels: Record<PowerUpType, number> = {
@@ -1291,7 +1293,14 @@ export function mountBunaWorld(
       coinsCollected,
       rekebotsCollected,
       powerupsCollected,
-      score: calculateFinalScore(distInt, baseMultiplier, coinsCollected, powerupsCollected),
+      powerUpScoreBonus: Math.floor(powerUpScoreBonus + 1e-6),
+      score: calculateFinalScore(
+        distInt,
+        baseMultiplier,
+        coinsCollected,
+        rekebotsCollected,
+        powerUpScoreBonus,
+      ),
       jumpsCount,
       slidesCount,
       speed,
@@ -1323,6 +1332,7 @@ export function mountBunaWorld(
     coinsCollected = 0;
     rekebotsCollected = 0;
     powerupsCollected = 0;
+    powerUpScoreBonus = 0;
     jumpsCount = 0;
     slidesCount = 0;
     powerUpStack = createInitialPowerUpStack();
@@ -1386,6 +1396,7 @@ export function mountBunaWorld(
     coinsCollected = 0;
     rekebotsCollected = 0;
     powerupsCollected = 0;
+    powerUpScoreBonus = 0;
     powerUpStack = createInitialPowerUpStack();
     nextRekebotDistanceMeters = getRekebotSpawnIntervalMeters(baseMultiplier);
     idleElapsed = 0;
@@ -1809,6 +1820,9 @@ export function mountBunaWorld(
       } else {
         const tickedPowerUps = tickPowerUpStack(powerUpStack, dt);
         powerUpStack = tickedPowerUps.next;
+        if (tickedPowerUps.activeSeconds > 0) {
+          powerUpScoreBonus += tickedPowerUps.activeSeconds * SCORE_PER_POWERUP_SECOND;
+        }
         if (tickedPowerUps.expiredTypes.length > 0) {
           audioManager.playPowerupExpire();
           callbacks.onHudUpdate(buildSnapshot());

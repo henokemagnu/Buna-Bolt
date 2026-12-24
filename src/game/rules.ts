@@ -157,21 +157,35 @@ export const FUNNY_TEASE_QUIPS: readonly string[] = [
   'More spice, faster feet! Berbere turbo engaged.',
 ];
 
+export const SCORE_PER_SINI = 1;
+export const SCORE_PER_REKEBOT = 3;
+export const SCORE_PER_POWERUP_SECOND = 5;
+
 /**
- * Confirmed Buna Bolt scoring formula:
- * Final Score = (Distance × Multiplier Level) + (Coins Collected × Power-ups Collected)
+ * Buna Bolt scoring formula:
+ * Final Score = (Distance × Multiplier Level)
+ *             + (Sini Collected × 1)
+ *             + (Rekebots Collected × 3)
+ *             + (Active Power-Up Seconds × 5)
  */
 export function calculateFinalScore(
   distanceMeters: number,
   multiplierLevel: number,
   coinsCollected: number,
-  powerupsCollected: number,
+  rekebotsCollected = 0,
+  powerUpBonusScore = 0,
 ): number {
   const dist = Math.max(0, Math.floor(distanceMeters));
   const mult = Math.max(1, Math.floor(multiplierLevel));
   const coins = Math.max(0, Math.floor(coinsCollected));
-  const powerups = Math.max(0, Math.floor(powerupsCollected));
-  return dist * mult + coins * powerups;
+  const rekebots = Math.max(0, Math.floor(rekebotsCollected));
+  const powerUpBonus = Math.max(0, Math.floor(powerUpBonusScore + 1e-6));
+  return (
+    dist * mult +
+    coins * SCORE_PER_SINI +
+    rekebots * SCORE_PER_REKEBOT +
+    powerUpBonus
+  );
 }
 
 /**
@@ -694,16 +708,19 @@ export function tickPowerUpStack(
 ): {
   next: PowerUpStackState;
   expiredTypes: PowerUpType[];
+  activeSeconds: number;
 } {
   const step = Math.max(0, dt);
   const expiredTypes: PowerUpType[] = [];
   const nextSlots: ActivePowerUpSlot[] = [];
+  let activeSeconds = 0;
 
   for (const slot of stack.slots) {
     if (slot.remaining <= 0) {
       expiredTypes.push(slot.type);
       continue;
     }
+    activeSeconds += Math.min(slot.remaining, step);
     const nextRemaining = slot.remaining - step;
     if (nextRemaining <= 0) {
       expiredTypes.push(slot.type);
@@ -723,6 +740,7 @@ export function tickPowerUpStack(
       nextSequence: stack.nextSequence,
     },
     expiredTypes,
+    activeSeconds,
   };
 }
 

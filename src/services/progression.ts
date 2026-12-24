@@ -37,6 +37,7 @@ export interface PendingLeaderboardRun {
   sini: number;
   powerups: number;
   rekebots: number;
+  powerUpScoreBonus?: number;
   characterId: RunnerId;
   queuedAt: number;
 }
@@ -375,6 +376,7 @@ function buildPendingRunPayload(
     sini: Math.max(0, Math.floor(runStats.coinsCollected)),
     powerups: Math.max(0, Math.floor(runStats.powerupsCollected)),
     rekebots: Math.max(0, Math.floor(runStats.rekebotsCollected)),
+    powerUpScoreBonus: Math.max(0, Math.floor((runStats.powerUpScoreBonus ?? 0) + 1e-6)),
     characterId,
     queuedAt: Date.now(),
   };
@@ -396,6 +398,7 @@ async function postLeaderboardPayload(
         sini: payload.sini,
         powerups: payload.powerups,
         rekebots: payload.rekebots,
+        powerUpScoreBonus: Math.max(0, Math.floor(payload.powerUpScoreBonus ?? 0)),
         characterId: payload.characterId,
       }),
     },

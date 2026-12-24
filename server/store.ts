@@ -300,6 +300,7 @@ export function submitServerLeaderboardRun(
     sini?: unknown;
     powerups?: unknown;
     rekebots?: unknown;
+    powerUpScoreBonus?: unknown;
     characterId?: unknown;
   },
 ): { submitted: boolean; isNewBest: boolean; entry: LeaderboardEntry } {
@@ -309,12 +310,13 @@ export function submitServerLeaderboardRun(
   const sini = toInt(payload.sini, 0);
   const powerups = toInt(payload.powerups, 0);
   const rekebots = toInt(payload.rekebots, 0);
+  const powerUpScoreBonus = toInt(payload.powerUpScoreBonus, 0);
   const characterId: RunnerId = VALID_RUNNERS.includes(payload.characterId as RunnerId)
     ? (payload.characterId as RunnerId)
     : 'abebe';
 
-  // Enforce exact confirmed scoring formula server-side
-  const score = calculateFinalScore(distance, multiplier, sini, powerups);
+  // Enforce exact scoring formula server-side (+1/Sini, +3/Rekebot, +5/s active power-up)
+  const score = calculateFinalScore(distance, multiplier, sini, rekebots, powerUpScoreBonus);
   const cleanName = sanitizeDisplayName(runnerName, 32);
   const existing = store.leaderboard[uid];
 

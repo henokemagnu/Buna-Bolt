@@ -3124,6 +3124,17 @@ export function createSiniMesh(
     clearcoatRoughness: 0.1,
   });
 
+  const yellowRimMat = new THREE.MeshPhysicalMaterial({
+    color: 0xffe600,
+    emissive: 0xffd000,
+    emissiveIntensity: 0.36,
+    roughness: 0.16,
+    metalness: 0.02,
+    clearcoat: 0.92,
+    clearcoatRoughness: 0.09,
+    side: THREE.DoubleSide,
+  });
+
   // 1. Stepped porcelain foot ring (matches the short base pedestal in the reference photo)
   const footPts = [
     new THREE.Vector2(0.0, 0.0),
@@ -3151,33 +3162,43 @@ export function createSiniMesh(
   bellyMesh.position.y = -0.17;
   cupRoot.add(bellyMesh);
 
-  // 3. Compact collar groove, flared porcelain lip rim, and smooth glazed inner bowl
-  const rimPts = [
+  // 3a. Bold 3x-taller bright sunshine yellow mouth rim band around the full 360-degree radius
+  // Wraps seamlessly from the belly seam (y=0.305) over the rounded crest (y=0.368) down to the coffee edge (y=0.330)
+  const yellowBandCurve = new THREE.SplineCurve([
     new THREE.Vector2(0.296, 0.305),
-    new THREE.Vector2(0.304, 0.314),
-    new THREE.Vector2(0.301, 0.321),
-    new THREE.Vector2(0.328, 0.348),
-    new THREE.Vector2(0.332, 0.358),
-    new THREE.Vector2(0.323, 0.365),
-    new THREE.Vector2(0.308, 0.359),
+    new THREE.Vector2(0.305, 0.314),
+    new THREE.Vector2(0.303, 0.322),
+    new THREE.Vector2(0.329, 0.348),
+    new THREE.Vector2(0.335, 0.357),
+    new THREE.Vector2(0.329, 0.366),
+    new THREE.Vector2(0.318, 0.368),
+    new THREE.Vector2(0.309, 0.362),
+    new THREE.Vector2(0.300, 0.346),
+    new THREE.Vector2(0.292, 0.330),
+  ]);
+  const yellowLipPts = yellowBandCurve.getPoints(22);
+  const yellowLipGeo = new THREE.LatheGeometry(yellowLipPts, 32);
+  yellowLipGeo.computeVertexNormals();
+  const yellowLipMesh = new THREE.Mesh(yellowLipGeo, yellowRimMat);
+  yellowLipMesh.position.y = -0.17;
+  cupRoot.add(yellowLipMesh);
+
+  // 3b. Smooth glazed cream porcelain inner bowl wall below the coffee line
+  const innerBowlPts = [
+    new THREE.Vector2(0.292, 0.330),
     new THREE.Vector2(0.282, 0.316),
     new THREE.Vector2(0.215, 0.19),
     new THREE.Vector2(0.0, 0.12),
   ];
-  const rimGeo = new THREE.LatheGeometry(rimPts, 28);
-  const rimMesh = new THREE.Mesh(rimGeo, porcelainMat);
-  rimMesh.position.y = -0.17;
-  cupRoot.add(rimMesh);
+  const innerBowlGeo = new THREE.LatheGeometry(innerBowlPts, 28);
+  const innerBowlMesh = new THREE.Mesh(innerBowlGeo, porcelainMat);
+  innerBowlMesh.position.y = -0.17;
+  cupRoot.add(innerBowlMesh);
 
-  // 3b. Beveled metallic gold-luster rim & collar highlights for crisp rotating specular sweeps
-  const lipHighlightRing = new THREE.Mesh(new THREE.TorusGeometry(0.325, 0.011, 10, 32), goldRimMat);
-  lipHighlightRing.rotation.x = Math.PI / 2;
-  lipHighlightRing.position.y = 0.19;
-  cupRoot.add(lipHighlightRing);
-
-  const collarHighlightRing = new THREE.Mesh(new THREE.TorusGeometry(0.302, 0.007, 8, 32), goldRimMat);
+  // 3c. Subtle beveled metallic gold-luster seam ring framing the bottom of the yellow mouth band
+  const collarHighlightRing = new THREE.Mesh(new THREE.TorusGeometry(0.297, 0.0065, 8, 32), goldRimMat);
   collarHighlightRing.rotation.x = Math.PI / 2;
-  collarHighlightRing.position.y = 0.144;
+  collarHighlightRing.position.y = 0.135;
   cupRoot.add(collarHighlightRing);
 
   // 4. Glossy dark-roast Buna liquid inside the rim

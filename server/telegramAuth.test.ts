@@ -260,17 +260,18 @@ test('server profile and leaderboard enforce score formula parity and reset clea
   assert.equal(initial.uid, uid);
   assert.equal(initial.bestScore, 0);
 
-  // Score formula: (500 * 2) + (40 * 3) = 1120
+  // Score formula: (500 * 2) + (40 * 1) + (5 * 3) + 25 = 1080
   const submit1 = submitServerLeaderboardRun(uid, 'Unit Runner', {
     distance: 500,
     multiplier: 2,
     sini: 40,
     powerups: 3,
     rekebots: 5,
+    powerUpScoreBonus: 25,
     characterId: 'abebe',
   });
   assert.equal(submit1.submitted, true);
-  assert.equal(submit1.entry.score, 1120);
+  assert.equal(submit1.entry.score, 1080);
 
   // Lower score does not overwrite higher score
   const submit2 = submitServerLeaderboardRun(uid, 'Unit Runner', {
@@ -279,11 +280,12 @@ test('server profile and leaderboard enforce score formula parity and reset clea
     sini: 5,
     powerups: 1,
     rekebots: 0,
+    powerUpScoreBonus: 5,
     characterId: 'abebe',
   });
   assert.equal(submit2.submitted, false);
-  assert.equal(submit2.entry.score, 1120);
-  assert.ok(listServerLeaderboard(25).some((e) => e.userId === uid && e.score === 1120));
+  assert.equal(submit2.entry.score, 1080);
+  assert.ok(listServerLeaderboard(25).some((e) => e.userId === uid && e.score === 1080));
 
   resetServerProfileAndScore(uid, 'Unit Runner');
   assert.equal(listServerLeaderboard(25).some((e) => e.userId === uid), false);

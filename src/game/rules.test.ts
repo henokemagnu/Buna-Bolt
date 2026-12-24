@@ -61,6 +61,9 @@ import {
   SINI_MIN_STREAK,
   SINI_PRIMARY_SPAWN_CHANCE,
   SINI_ROW_SPACING,
+  SCORE_PER_POWERUP_SECOND,
+  SCORE_PER_REKEBOT,
+  SCORE_PER_SINI,
   SINI_SPIN_SPEED_RAD,
   SLIDE_DURATION,
   stepAuntiePursuit,
@@ -97,10 +100,15 @@ import {
 } from '../services/progression';
 import { RUNNER_CHARACTERS } from './types';
 
-test('scoring formula matches (Distance * Multiplier) + (Coins * Powerups)', () => {
-  assert.equal(calculateFinalScore(150, 2, 40, 3), 150 * 2 + 40 * 3);
-  assert.equal(calculateFinalScore(150.9, 2, 40, 0), 300);
-  assert.equal(calculateFinalScore(0, 1, 25, 2), 50);
+test('scoring formula adds +1 per Sini, +3 per Rekebot, and +5/sec per active power-up', () => {
+  assert.equal(SCORE_PER_SINI, 1);
+  assert.equal(SCORE_PER_REKEBOT, 3);
+  assert.equal(SCORE_PER_POWERUP_SECOND, 5);
+  assert.equal(calculateFinalScore(150, 2, 40, 3, 25), 150 * 2 + 40 * 1 + 3 * 3 + 25);
+  assert.equal(calculateFinalScore(150.9, 2, 40, 0, 0), 340);
+  assert.equal(calculateFinalScore(0, 1, 25, 2, 10), 25 + 6 + 10);
+  // Floating-point edge just under integer still grants the completed +5s point
+  assert.equal(calculateFinalScore(0, 1, 0, 0, 24.99999999), 25);
 });
 
 test('progressive difficulty increases speed by run time and keeps obstacle spacing fair', () => {
@@ -970,10 +978,12 @@ test('concurrent 3-slot power-up stack runs all 3 buffs, refreshes matching slot
   assert.equal(stack.slots[0].type, 'jebena_boost');
   assert.equal(getPrimaryActivePowerUp(stack).type, 'jebena_boost');
 
-  // Tick 3.0s independently across all 3 slots
+  // Tick 3.0s independently across all 3 slots (3 active slots * 3.0s = 9.0 active seconds = +45 score)
   let ticked = tickPowerUpStack(stack, 3.0);
   stack = ticked.next;
   assert.equal(ticked.expiredTypes.length, 0);
+  assert.equal(ticked.activeSeconds, 9.0);
+  assert.equal(ticked.activeSeconds * SCORE_PER_POWERUP_SECOND, 45);
   assert.equal(stack.slots[0].type, 'jebena_boost');
   assert.equal(stack.slots[0].remaining, 2.5);
   assert.equal(stack.slots[1].type, 'buna_magnet');
@@ -1003,9 +1013,10 @@ test('concurrent 3-slot power-up stack runs all 3 buffs, refreshes matching slot
   assert.equal(hasActivePowerUp(stack, 'buna_magnet'), true);
   assert.equal(hasActivePowerUp(stack, 'jebena_boost'), true);
 
-  // Independent expiration drains each remaining slot cleanly
+  // Independent expiration drains each remaining slot cleanly (buna_magnet caps at its remaining 5.0s, teff_shield already removed -> wait: stack now has buna_magnet 5.0s & jebena_boost 5.5s -> 5.0 + 5.1 = 10.1 active seconds)
   ticked = tickPowerUpStack(stack, 5.1);
   assert.deepEqual(ticked.expiredTypes, ['buna_magnet']);
+  assert.ok(Math.abs(ticked.activeSeconds - 10.1) < 1e-9);
   stack = ticked.next;
   assert.equal(stack.slots.length, 1);
   assert.equal(stack.slots[0].type, 'jebena_boost');
