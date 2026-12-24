@@ -21,6 +21,8 @@ export const SINI_MIN_STREAK = 3;
 export const SINI_MAX_STREAK = 5;
 export const SINI_PRIMARY_SPAWN_CHANCE = 0.363; // +10% over 0.33
 export const SINI_BRIDGE_SPAWN_CHANCE = 0.363; // +10% over 0.33
+export const SINI_ABUNDANCE_STEP_METERS = 1000;
+export const SINI_ABUNDANCE_STEP_MULTIPLIER = 1.02; // +2% per 1000m run
 export const JUMP_VELOCITY = 12.6;
 export const GRAVITY = 34.0;
 export const SLIDE_DURATION = 0.68;
@@ -1056,6 +1058,18 @@ export function isPatternPassable(obstacles: SpawnedObstacleSpec[]): boolean {
   return blockedLanes.size < 3;
 }
 
+export function getSiniAbundanceMultiplier(distanceMeters: number): number {
+  const steps = Math.max(
+    0,
+    Math.floor(Math.max(0, distanceMeters) / SINI_ABUNDANCE_STEP_METERS),
+  );
+  return Math.pow(SINI_ABUNDANCE_STEP_MULTIPLIER, steps);
+}
+
+export function getSiniSpawnChance(baseChance: number, distanceMeters: number): number {
+  return Math.min(1, baseChance * getSiniAbundanceMultiplier(distanceMeters));
+}
+
 export function computeBridgeSiniSpacing(
   obstacles: SpawnedObstacleSpec[],
   availableRunway: number,
@@ -1159,8 +1173,11 @@ export function generateTrackPattern(
   const safeExtraLane: LaneIndex = openLane ?? cartObs?.lane ?? archObs?.lane ?? lanes[2];
   let lastStreakLane: LaneIndex = safeExtraLane;
 
-  // ~36.3% chunk primary streak rate (+10% over previous 33%)
-  if (rng() < SINI_PRIMARY_SPAWN_CHANCE) {
+  const primarySiniChance = getSiniSpawnChance(SINI_PRIMARY_SPAWN_CHANCE, distanceMeters);
+  const bridgeSiniChance = getSiniSpawnChance(SINI_BRIDGE_SPAWN_CHANCE, distanceMeters);
+
+  // Base ~36.3% primary streak rate, growing +2% for every 1000m run
+  if (rng() < primarySiniChance) {
     if (cartObs && (openLane === undefined || (obstacles[0]?.kind === 'market_cart' && rng() < 0.45))) {
       const arcCount = SINI_MIN_STREAK + Math.floor(rng() * (SINI_MAX_STREAK - SINI_MIN_STREAK + 1));
       const half = (arcCount - 1) / 2;
@@ -1209,7 +1226,7 @@ export function generateTrackPattern(
   const gapEndZ = -spacing + 3.6;
   const availableRunway = gapStartZ - gapEndZ;
 
-  if (rng() < SINI_BRIDGE_SPAWN_CHANCE && availableRunway >= (SINI_MIN_STREAK - 1) * SINI_BRIDGE_MIN_SPACING) {
+  if (rng() < bridgeSiniChance && availableRunway >= (SINI_MIN_STREAK - 1) * SINI_BRIDGE_MIN_SPACING) {
     const maxFit = Math.floor(availableRunway / SINI_BRIDGE_MIN_SPACING) + 1;
     const bridgeCap = Math.min(SINI_MAX_STREAK, Math.max(SINI_MIN_STREAK, maxFit));
     const bridgeCount = Math.min(

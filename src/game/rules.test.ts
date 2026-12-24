@@ -49,6 +49,10 @@ import {
   resolveBajajHitOutcome,
   resolveUnshieldedObstacleHit,
   shiftLane,
+  getSiniAbundanceMultiplier,
+  getSiniSpawnChance,
+  SINI_ABUNDANCE_STEP_METERS,
+  SINI_ABUNDANCE_STEP_MULTIPLIER,
   SINI_BRIDGE_MAX_SPACING,
   SINI_BRIDGE_MIN_SPACING,
   SINI_BRIDGE_SPAWN_CHANCE,
@@ -1068,4 +1072,43 @@ test('multi-language HUD labels cover en, am, ar (RTL), and all configured local
     assert.ok(dict.powerUpShield.trim().length > 0);
   }
 });
+
+test('sini abundance increases by 2% for every 1000m run and caps spawn chance at 1.0', () => {
+  assert.equal(SINI_ABUNDANCE_STEP_METERS, 1000);
+  assert.equal(SINI_ABUNDANCE_STEP_MULTIPLIER, 1.02);
+
+  // Under 1000m uses base abundance (1.0x)
+  assert.equal(getSiniAbundanceMultiplier(-100), 1);
+  assert.equal(getSiniAbundanceMultiplier(0), 1);
+  assert.equal(getSiniAbundanceMultiplier(999.9), 1);
+
+  // Discrete +2% compounding per completed 1000m
+  assert.ok(Math.abs(getSiniAbundanceMultiplier(1000) - 1.02) < 1e-12);
+  assert.ok(Math.abs(getSiniAbundanceMultiplier(2500) - Math.pow(1.02, 2)) < 1e-12);
+  assert.ok(Math.abs(getSiniAbundanceMultiplier(10000) - Math.pow(1.02, 10)) < 1e-12);
+
+  // Spawn chances scale accordingly and clamp at 1.0
+  assert.equal(getSiniSpawnChance(SINI_PRIMARY_SPAWN_CHANCE, 0), SINI_PRIMARY_SPAWN_CHANCE);
+  assert.ok(
+    Math.abs(
+      getSiniSpawnChance(SINI_PRIMARY_SPAWN_CHANCE, 1000) - SINI_PRIMARY_SPAWN_CHANCE * 1.02,
+    ) < 1e-12,
+  );
+  assert.equal(getSiniSpawnChance(SINI_PRIMARY_SPAWN_CHANCE, 100000), 1);
+
+  // Deterministic RNG check: a roll just above base chance spawns nothing at 0m, but spawns Sini at 1000m
+  const between0And1k = (SINI_PRIMARY_SPAWN_CHANCE + getSiniSpawnChance(SINI_PRIMARY_SPAWN_CHANCE, 1000)) / 2;
+  let calls = 0;
+  const fixedRng = () => {
+    calls += 1;
+    // Let spawn chance checks return between0And1k; keep other rolls modest
+    return between0And1k;
+  };
+  const at0m = generateTrackPattern(0, fixedRng);
+  const at1000m = generateTrackPattern(1000, fixedRng);
+  assert.ok(calls > 0);
+  assert.equal(at0m.collectibles.filter((c) => c.kind === 'sini').length, 0);
+  assert.ok(at1000m.collectibles.filter((c) => c.kind === 'sini').length > 0);
+});
+
 
