@@ -4,9 +4,14 @@ import {
   appendOriginToTelegramAuthUrl,
   collectPayloadKeys,
   decodeJwtPayloadClient,
+  getTelegramMiniAppUser,
   getValidatedTelegramOrigin,
+  hasMiniAppSignedOutThisSession,
+  initTelegramMiniApp,
+  isInsideTelegramMiniApp,
   isTrustedTelegramOAuthOrigin,
   normalizeTelegramAuthPayload,
+  setMiniAppSignedOutThisSession,
   TelegramAuthError,
 } from '../services/telegramAuth.ts';
 
@@ -171,4 +176,55 @@ test('userStore manages buna_bolt_users localStorage records and validates non-e
 
   deleteLocalUserRecord('11223344', storage);
   assert.equal(getLocalUserByTelegramId('11223344', storage), null);
+});
+
+test('Telegram Mini App detection checks initDataUnsafe.user and tracks per-session sign-out state', () => {
+  // Regular browser where telegram-web-app.js loaded but no user is present
+  const browserWin = { Telegram: { WebApp: { initData: '', initDataUnsafe: {} } } };
+  assert.equal(getTelegramMiniAppUser(browserWin), null);
+  assert.equal(isInsideTelegramMiniApp(browserWin), false);
+
+  // Inside Telegram Mini App with user object
+  const miniAppWin = {
+    Telegram: {
+      WebApp: {
+        initData: 'auth_date=1750000000&hash=abc',
+        initDataUnsafe: {
+          user: { id: 445566, first_name: 'Dawit', username: 'dawit_run' },
+        },
+      },
+    },
+  };
+  assert.equal(isInsideTelegramMiniApp(miniAppWin), true);
+  assert.equal(getTelegramMiniAppUser(miniAppWin)?.username, 'dawit_run');
+
+  // Session sign-out memory
+  const memSession = createMemoryStorage() as unknown as Storage;
+  assert.equal(hasMiniAppSignedOutThisSession(memSession), false);
+  setMiniAppSignedOutThisSession(true, memSession);
+  assert.equal(hasMiniAppSignedOutThisSession(memSession), true);
+  setMiniAppSignedOutThisSession(false, memSession);
+  assert.equal(hasMiniAppSignedOutThisSession(memSession), false);
+
+  // initTelegramMiniApp calls ready() and expand() whenever window.Telegram.WebApp is present
+  assert.equal(initTelegramMiniApp({}), false);
+  let readyCalls = 0;
+  let expandCalls = 0;
+  const webAppOnlyWin = {
+    Telegram: {
+      WebApp: {
+        initData: '',
+        initDataUnsafe: {},
+        ready: () => {
+          readyCalls += 1;
+        },
+        expand: () => {
+          expandCalls += 1;
+        },
+      },
+    },
+  };
+  assert.equal(initTelegramMiniApp(webAppOnlyWin), true);
+  assert.equal(readyCalls, 1);
+  assert.equal(expandCalls, 1);
 });

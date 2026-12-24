@@ -15,6 +15,7 @@ import { useLanguage } from './LanguageContext';
 interface LoadingScreenProps {
   active: boolean;
   ready: boolean;
+  skipToContinue?: boolean;
   onBeginExit?: () => void;
   onContinue: () => void;
 }
@@ -22,14 +23,20 @@ interface LoadingScreenProps {
 const HINT_CYCLE_MS = 4000;
 const FADE_OUT_MS = 320;
 
-export function LoadingScreen({ active, ready, onBeginExit, onContinue }: LoadingScreenProps) {
+export function LoadingScreen({
+  active,
+  ready,
+  skipToContinue = false,
+  onBeginExit,
+  onContinue,
+}: LoadingScreenProps) {
   const { t, languageMeta } = useLanguage();
   const [durationMs, setDurationMs] = useState(700);
   const [speedLabel, setSpeedLabel] = useState('Warming up Addis Ababa streets...');
-  const [progress, setProgress] = useState(0);
+  const [progress, setProgress] = useState(skipToContinue ? 100 : 0);
   const [hintIdx, setHintIdx] = useState(0);
   const [evaporating, setEvaporating] = useState(false);
-  const [loadingDone, setLoadingDone] = useState(false);
+  const [loadingDone, setLoadingDone] = useState(skipToContinue);
   const [fadingOut, setFadingOut] = useState(false);
   const [siniImgFailed, setSiniImgFailed] = useState(false);
   const startTimeRef = useRef<number | null>(null);

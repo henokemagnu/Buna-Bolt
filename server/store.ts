@@ -3,6 +3,13 @@ import path from 'node:path';
 import { isValidMissionId } from '../src/game/missions.ts';
 import { calculateFinalScore } from '../src/game/rules.ts';
 import type { LeaderboardEntry, PlayerProfile, RunnerId } from '../src/game/types.ts';
+import {
+  sanitizeAvatarOrPresetUrl,
+  validateOnboardingAge,
+  validateOnboardingCountry,
+  validateOnboardingGender,
+  type OnboardingGender,
+} from '../src/services/profileHelpers.ts';
 
 const VALID_RUNNERS: RunnerId[] = ['abebe', 'selam', 'dawit'];
 const STORE_PATH = path.resolve('.data/buna-bolt-store.json');
@@ -26,8 +33,13 @@ export interface BunaBoltUserRecord {
   uid: string;
   telegramId: string;
   displayName: string;
+  name?: string;
   username: string | null;
   photoUrl: string | null;
+  age?: number;
+  gender?: OnboardingGender;
+  country?: string;
+  authMethod?: 'telegram';
   createdAt: string;
 }
 
@@ -211,6 +223,9 @@ export function createServerUserAccount(input: {
   displayName: string;
   username: string | null;
   photoUrl: string | null;
+  age?: number | string;
+  gender?: unknown;
+  country?: unknown;
 }): BunaBoltUserRecord {
   const cleanId = String(input.telegramId).trim();
   if (!/^[a-zA-Z0-9_-]{1,100}$/.test(cleanId)) {
@@ -221,6 +236,33 @@ export function createServerUserAccount(input: {
     : '';
   if (!trimmedName) {
     throw new Error('Display name cannot be empty.');
+  }
+
+  let validatedAge: number | undefined;
+  if (input.age !== undefined && input.age !== '') {
+    const ageCheck = validateOnboardingAge(input.age);
+    if (!ageCheck.valid) {
+      throw new Error(ageCheck.error);
+    }
+    validatedAge = ageCheck.age;
+  }
+
+  let validatedGender: OnboardingGender | undefined;
+  if (input.gender !== undefined && input.gender !== null && String(input.gender).trim() !== '') {
+    const parsedGender = validateOnboardingGender(input.gender);
+    if (!parsedGender) {
+      throw new Error('Please select a valid gender.');
+    }
+    validatedGender = parsedGender;
+  }
+
+  let validatedCountry: string | undefined;
+  if (input.country !== undefined && input.country !== null && String(input.country).trim() !== '') {
+    const parsedCountry = validateOnboardingCountry(input.country);
+    if (!parsedCountry) {
+      throw new Error('Please select a valid country.');
+    }
+    validatedCountry = parsedCountry;
   }
 
   const store = getStore();
@@ -235,8 +277,13 @@ export function createServerUserAccount(input: {
     uid,
     telegramId: cleanId,
     displayName: trimmedName,
+    name: trimmedName,
     username: input.username ?? null,
-    photoUrl: input.photoUrl ?? null,
+    photoUrl: sanitizeAvatarOrPresetUrl(input.photoUrl),
+    ...(validatedAge !== undefined ? { age: validatedAge } : {}),
+    ...(validatedGender ? { gender: validatedGender } : {}),
+    ...(validatedCountry ? { country: validatedCountry } : {}),
+    authMethod: 'telegram',
     createdAt: new Date().toISOString(),
   };
   store.users[cleanId] = record;
@@ -248,6 +295,106 @@ export function createServerUserAccount(input: {
   return { ...record };
 }
 
+export function updateServerUserAccount(input: {
+  telegramId: string;
+  displayName: string;
+  username?: string | null;
+  photoUrl: string | null;
+  age?: number | string;
+  gender?: unknown;
+  country?: unknown;
+}): BunaBoltUserRecord {
+  const cleanId = String(input.telegramId).trim();
+  if (!/^[a-zA-Z0-9_-]{1,100}$/.test(cleanId)) {
+    throw new Error('Invalid Telegram user identifier');
+  }
+  const trimmedName = typeof input.displayName === 'string'
+    ? input.displayName.trim().replace(/\s+/g, ' ').slice(0, 40)
+    : '';
+  if (!trimmedName) {
+    throw new Error('Display name cannot be empty.');
+  }
+
+  let validatedAge: number | undefined;
+  if (input.age !== undefined && input.age !== '') {
+    const ageCheck = validateOnboardingAge(input.age);
+    if (!ageCheck.valid) {
+      throw new Error(ageCheck.error);
+    }
+    validatedAge = ageCheck.age;
+  }
+
+  let validatedGender: OnboardingGender | undefined;
+  if (input.gender !== undefined && input.gender !== null && String(input.gender).trim() !== '') {
+    const parsedGender = validateOnboardingGender(input.gender);
+    if (!parsedGender) {
+      throw new Error('Please select a valid gender.');
+    }
+    validatedGender = parsedGender;
+  }
+
+  let validatedCountry: string | undefined;
+  if (input.country !== undefined && input.country !== null && String(input.country).trim() !== '') {
+    const parsedCountry = validateOnboardingCountry(input.country);
+    if (!parsedCountry) {
+      throw new Error('Please select a valid country.');
+    }
+    validatedCountry = parsedCountry;
+  }
+
+  const store = getStore();
+  store.users ??= {};
+  const existing = store.users[cleanId];
+  const uid = existing?.uid || `tg_${cleanId}`;
+
+  const updated: BunaBoltUserRecord = {
+    uid,
+    telegramId: cleanId,
+    displayName: trimmedName,
+    name: trimmedName,
+    username:
+      input.username !== undefined
+        ? input.username
+        : existing?.username ?? null,
+    photoUrl: sanitizeAvatarOrPresetUrl(input.photoUrl),
+    ...(validatedAge !== undefined
+      ? { age: validatedAge }
+      : existing?.age !== undefined
+        ? { age: existing.age }
+        : {}),
+    ...(validatedGender
+      ? { gender: validatedGender }
+      : existing?.gender
+        ? { gender: existing.gender }
+        : {}),
+    ...(validatedCountry
+      ? { country: validatedCountry }
+      : existing?.country
+        ? { country: existing.country }
+        : {}),
+    authMethod: 'telegram',
+    createdAt: existing?.createdAt || new Date().toISOString(),
+  };
+  store.users[cleanId] = updated;
+
+  if (store.profiles[uid]) {
+    store.profiles[uid] = {
+      ...store.profiles[uid],
+      displayName: trimmedName,
+    };
+  }
+  if (store.leaderboard[uid]) {
+    store.leaderboard[uid] = {
+      ...store.leaderboard[uid],
+      runnerName: trimmedName,
+    };
+  }
+
+  persistStore();
+  return { ...updated };
+}
+
+
 export function deleteServerUserByTelegramId(telegramId: string): void {
   const cleanId = String(telegramId).trim();
   if (!cleanId) return;
@@ -257,6 +404,43 @@ export function deleteServerUserByTelegramId(telegramId: string): void {
     persistStore();
   }
 }
+
+export function deleteServerAccountCompletely(telegramId: string, uid?: string): void {
+  const cleanTgId = String(telegramId ?? '').trim();
+  const cleanUid = String(uid ?? '').trim() || (cleanTgId ? `tg_${cleanTgId}` : '');
+  const store = getStore();
+  let mutated = false;
+
+  if (store.users) {
+    if (cleanTgId && store.users[cleanTgId]) {
+      delete store.users[cleanTgId];
+      mutated = true;
+    }
+    if (cleanUid) {
+      for (const [key, entry] of Object.entries(store.users)) {
+        if (entry?.uid === cleanUid || (cleanTgId && entry?.telegramId === cleanTgId)) {
+          delete store.users[key];
+          mutated = true;
+        }
+      }
+    }
+  }
+
+  if (cleanUid && store.profiles[cleanUid]) {
+    delete store.profiles[cleanUid];
+    mutated = true;
+  }
+
+  if (cleanUid && store.leaderboard[cleanUid]) {
+    delete store.leaderboard[cleanUid];
+    mutated = true;
+  }
+
+  if (mutated) {
+    persistStore();
+  }
+}
+
 
 export function getOrInitServerProfile(uid: string, displayName: string): PlayerProfile {
   const store = getStore();

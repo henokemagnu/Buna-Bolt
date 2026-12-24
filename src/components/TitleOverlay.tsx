@@ -1,13 +1,15 @@
-import React from 'react';
-import { Award, LogOut, Play, Settings, Star, Trophy, User, Volume2, VolumeX } from 'lucide-react';
+import React, { useEffect, useState } from 'react';
+import { Award, Play, Settings, Star, Trophy, User, Volume2, VolumeX } from 'lucide-react';
 import { getMultiplierForCompletedMissions } from '../game/missions';
 import type { PlayerProfile } from '../game/types';
+import { DEFAULT_PROFILE_ICON_URL } from '../services/profileHelpers';
 import { BunaBoltAppIcon, RekebotSvgIcon, SiniSvgIcon, TelegramSvgIcon } from './BunaIcons';
 import { useLanguage } from './LanguageContext';
 
 interface TitleOverlayProps {
   profile: PlayerProfile;
   telegramUsername: string | null;
+  profilePhotoUrl?: string | null;
   isSignedIn: boolean;
   signingIn?: boolean;
   muted: boolean;
@@ -19,12 +21,13 @@ interface TitleOverlayProps {
   onOpenAudio: () => void;
   onToggleMute: () => void;
   onSignIn: () => void;
-  onSignOut: () => void;
+  onOpenProfile: () => void;
 }
 
 export function TitleOverlay({
   profile,
   telegramUsername,
+  profilePhotoUrl = null,
   isSignedIn,
   signingIn = false,
   muted,
@@ -36,10 +39,18 @@ export function TitleOverlay({
   onOpenAudio,
   onToggleMute,
   onSignIn,
-  onSignOut,
+  onOpenProfile,
 }: TitleOverlayProps) {
   const { t, languageMeta } = useLanguage();
   const multiplier = getMultiplierForCompletedMissions(profile.completedMissionIds);
+  const [avatarError, setAvatarError] = useState(false);
+
+  useEffect(() => {
+    setAvatarError(false);
+  }, [profilePhotoUrl]);
+
+  const usingFallbackIcon = !profilePhotoUrl || avatarError;
+  const avatarSrc = usingFallbackIcon ? DEFAULT_PROFILE_ICON_URL : profilePhotoUrl;
 
   return (
     <div className="absolute inset-0 z-10 pointer-events-none flex flex-col justify-between p-3">
@@ -48,22 +59,22 @@ export function TitleOverlay({
         <div className="pointer-events-auto flex items-center justify-between gap-1.5">
           <BunaBoltAppIcon className="w-[54px] h-[54px] rounded-2xl border-[2.5px] border-[#f59e0b] shadow-[0_6px_16px_rgba(0,0,0,0.5)] shrink-0" />
 
-          <div className="flex items-center gap-1.5 shrink-0">
+          <div className="flex items-center gap-1.5 min-w-0">
             <button
               type="button"
               onClick={onOpenAudio}
               aria-label={t.settings}
-              className="px-2 py-1.5 rounded-lg bg-[#241309]/92 hover:bg-[#381d0e] border border-[#92400e]/70 text-[11px] font-bold text-[#fde68a] flex items-center gap-1 shadow cursor-pointer"
+              className="px-2 py-1.5 rounded-lg bg-[#241309]/92 hover:bg-[#381d0e] border border-[#92400e]/70 text-[11px] font-bold text-[#fde68a] flex items-center gap-1 shadow cursor-pointer min-w-0 shrink"
             >
-              <Settings className="w-3 h-3" />
-              <span dir={languageMeta.dir}>{t.settings}</span>
+              <Settings className="w-3 h-3 shrink-0" />
+              <span dir={languageMeta.dir} className="truncate max-w-[68px]">{t.settings}</span>
             </button>
 
             <button
               type="button"
               onClick={onToggleMute}
               aria-label={muted ? t.unmuteAudio : t.muteAudio}
-              className="w-8 h-8 rounded-lg bg-[#241309]/92 hover:bg-[#381d0e] border border-[#92400e]/70 flex items-center justify-center text-[#fde68a] shadow cursor-pointer"
+              className="w-8 h-8 rounded-lg bg-[#241309]/92 hover:bg-[#381d0e] border border-[#92400e]/70 flex items-center justify-center text-[#fde68a] shadow cursor-pointer shrink-0"
             >
               {muted ? <VolumeX className="w-3.5 h-3.5" /> : <Volume2 className="w-3.5 h-3.5" />}
             </button>
@@ -71,17 +82,24 @@ export function TitleOverlay({
             {isSignedIn ? (
               <button
                 type="button"
-                data-testid="telegram-signout-btn"
-                aria-label="Sign out of Telegram"
-                onClick={onSignOut}
+                data-testid="lobby-profile-btn"
+                aria-label="Profile"
+                onClick={onOpenProfile}
                 title={telegramUsername ? `@${telegramUsername}` : profile.displayName}
-                className="px-2 py-1.5 rounded-lg bg-[#0c4a6e]/92 hover:bg-[#075985] border border-[#38bdf8]/60 text-[11px] font-bold text-[#e0f2fe] flex items-center gap-1 shadow cursor-pointer"
+                className="px-2 py-1 rounded-lg bg-[#241309]/92 hover:bg-[#381d0e] border border-[#92400e]/70 text-[11px] font-bold text-[#fde68a] flex items-center gap-1.5 shadow cursor-pointer shrink-0 min-w-0"
               >
-                <TelegramSvgIcon className="w-3.5 h-3.5 shrink-0" />
-                <span className="max-w-[54px] truncate">
-                  {telegramUsername ? `@${telegramUsername}` : profile.displayName}
+                <span className="w-5 h-5 rounded-full overflow-hidden border border-[#f59e0b]/80 bg-[#1a0d05] shrink-0 block">
+                  <img
+                    src={avatarSrc}
+                    alt=""
+                    referrerPolicy="no-referrer"
+                    onError={() => setAvatarError(true)}
+                    className={`w-full h-full object-cover object-center ${
+                      usingFallbackIcon ? 'scale-115' : ''
+                    }`}
+                  />
                 </span>
-                <LogOut className="w-3 h-3 opacity-80 shrink-0" />
+                <span className="truncate max-w-[52px]">Profile</span>
               </button>
             ) : (
               <button
@@ -90,7 +108,7 @@ export function TitleOverlay({
                 aria-label="Sign-in"
                 disabled={signingIn}
                 onClick={onSignIn}
-                className="px-2 py-1.5 rounded-lg bg-[#0c4a6e]/95 hover:bg-[#075985] disabled:opacity-70 border border-[#38bdf8]/80 text-[11px] font-bold text-[#f0f9ff] flex items-center gap-1 shadow cursor-pointer"
+                className="px-2 py-1.5 rounded-lg bg-[#0c4a6e]/95 hover:bg-[#075985] disabled:opacity-70 border border-[#38bdf8]/80 text-[11px] font-bold text-[#f0f9ff] flex items-center gap-1 shadow cursor-pointer shrink-0"
               >
                 <TelegramSvgIcon className="w-3.5 h-3.5 shrink-0" />
                 <span dir={languageMeta.dir}>{signingIn ? '...' : 'Sign-in'}</span>

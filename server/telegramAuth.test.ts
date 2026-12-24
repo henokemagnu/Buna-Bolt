@@ -19,6 +19,7 @@ import {
   resolveTelegramConfig,
   verifyTelegramBotAuthPayload,
   verifyTelegramIdToken,
+  verifyTelegramWebAppInitData,
   type TelegramJwk,
 } from './telegramAuth.ts';
 import {
@@ -234,6 +235,19 @@ test('isAllowedRequestOrigin and session store enforce strict origin and session
   process.env['APP_URL'] = 'https://buna-test.run.app/';
   try {
     assert.equal(isAllowedRequestOrigin('https://buna-test.run.app'), true);
+    assert.equal(
+      isAllowedRequestOrigin('https://buna-bolt.ai.studio', 'buna-bolt.ai.studio'),
+      true,
+    );
+    assert.equal(
+      isAllowedRequestOrigin(
+        'https://buna-bolt.ai.studio',
+        'buna-bolt.ai.studio, proxy.internal',
+      ),
+      true,
+    );
+    assert.equal(isAllowedRequestOrigin('https://evil.run.app', 'buna-bolt.ai.studio'), false);
+    assert.equal(isAllowedRequestOrigin('javascript://buna-bolt.ai.studio', 'buna-bolt.ai.studio'), false);
     assert.equal(isAllowedRequestOrigin('https://evil.run.app'), false);
     assert.equal(isAllowedRequestOrigin(undefined), false);
   } finally {
@@ -387,4 +401,91 @@ test('server user store and pending registration handle existing vs new Telegram
 
   deleteServerUserByTelegramId(tgId);
   resetServerProfileAndScore(tgUser.uid, 'Buna Legend');
+});
+
+function signTelegramWebAppInitData(
+  params: Record<string, string>,
+  botToken: string,
+): string {
+  const entries = Object.entries(params).sort(([a], [b]) => (a < b ? -1 : a > b ? 1 : 0));
+  const dataCheckString = entries.map(([k, v]) => `${k}=${v}`).join('\n');
+  const secretKey = crypto.createHmac('sha256', 'WebAppData').update(botToken, 'utf8').digest();
+  const hash = crypto
+    .createHmac('sha256', secretKey)
+    .update(dataCheckString, 'utf8')
+    .digest('hex');
+  const sp = new URLSearchParams(params);
+  sp.set('hash', hash);
+  return sp.toString();
+}
+
+test('verifyTelegramWebAppInitData validates signed Mini App initData and rejects tampered or expired payloads', () => {
+  const botToken = '123456789:AAFakeMiniAppBotToken';
+  const nowSec = Math.floor(Date.now() / 1000);
+  const validUserJson = JSON.stringify({
+    id: 77889900,
+    first_name: 'Hanna',
+    last_name: 'Buna',
+    username: 'hanna_tg',
+    photo_url: 'https://t.me/i/userpic/320/hanna.jpg',
+  });
+
+  const validInitData = signTelegramWebAppInitData(
+    {
+      auth_date: String(nowSec - 30),
+      query_id: 'AAHdF6IQAAAAAN0XohDhrOrc',
+      user: validUserJson,
+    },
+    botToken,
+  );
+
+  const verified = verifyTelegramWebAppInitData(validInitData, botToken, nowSec);
+  assert.equal(verified.uid, 'tg_77889900');
+  assert.equal(verified.telegramId, '77889900');
+  assert.equal(verified.displayName, 'Hanna Buna');
+  assert.equal(verified.username, 'hanna_tg');
+  assert.equal(verified.photoUrl, 'https://t.me/i/userpic/320/hanna.jpg');
+
+  // Non-https photo_url is stripped
+  const httpPhotoInitData = signTelegramWebAppInitData(
+    {
+      auth_date: String(nowSec),
+      user: JSON.stringify({
+        id: 77889901,
+        first_name: 'Tadesse',
+        photo_url: 'http://insecure.example.com/pic.jpg',
+      }),
+    },
+    botToken,
+  );
+  assert.equal(verifyTelegramWebAppInitData(httpPhotoInitData, botToken, nowSec).photoUrl, null);
+
+  // Tampered user JSON fails signature check
+  const tamperedParams = new URLSearchParams(validInitData);
+  tamperedParams.set('user', JSON.stringify({ id: 99999999, first_name: 'Spoofed' }));
+  assert.throws(() =>
+    verifyTelegramWebAppInitData(tamperedParams.toString(), botToken, nowSec),
+  );
+
+  // Wrong bot token fails signature check
+  assert.throws(() =>
+    verifyTelegramWebAppInitData(validInitData, '987654321:AAOtherToken', nowSec),
+  );
+
+  // Expired auth_date rejected
+  const expiredInitData = signTelegramWebAppInitData(
+    {
+      auth_date: String(nowSec - 90000),
+      user: validUserJson,
+    },
+    botToken,
+  );
+  assert.throws(() => verifyTelegramWebAppInitData(expiredInitData, botToken, nowSec));
+
+  // Missing user parameter rejected
+  const noUserInitData = signTelegramWebAppInitData(
+    { auth_date: String(nowSec) },
+    botToken,
+  );
+  assert.throws(() => verifyTelegramWebAppInitData(noUserInitData, botToken, nowSec));
 });

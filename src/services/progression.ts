@@ -351,6 +351,16 @@ export async function resetProgressProfile(
   return fresh;
 }
 
+export function clearAllLocalProgressAndCaches(): PlayerProfile {
+  const fresh = createDefaultProfile('local_runner', 'Addis Runner');
+  safeRemoveKey(LOCAL_PROFILE_KEY);
+  saveLocalProfile(fresh);
+  safeRemoveKey(PENDING_PROFILE_SYNC_KEY);
+  safeRemoveKey(PENDING_RUNS_SYNC_KEY);
+  safeRemoveKey(LEADERBOARD_CACHE_KEY);
+  return fresh;
+}
+
 export async function fetchGlobalLeaderboard(): Promise<LeaderboardEntry[]> {
   const resp = await fetchWithTimeout('/api/leaderboard', { credentials: 'include' }, 4500);
   if (!resp.ok) {

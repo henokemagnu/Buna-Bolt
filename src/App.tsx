@@ -2,13 +2,27 @@ import React, { Suspense, useCallback, useEffect, useRef, useState } from 'react
 import {
   cancelTelegramRegistration,
   completeTelegramAccountCreation,
+  deleteTelegramAccount,
   fetchTelegramAuthStatus,
+  initTelegramMiniApp,
+  isInsideTelegramMiniApp,
+  setMiniAppSignedOutThisSession,
   signOutTelegram,
   startTelegramPopupSignIn,
   TelegramAuthError,
+  updateTelegramAccountProfile,
   type PendingTelegramRegistration,
   type TelegramUser,
 } from './services/telegramAuth';
+import {
+  clearLocalSession,
+  getLocalSession,
+  hasActiveOnboardingSession,
+  permanentlyDeleteLocalAccount,
+  saveLocalSession,
+  updateLocalUserProfileAndSession,
+  type BunaBoltSessionRecord,
+} from './services/userStore';
 import { audioManager, type MusicSlotStatus } from './game/audio';
 import {
   evaluateMissions,
@@ -35,6 +49,7 @@ import {
 } from './game/types';
 import {
   applyRunToProfile,
+  clearAllLocalProgressAndCaches,
   fetchGlobalLeaderboard,
   flushPendingCloudSync,
   loadCachedLeaderboard,
@@ -76,11 +91,17 @@ const ResumeCountdownOverlay = React.lazy(() =>
 const SettingsModal = React.lazy(() =>
   import('./components/Modals').then((m) => ({ default: m.SettingsModal })),
 );
+const ProfileModal = React.lazy(() =>
+  import('./components/Modals').then((m) => ({ default: m.ProfileModal })),
+);
 const TelegramAuthNoticeModal = React.lazy(() =>
   import('./components/Modals').then((m) => ({ default: m.TelegramAuthNoticeModal })),
 );
 const ShopModal = React.lazy(() =>
   import('./components/ShopModal').then((m) => ({ default: m.ShopModal })),
+);
+const OnboardingAuthModal = React.lazy(() =>
+  import('./components/OnboardingAuthModal').then((m) => ({ default: m.OnboardingAuthModal })),
 );
 
 const INITIAL_STATS: RunStats = {
@@ -143,7 +164,7 @@ function BunaBoltApp() {
     audioManager.getMusicStatus(),
   );
 
-  const [openModal, setOpenModal] = useState<'me' | 'shop' | 'missions' | 'leaderboard' | 'audio' | null>(null);
+  const [openModal, setOpenModal] = useState<'me' | 'shop' | 'missions' | 'leaderboard' | 'audio' | 'profile' | null>(null);
   const [shopInitialTab, setShopInitialTab] = useState<ShopCurrencyKind>('sini');
   const [newlyCompletedMissions, setNewlyCompletedMissions] = useState<MissionDefinition[]>([]);
   const [lastSetBonusRekebots, setLastSetBonusRekebots] = useState(0);
@@ -171,8 +192,13 @@ function BunaBoltApp() {
   gameStateRef.current = gameState;
   const openModalRef = useRef(openModal);
   openModalRef.current = openModal;
+  const [activeSession, setActiveSession] = useState<BunaBoltSessionRecord | null>(() =>
+    getLocalSession(),
+  );
+  const [skipLoadingToContinue, setSkipLoadingToContinue] = useState(false);
+
   const [worldReady, setWorldReady] = useState(false);
-  const [introPhase, setIntroPhase] = useState<'studio' | 'loading' | 'done'>('studio');
+  const [introPhase, setIntroPhase] = useState<'studio' | 'loading' | 'auth' | 'done'>('studio');
   const [studioCrossfading, setStudioCrossfading] = useState(false);
   const [resumeCountdown, setResumeCountdown] = useState<number | null>(null);
   const resumeCountdownRef = useRef<number | null>(null);
@@ -222,6 +248,7 @@ function BunaBoltApp() {
     const preload = () => {
       void import('./components/Modals');
       void import('./components/ShopModal');
+      void import('./components/OnboardingAuthModal');
     };
     if (typeof win.requestIdleCallback === 'function') {
       const id = win.requestIdleCallback(preload, { timeout: 2500 });
@@ -238,6 +265,21 @@ function BunaBoltApp() {
     };
     window.addEventListener('online', onOnline);
     return () => window.removeEventListener('online', onOnline);
+  }, []);
+
+  const persistTelegramSession = useCallback((user: TelegramUser) => {
+    const saved = saveLocalSession({
+      uid: user.uid,
+      authMethod: 'telegram',
+      displayName: user.displayName,
+      name: user.displayName,
+      username: user.username,
+      telegramId: user.telegramId,
+      photoUrl: user.photoUrl,
+      createdAt: new Date().toISOString(),
+      signedInAt: new Date().toISOString(),
+    });
+    setActiveSession(saved);
   }, []);
 
   const syncTelegramProfile = useCallback(async (user: TelegramUser) => {
@@ -261,26 +303,53 @@ function BunaBoltApp() {
     }
   }, []);
 
-  // Telegram session status check & cloud profile sync on load
+  // Telegram Mini App init + session status check (strictly honors buna_bolt_session)
   useEffect(() => {
     let active = true;
+    initTelegramMiniApp();
+
+    const localSession = getLocalSession();
+    if (!localSession) {
+      setActiveSession(null);
+      setTelegramUser(null);
+      return () => {
+        active = false;
+      };
+    }
+
     fetchTelegramAuthStatus()
       .then((status) => {
         if (!active) return;
         if (status.connected && status.user) {
           setTelegramUser(status.user);
+          persistTelegramSession(status.user);
           void syncTelegramProfile(status.user);
         } else {
-          setTelegramUser(null);
+          // Keep existing buna_bolt_session until explicit sign-out or session refresh
+          setTelegramUser({
+            uid: localSession.uid,
+            telegramId: localSession.telegramId,
+            displayName: localSession.name || localSession.displayName,
+            username: localSession.username ?? null,
+            photoUrl: localSession.photoUrl ?? null,
+          });
         }
       })
       .catch(() => {
-        // Offline / server status check skipped
+        if (!active) return;
+        setTelegramUser({
+          uid: localSession.uid,
+          telegramId: localSession.telegramId,
+          displayName: localSession.name || localSession.displayName,
+          username: localSession.username ?? null,
+          photoUrl: localSession.photoUrl ?? null,
+        });
       });
+
     return () => {
       active = false;
     };
-  }, [syncTelegramProfile]);
+  }, [persistTelegramSession, syncTelegramProfile]);
 
   const refreshLeaderboard = useCallback(async () => {
     setLeaderboardLoading(leaderboardEntriesRef.current.length === 0);
@@ -610,6 +679,7 @@ function BunaBoltApp() {
 
   const handleSignIn = useCallback(async () => {
     audioManager.playMenuClick();
+    setMiniAppSignedOutThisSession(false);
     setSigningIn(true);
     setTelegramNotice(null);
     try {
@@ -628,7 +698,12 @@ function BunaBoltApp() {
         return;
       }
 
+      if (result.status !== 'authenticated') {
+        return;
+      }
+
       setTelegramUser(result.user);
+      persistTelegramSession(result.user);
       await syncTelegramProfile(result.user);
       if (openModalRef.current === 'leaderboard') {
         refreshLeaderboard();
@@ -649,10 +724,15 @@ function BunaBoltApp() {
     } finally {
       setSigningIn(false);
     }
-  }, [refreshLeaderboard, syncTelegramProfile]);
+  }, [persistTelegramSession, refreshLeaderboard, syncTelegramProfile]);
 
   const handleSignOut = useCallback(async () => {
     audioManager.playMenuClick();
+    if (isInsideTelegramMiniApp()) {
+      setMiniAppSignedOutThisSession(true);
+    }
+    clearLocalSession();
+    setActiveSession(null);
     try {
       await signOutTelegram();
     } catch {
@@ -660,6 +740,139 @@ function BunaBoltApp() {
     }
     setTelegramUser(null);
   }, []);
+
+  const handleSettingsSignOut = useCallback(async () => {
+    audioManager.playMenuClick();
+    if (isInsideTelegramMiniApp()) {
+      setMiniAppSignedOutThisSession(true);
+    }
+    // Only clear active session (buna_bolt_session); never remove buna_bolt_users records.
+    clearLocalSession();
+    setActiveSession(null);
+    setTelegramUser(null);
+    setTelegramNotice(null);
+    try {
+      await signOutTelegram();
+    } catch {
+      // Clear local session state even if network request fails
+    }
+    setOpenModal(null);
+    worldRef.current?.returnToTitle();
+    setGameState('title');
+    setSkipLoadingToContinue(true);
+    setIntroPhase('loading');
+  }, []);
+
+  const handleOnboardingAuthenticated = useCallback(
+    (session: BunaBoltSessionRecord, user: TelegramUser) => {
+      audioManager.playMenuClick();
+      setActiveSession(session);
+      setTelegramUser(user);
+      const cleanName = session.name || session.displayName;
+      if (cleanName && profileRef.current.displayName !== cleanName) {
+        const updated = saveLocalProfile({
+          ...profileRef.current,
+          displayName: cleanName,
+        });
+        setProfile(updated);
+      }
+      void syncTelegramProfile(user);
+      setSkipLoadingToContinue(false);
+      worldRef.current?.setLoadingPreview(false);
+      setIntroPhase('done');
+    },
+    [syncTelegramProfile],
+  );
+
+  const handleSaveProfile = useCallback(
+    async (updates: {
+      name: string;
+      photoUrl: string | null;
+      age: number;
+      gender: 'Male' | 'Female' | 'Other / Prefer not to say';
+      country: string;
+    }) => {
+      audioManager.playMenuClick();
+      const targetTelegramId =
+        activeSession?.telegramId || telegramUserRef.current?.telegramId || '';
+      if (!targetTelegramId) {
+        throw new Error('No active account session found.');
+      }
+
+      const serverResult = await updateTelegramAccountProfile(updates);
+      const { session: nextSession, account } = updateLocalUserProfileAndSession({
+        telegramId: targetTelegramId,
+        uid: activeSession?.uid || telegramUserRef.current?.uid,
+        username:
+          serverResult?.user.username ??
+          activeSession?.username ??
+          telegramUserRef.current?.username ??
+          null,
+        name: serverResult?.account.name ?? updates.name,
+        photoUrl: serverResult ? serverResult.account.photoUrl : updates.photoUrl,
+        age: serverResult?.account.age ?? updates.age,
+        gender: serverResult?.account.gender ?? updates.gender,
+        country: serverResult?.account.country ?? updates.country,
+      });
+
+      setActiveSession(nextSession);
+
+      const nextTelegramUser: TelegramUser = serverResult?.user ?? {
+        uid: nextSession.uid,
+        telegramId: nextSession.telegramId,
+        displayName: account.displayName,
+        username: account.username ?? null,
+        photoUrl: account.photoUrl ?? null,
+      };
+      setTelegramUser(nextTelegramUser);
+
+      const updatedProfile = saveLocalProfile({
+        ...profileRef.current,
+        displayName: account.displayName,
+      });
+      setProfile(updatedProfile);
+      void saveCloudProfileWithQueue(updatedProfile);
+    },
+    [activeSession],
+  );
+
+  const handleDeleteAccount = useCallback(async () => {
+    audioManager.playMenuClick();
+    if (isInsideTelegramMiniApp()) {
+      setMiniAppSignedOutThisSession(true);
+    }
+    const targetTelegramId =
+      activeSession?.telegramId || telegramUserRef.current?.telegramId || null;
+    const targetUid = activeSession?.uid || telegramUserRef.current?.uid || profileRef.current.uid;
+
+    try {
+      await deleteTelegramAccount();
+    } catch {
+      // Proceed with local account, session, and saved progress cleanup even if server cookie already expired
+    }
+
+    permanentlyDeleteLocalAccount({
+      telegramId: targetTelegramId,
+      uid: targetUid,
+    });
+
+    const freshProfile = clearAllLocalProgressAndCaches();
+    setProfile(freshProfile);
+    setActiveSession(null);
+    setTelegramUser(null);
+    setTelegramNotice(null);
+    clearMissionToastState();
+    setNewlyCompletedMissions([]);
+    setFinalStats(INITIAL_STATS);
+    setLeaderboardSyncStatus('idle');
+    setOpenModal(null);
+    worldRef.current?.setRunnerCharacter('abebe');
+    worldRef.current?.setBaseMultiplier(1);
+    worldRef.current?.returnToTitle();
+    setGameState('title');
+    setSkipLoadingToContinue(true);
+    setIntroPhase('loading');
+  }, [activeSession, clearMissionToastState]);
 
   const submitAuthenticatedGameOverRun = useCallback(
     async (user: TelegramUser) => {
@@ -688,6 +901,7 @@ function BunaBoltApp() {
 
   const handleSignInAndSubmit = useCallback(async () => {
     audioManager.playMenuClick();
+    setMiniAppSignedOutThisSession(false);
     setSigningIn(true);
     setTelegramNotice(null);
     try {
@@ -706,7 +920,12 @@ function BunaBoltApp() {
         return;
       }
 
+      if (result.status !== 'authenticated') {
+        return;
+      }
+
       setTelegramUser(result.user);
+      persistTelegramSession(result.user);
       await submitAuthenticatedGameOverRun(result.user);
     } catch (err) {
       setLeaderboardSyncStatus('error');
@@ -728,7 +947,7 @@ function BunaBoltApp() {
   }, [submitAuthenticatedGameOverRun]);
 
   const handleCreateTelegramAccount = useCallback(
-    async (displayName: string) => {
+    async (displayName: string, verificationCode: string) => {
       const pending = telegramNotice?.pendingRegistration;
       if (!pending) return;
       const shouldSubmitRun = Boolean(telegramNotice?.submitRunAfterCreate);
@@ -736,9 +955,11 @@ function BunaBoltApp() {
       const { user } = await completeTelegramAccountCreation({
         pendingRegistrationToken: pending.pendingRegistrationToken,
         displayName,
+        verificationCode,
       });
 
       setTelegramUser(user);
+      persistTelegramSession(user);
       setTelegramNotice(null);
 
       if (shouldSubmitRun) {
@@ -750,7 +971,7 @@ function BunaBoltApp() {
         }
       }
     },
-    [refreshLeaderboard, submitAuthenticatedGameOverRun, syncTelegramProfile, telegramNotice],
+    [persistTelegramSession, refreshLeaderboard, submitAuthenticatedGameOverRun, syncTelegramProfile, telegramNotice],
   );
 
   const handleCloseTelegramNotice = useCallback(() => {
@@ -938,17 +1159,35 @@ function BunaBoltApp() {
             className="absolute inset-0 w-full h-full"
           />
 
-      {introPhase !== 'done' && (
+      {(introPhase === 'studio' || introPhase === 'loading') && (
         <LoadingScreen
           active={introPhase === 'loading' || studioCrossfading}
           ready={worldReady}
+          skipToContinue={skipLoadingToContinue}
           onBeginExit={() => {
             worldRef.current?.setLoadingPreview(false);
           }}
           onContinue={() => {
             audioManager.playMenuClick();
             worldRef.current?.setLoadingPreview(false);
-            setIntroPhase('done');
+            setSkipLoadingToContinue(false);
+            const localSession = getLocalSession();
+            setActiveSession(localSession);
+            if (hasActiveOnboardingSession(localSession) && localSession) {
+              if (
+                localSession.name &&
+                profileRef.current.displayName !== localSession.name
+              ) {
+                const updated = saveLocalProfile({
+                  ...profileRef.current,
+                  displayName: localSession.name,
+                });
+                setProfile(updated);
+              }
+              setIntroPhase('done');
+            } else {
+              setIntroPhase('auth');
+            }
           }}
         />
       )}
@@ -960,11 +1199,18 @@ function BunaBoltApp() {
         />
       )}
 
+      {introPhase === 'auth' && (
+        <Suspense fallback={null}>
+          <OnboardingAuthModal onAuthenticated={handleOnboardingAuthenticated} />
+        </Suspense>
+      )}
+
       {introPhase === 'done' && gameState === 'title' && openModal !== 'me' && (
         <TitleOverlay
           profile={profile}
-          telegramUsername={telegramUser?.username || null}
-          isSignedIn={Boolean(telegramUser)}
+          telegramUsername={activeSession?.username ?? telegramUser?.username ?? null}
+          profilePhotoUrl={activeSession?.photoUrl || telegramUser?.photoUrl || null}
+          isSignedIn={Boolean(activeSession || telegramUser)}
           signingIn={signingIn}
           muted={muted}
           onStart={handleStart}
@@ -993,7 +1239,10 @@ function BunaBoltApp() {
           }}
           onToggleMute={handleToggleMute}
           onSignIn={handleSignIn}
-          onSignOut={handleSignOut}
+          onOpenProfile={() => {
+            audioManager.playMenuClick();
+            setOpenModal('profile');
+          }}
         />
       )}
 
@@ -1106,6 +1355,11 @@ function BunaBoltApp() {
             muted={muted}
             sfxVolume={sfxVolume}
             musicStatus={musicStatus}
+            isSignedIn={Boolean(activeSession ?? getLocalSession())}
+            accountLabel={
+              (activeSession?.username ? `@${activeSession.username}` : activeSession?.name) ||
+              null
+            }
             onToggleMute={handleToggleMute}
             onSfxVolumeChange={(v) => {
               audioManager.setSfxVolume(v);
@@ -1119,6 +1373,18 @@ function BunaBoltApp() {
             onLoadMusicUrl={(url) => audioManager.registerSoundtrack(url, url)}
             onClearMusic={() => audioManager.clearSoundtrack()}
             onResetProgress={handleResetProgress}
+            onSignOut={handleSettingsSignOut}
+            onClose={() => setOpenModal(null)}
+          />
+        )}
+
+        {openModal === 'profile' && (
+          <ProfileModal
+            profile={profile}
+            session={activeSession}
+            telegramUser={telegramUser}
+            onSaveProfile={handleSaveProfile}
+            onDeleteAccount={handleDeleteAccount}
             onClose={() => setOpenModal(null)}
           />
         )}

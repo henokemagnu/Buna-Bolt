@@ -1,0 +1,184 @@
+export const TELEGRAM_BOT_URL = 'https://t.me/bunaboltgame';
+export const DEFAULT_PROFILE_ICON_URL = '/assets/aistudio/image_e072499a.png';
+
+export const TELEGRAM_AUTH_ERRORS = {
+  NO_ACCOUNT_FOR_TELEGRAM:
+    'No Buna Bolt account found for your Telegram account. Please Sign-Up.',
+  ACCOUNT_EXISTS_FOR_TELEGRAM:
+    'An account already exists with this Telegram account.',
+} as const;
+
+export const ONBOARDING_MIN_AGE = 5;
+export const ONBOARDING_MAX_AGE = 120;
+
+export const GENDER_OPTIONS = [
+  'Male',
+  'Female',
+  'Other / Prefer not to say',
+] as const;
+
+export type OnboardingGender = (typeof GENDER_OPTIONS)[number];
+
+export interface CountryOption {
+  code: string;
+  name: string;
+  flag: string;
+}
+
+export const DEFAULT_COUNTRY_NAME = 'Ethiopia';
+
+export const COUNTRY_OPTIONS: readonly CountryOption[] = [
+  { code: 'ET', name: 'Ethiopia', flag: '🇪🇹' },
+  { code: 'US', name: 'United States', flag: '🇺🇸' },
+  { code: 'GB', name: 'United Kingdom', flag: '🇬🇧' },
+  { code: 'CA', name: 'Canada', flag: '🇨🇦' },
+  { code: 'KE', name: 'Kenya', flag: '🇰🇪' },
+  { code: 'UG', name: 'Uganda', flag: '🇺🇬' },
+  { code: 'TZ', name: 'Tanzania', flag: '🇹🇿' },
+  { code: 'RW', name: 'Rwanda', flag: '🇷🇼' },
+  { code: 'DJ', name: 'Djibouti', flag: '🇩🇯' },
+  { code: 'SO', name: 'Somalia', flag: '🇸🇴' },
+  { code: 'ER', name: 'Eritrea', flag: '🇪🇷' },
+  { code: 'SD', name: 'Sudan', flag: '🇸🇩' },
+  { code: 'SS', name: 'South Sudan', flag: '🇸🇸' },
+  { code: 'EG', name: 'Egypt', flag: '🇪🇬' },
+  { code: 'NG', name: 'Nigeria', flag: '🇳🇬' },
+  { code: 'GH', name: 'Ghana', flag: '🇬🇭' },
+  { code: 'ZA', name: 'South Africa', flag: '🇿🇦' },
+  { code: 'AE', name: 'United Arab Emirates', flag: '🇦🇪' },
+  { code: 'SA', name: 'Saudi Arabia', flag: '🇸🇦' },
+  { code: 'QA', name: 'Qatar', flag: '🇶🇦' },
+  { code: 'KW', name: 'Kuwait', flag: '🇰🇼' },
+  { code: 'DE', name: 'Germany', flag: '🇩🇪' },
+  { code: 'FR', name: 'France', flag: '🇫🇷' },
+  { code: 'IT', name: 'Italy', flag: '🇮🇹' },
+  { code: 'ES', name: 'Spain', flag: '🇪🇸' },
+  { code: 'NL', name: 'Netherlands', flag: '🇳🇱' },
+  { code: 'SE', name: 'Sweden', flag: '🇸🇪' },
+  { code: 'NO', name: 'Norway', flag: '🇳🇴' },
+  { code: 'CH', name: 'Switzerland', flag: '🇨🇭' },
+  { code: 'AU', name: 'Australia', flag: '🇦🇺' },
+  { code: 'IN', name: 'India', flag: '🇮🇳' },
+  { code: 'CN', name: 'China', flag: '🇨🇳' },
+  { code: 'JP', name: 'Japan', flag: '🇯🇵' },
+  { code: 'BR', name: 'Brazil', flag: '🇧🇷' },
+  { code: 'TR', name: 'Turkey', flag: '🇹🇷' },
+  { code: 'OTHER', name: 'Other', flag: '🌍' },
+];
+
+const ALLOWED_DATA_IMAGE_REGEX = /^data:image\/(png|jpeg|webp);base64,[A-Za-z0-9+/=]+$/;
+const MAX_AVATAR_DATA_URL_LENGTH = 55_000;
+const MAX_AVATAR_HTTPS_LENGTH = 500;
+
+export function validateOnboardingAge(
+  raw: string | number,
+): { valid: true; age: number } | { valid: false; error: string } {
+  const text = typeof raw === 'number' ? String(raw) : raw.trim();
+  if (!text) {
+    return { valid: false, error: 'Please enter your age.' };
+  }
+  if (!/^\d+$/.test(text)) {
+    return {
+      valid: false,
+      error: `Please enter a whole number between ${ONBOARDING_MIN_AGE} and ${ONBOARDING_MAX_AGE}.`,
+    };
+  }
+  const parsed = Number.parseInt(text, 10);
+  if (!Number.isInteger(parsed) || parsed < ONBOARDING_MIN_AGE || parsed > ONBOARDING_MAX_AGE) {
+    return {
+      valid: false,
+      error: `Age must be between ${ONBOARDING_MIN_AGE} and ${ONBOARDING_MAX_AGE}.`,
+    };
+  }
+  return { valid: true, age: parsed };
+}
+
+export function validateOnboardingGender(raw: unknown): OnboardingGender | null {
+  if (typeof raw !== 'string') return null;
+  const trimmed = raw.trim();
+  return GENDER_OPTIONS.find((opt) => opt === trimmed) ?? null;
+}
+
+export function validateOnboardingCountry(raw: unknown): string | null {
+  if (typeof raw !== 'string') return null;
+  const trimmed = raw.trim();
+  const match = COUNTRY_OPTIONS.find((c) => c.name === trimmed);
+  return match ? match.name : null;
+}
+
+export function sanitizeAvatarPhotoUrl(raw: unknown): string | null {
+  if (typeof raw !== 'string') return null;
+  const trimmed = raw.trim();
+  if (!trimmed) return null;
+
+  if (trimmed.startsWith('data:')) {
+    if (trimmed.length > MAX_AVATAR_DATA_URL_LENGTH) return null;
+    return ALLOWED_DATA_IMAGE_REGEX.test(trimmed) ? trimmed : null;
+  }
+
+  try {
+    const parsed = new URL(trimmed);
+    if (parsed.protocol !== 'https:') return null;
+    return parsed.toString().slice(0, MAX_AVATAR_HTTPS_LENGTH);
+  } catch {
+    return null;
+  }
+}
+
+export interface PresetAvatarOption {
+  id: string;
+  label: string;
+  dataUrl: string;
+}
+
+function makePresetSvgDataUrl(bgTop: string, bgBottom: string, emoji: string): string {
+  const svg = `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 120 120"><defs><linearGradient id="g" x1="0" y1="0" x2="0" y2="1"><stop offset="0%" stop-color="${bgTop}"/><stop offset="100%" stop-color="${bgBottom}"/></linearGradient></defs><rect width="120" height="120" rx="60" fill="url(#g)"/><text x="60" y="76" font-size="58" text-anchor="middle">${emoji}</text></svg>`;
+  return `data:image/svg+xml,${encodeURIComponent(svg)}`;
+}
+
+export const PRESET_AVATARS: readonly PresetAvatarOption[] = [
+  { id: 'coffee', label: 'Buna', dataUrl: makePresetSvgDataUrl('#d97706', '#451a03', '☕') },
+  { id: 'bolt', label: 'Bolt', dataUrl: makePresetSvgDataUrl('#f59e0b', '#78350f', '⚡') },
+  { id: 'runner', label: 'Runner', dataUrl: makePresetSvgDataUrl('#b45309', '#291205', '🏃') },
+  { id: 'star', label: 'Champion', dataUrl: makePresetSvgDataUrl('#ca8a04', '#422006', '🌟') },
+];
+
+export function isPresetAvatarDataUrl(raw: unknown): boolean {
+  if (typeof raw !== 'string') return false;
+  return PRESET_AVATARS.some((preset) => preset.dataUrl === raw);
+}
+
+export function sanitizeAvatarOrPresetUrl(raw: unknown): string | null {
+  if (isPresetAvatarDataUrl(raw)) return raw as string;
+  return sanitizeAvatarPhotoUrl(raw);
+}
+
+const CAPTCHA_ALPHABET = 'ABCDEFGHJKLMNPQRSTUVWXYZ23456789';
+
+export function generateDeleteAccountCaptchaCode(
+  length = 4,
+  rng: () => number = Math.random,
+): string {
+  let code = '';
+  for (let i = 0; i < length; i++) {
+    const idx = Math.floor(rng() * CAPTCHA_ALPHABET.length) % CAPTCHA_ALPHABET.length;
+    code += CAPTCHA_ALPHABET[idx];
+  }
+  return code;
+}
+
+export function validateDeleteAccountCaptchaInput(expectedCode: string, userInput: string): boolean {
+  const expected = expectedCode.trim().toUpperCase();
+  const actual = userInput.trim().toUpperCase();
+  return expected.length === 4 && actual === expected;
+}
+
+export function formatSignupBotVerificationMessage(code: string): string {
+  const cleanCode = String(code).trim();
+  return `Your Buna Bolt verification code is: ${cleanCode}. If you didn't request this, you can safely ignore this message.`;
+}
+
+export function isValidSignupVerificationCodeFormat(raw: unknown): boolean {
+  return typeof raw === 'string' && /^\d{6}$/.test(raw.trim());
+}
+

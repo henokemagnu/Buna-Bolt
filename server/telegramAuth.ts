@@ -1,4 +1,5 @@
 import crypto from 'node:crypto';
+import { formatSignupBotVerificationMessage } from '../src/services/profileHelpers.ts';
 import type { TelegramSessionUser } from './oauthHelpers.ts';
 
 const TELEGRAM_ISSUER = 'https://oauth.telegram.org';
@@ -36,7 +37,7 @@ let jwksCache: CachedJwks | null = null;
 export function resolveTelegramConfig(env: NodeJS.ProcessEnv = process.env): TelegramConfigMode {
   const clientId = (env['TELEGRAM_CLIENT_ID'] || env['VITE_TELEGRAM_CLIENT_ID'] || '').trim();
   const clientSecret = (env['TELEGRAM_CLIENT_SECRET'] || '').trim() || undefined;
-  const botToken = (env['TELEGRAM_BOT_TOKEN'] || '').trim();
+  const botToken = (env['BOT_TOKEN'] || env['TELEGRAM_BOT_TOKEN'] || '').trim();
   const validBotToken = botToken && botToken.includes(':') ? botToken : undefined;
 
   if (clientId) {
@@ -186,6 +187,97 @@ export function verifyTelegramBotAuthPayload(
       username: payload['username'],
     }),
     photoUrl: sanitizePhotoUrl(payload['photo_url']),
+  };
+}
+
+/**
+ * Verifies Telegram Mini App `window.Telegram.WebApp.initData` query string using
+ * secret_key = HMAC-SHA256("WebAppData", bot_token) and HMAC-SHA256(data_check_string, secret_key).
+ */
+export function verifyTelegramWebAppInitData(
+  initDataRaw: string,
+  botToken: string,
+  nowSec: number = Math.floor(Date.now() / 1000),
+): TelegramSessionUser {
+  if (!botToken || !botToken.includes(':')) {
+    throw new Error('Telegram bot token is missing or malformed');
+  }
+
+  const trimmed = initDataRaw.trim();
+  if (!trimmed || trimmed.length > 8192) {
+    throw new Error('Missing or invalid Telegram Mini App initData');
+  }
+
+  const params = new URLSearchParams(trimmed);
+  const receivedHash = (params.get('hash') ?? '').trim().toLowerCase();
+  if (!/^[a-f0-9]{64}$/.test(receivedHash)) {
+    throw new Error('Missing or invalid Telegram Mini App hash');
+  }
+
+  const authDateNum = Number(params.get('auth_date'));
+  if (!Number.isFinite(authDateNum) || authDateNum <= 0) {
+    throw new Error('Missing or invalid Telegram Mini App auth_date');
+  }
+  const age = nowSec - authDateNum;
+  if (age > MAX_AUTH_AGE_SECONDS || age < -MAX_FUTURE_SKEW_SECONDS) {
+    throw new Error('Telegram Mini App initData expired');
+  }
+
+  const checkPairs: string[] = [];
+  const entries: Array<[string, string]> = [];
+  params.forEach((value, key) => {
+    if (key === 'hash') return;
+    entries.push([key, value]);
+  });
+  entries.sort(([a], [b]) => (a < b ? -1 : a > b ? 1 : 0));
+  for (const [key, value] of entries) {
+    checkPairs.push(`${key}=${value}`);
+  }
+  const dataCheckString = checkPairs.join('\n');
+
+  const secretKey = crypto.createHmac('sha256', 'WebAppData').update(botToken, 'utf8').digest();
+  const expectedHash = crypto
+    .createHmac('sha256', secretKey)
+    .update(dataCheckString, 'utf8')
+    .digest('hex');
+
+  const expectedBuf = Buffer.from(expectedHash, 'hex');
+  const actualBuf = Buffer.from(receivedHash, 'hex');
+  if (expectedBuf.length !== actualBuf.length || !crypto.timingSafeEqual(expectedBuf, actualBuf)) {
+    throw new Error('Telegram Mini App signature verification failed');
+  }
+
+  const rawUserJson = params.get('user');
+  if (!rawUserJson) {
+    throw new Error('Missing Telegram Mini App user payload');
+  }
+  let parsedUser: unknown;
+  try {
+    parsedUser = JSON.parse(rawUserJson);
+  } catch {
+    throw new Error('Malformed Telegram Mini App user payload');
+  }
+  if (!parsedUser || typeof parsedUser !== 'object' || Array.isArray(parsedUser)) {
+    throw new Error('Malformed Telegram Mini App user payload');
+  }
+
+  const userObj = parsedUser as Record<string, unknown>;
+  const rawId = userObj['id'];
+  if (rawId === undefined || rawId === null || !/^\d{1,30}$/.test(String(rawId))) {
+    throw new Error('Missing or invalid Telegram user id');
+  }
+
+  const telegramId = String(rawId);
+  return {
+    uid: buildTelegramUid(telegramId),
+    telegramId,
+    username: sanitizeUsername(userObj['username']),
+    displayName: formatTelegramDisplayName({
+      firstName: userObj['first_name'],
+      lastName: userObj['last_name'],
+      username: userObj['username'],
+    }),
+    photoUrl: sanitizePhotoUrl(userObj['photo_url']),
   };
 }
 
@@ -364,3 +456,76 @@ export async function verifyTelegramIdToken(
 
   return decodeAndValidateTelegramIdToken(idToken, expectedClientId, opts?.nowSec);
 }
+
+export function resolveTelegramBotToken(env: NodeJS.ProcessEnv = process.env): string | null {
+  const token = (env['BOT_TOKEN'] || env['TELEGRAM_BOT_TOKEN'] || '').trim();
+  return token && token.includes(':') ? token : null;
+}
+
+export function generateSignupVerificationCode(): string {
+  return crypto.randomInt(0, 1_000_000).toString().padStart(6, '0');
+}
+
+export async function sendTelegramBotVerificationCode(params: {
+  chatId: string;
+  code: string;
+  botToken?: string | null;
+  fetchImpl?: typeof fetch;
+}): Promise<{
+  delivered: boolean;
+  fallback: boolean;
+  message: string;
+  botApiError?: string;
+}> {
+  const message = formatSignupBotVerificationMessage(params.code);
+  const botToken = (params.botToken ?? resolveTelegramBotToken())?.trim() || null;
+
+  if (!botToken) {
+    return {
+      delivered: false,
+      fallback: true,
+      message,
+    };
+  }
+
+  const doFetch = params.fetchImpl ?? fetch;
+  try {
+    const resp = await doFetch(`https://api.telegram.org/bot${botToken}/sendMessage`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        chat_id: params.chatId,
+        text: message,
+      }),
+      signal: AbortSignal.timeout(6000),
+    });
+
+    const data = (await resp.json().catch(() => ({}))) as {
+      ok?: boolean;
+      description?: string;
+    };
+
+    if (!resp.ok || !data.ok) {
+      return {
+        delivered: false,
+        fallback: true,
+        message,
+        botApiError: data.description || `Telegram Bot API returned HTTP ${resp.status}`,
+      };
+    }
+
+    return {
+      delivered: true,
+      fallback: false,
+      message,
+    };
+  } catch (err) {
+    return {
+      delivered: false,
+      fallback: true,
+      message,
+      botApiError: err instanceof Error ? err.message : 'Unable to reach Telegram Bot API',
+    };
+  }
+}
+

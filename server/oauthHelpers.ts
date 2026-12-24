@@ -11,6 +11,7 @@ export interface TelegramSessionUser {
   displayName: string;
   username: string | null;
   photoUrl: string | null;
+  country?: string;
 }
 
 export interface PendingStateEntry {
@@ -30,18 +31,29 @@ interface PendingRegistrationEntry {
   expiresAt: number;
 }
 
+interface PendingSignupCodeEntry {
+  telegramId: string;
+  codeHash: string;
+  expiresAt: number;
+  attempts: number;
+}
+
 const REGISTRATION_TTL_MS = 10 * 60 * 1000; // 10 minutes
 const MAX_PENDING_REGISTRATIONS = 1000;
+const SIGNUP_CODE_TTL_MS = 10 * 60 * 1000; // 10 minutes
+const MAX_SIGNUP_CODE_ATTEMPTS = 5;
 
 const globalStore = globalThis as typeof globalThis & {
   __oauthPendingStates?: Map<string, PendingStateEntry>;
   __oauthSessions?: Map<string, SessionEntry>;
   __oauthPendingRegistrations?: Map<string, PendingRegistrationEntry>;
+  __oauthPendingSignupCodes?: Map<string, PendingSignupCodeEntry>;
 };
 
 const pendingStates = (globalStore.__oauthPendingStates ??= new Map());
 const sessions = (globalStore.__oauthSessions ??= new Map());
 const pendingRegistrations = (globalStore.__oauthPendingRegistrations ??= new Map());
+const pendingSignupCodes = (globalStore.__oauthPendingSignupCodes ??= new Map());
 
 export const STATE_COOKIE_NAME = 'oauth_state_nonce';
 export const SESSION_COOKIE_NAME = 'oauth_session';
@@ -55,8 +67,33 @@ export function getExpectedOrigin(): string {
   return new URL(getAppUrl()).origin;
 }
 
-export function isAllowedRequestOrigin(originHeader: string | undefined): boolean {
-  return Boolean(originHeader && originHeader === getExpectedOrigin());
+export function isAllowedRequestOrigin(
+  originHeader: string | undefined,
+  hostHeader?: string | string[] | undefined,
+): boolean {
+  if (!originHeader || typeof originHeader !== 'string') return false;
+  const trimmedOrigin = originHeader.trim();
+  if (!trimmedOrigin) return false;
+
+  if (trimmedOrigin === getExpectedOrigin()) {
+    return true;
+  }
+
+  let parsedOrigin: URL;
+  try {
+    parsedOrigin = new URL(trimmedOrigin);
+  } catch {
+    return false;
+  }
+  if (parsedOrigin.protocol !== 'https:' && parsedOrigin.protocol !== 'http:') {
+    return false;
+  }
+
+  const rawHost = Array.isArray(hostHeader) ? hostHeader[0] : hostHeader;
+  const firstHost = typeof rawHost === 'string' ? rawHost.split(',')[0]?.trim().toLowerCase() : '';
+  if (!firstHost) return false;
+
+  return parsedOrigin.host.toLowerCase() === firstHost;
 }
 
 export function getRedirectUri(callbackPath = '/auth/callback'): string {
@@ -144,17 +181,98 @@ export function createPendingRegistration(telegramUser: TelegramSessionUser): st
   return token;
 }
 
+export function getPendingRegistrationUser(token: string | undefined): TelegramSessionUser | null {
+  if (!token) return null;
+  const entry = pendingRegistrations.get(token);
+  if (!entry) return null;
+  if (entry.expiresAt <= Date.now()) {
+    pendingRegistrations.delete(token);
+    pendingSignupCodes.delete(token);
+    return null;
+  }
+  return entry.telegramUser;
+}
+
 export function consumePendingRegistration(token: string | undefined): TelegramSessionUser | null {
   if (!token) return null;
   const entry = pendingRegistrations.get(token);
   if (!entry) return null;
   pendingRegistrations.delete(token); // Single-use
+  pendingSignupCodes.delete(token);
   if (entry.expiresAt <= Date.now()) return null;
   return entry.telegramUser;
 }
 
 export function deletePendingRegistration(token: string | undefined): void {
-  if (token) pendingRegistrations.delete(token);
+  if (token) {
+    pendingRegistrations.delete(token);
+    pendingSignupCodes.delete(token);
+  }
+}
+
+export function issuePendingSignupCode(
+  token: string,
+  telegramId: string,
+  code: string,
+  nowMs = Date.now(),
+): void {
+  for (const [key, entry] of pendingSignupCodes.entries()) {
+    if (entry.expiresAt <= nowMs) pendingSignupCodes.delete(key);
+  }
+  pendingSignupCodes.set(token, {
+    telegramId,
+    codeHash: sha256Hex(`${token}:${code}`),
+    expiresAt: nowMs + SIGNUP_CODE_TTL_MS,
+    attempts: 0,
+  });
+}
+
+export function verifyPendingSignupCode(
+  token: string | undefined,
+  submittedCode: string | undefined,
+  nowMs = Date.now(),
+): { ok: true } | { ok: false; reason: 'missing' | 'expired' | 'too_many_attempts' | 'mismatch' } {
+  if (!token || !submittedCode) {
+    return { ok: false, reason: 'missing' };
+  }
+  const entry = pendingSignupCodes.get(token);
+  if (!entry) {
+    return { ok: false, reason: 'missing' };
+  }
+  if (entry.expiresAt <= nowMs) {
+    pendingSignupCodes.delete(token);
+    return { ok: false, reason: 'expired' };
+  }
+  if (entry.attempts >= MAX_SIGNUP_CODE_ATTEMPTS) {
+    pendingSignupCodes.delete(token);
+    return { ok: false, reason: 'too_many_attempts' };
+  }
+
+  const cleanCode = submittedCode.trim();
+  if (!/^\d{6}$/.test(cleanCode)) {
+    entry.attempts += 1;
+    if (entry.attempts >= MAX_SIGNUP_CODE_ATTEMPTS) {
+      pendingSignupCodes.delete(token);
+      return { ok: false, reason: 'too_many_attempts' };
+    }
+    return { ok: false, reason: 'mismatch' };
+  }
+
+  const expectedBuf = Buffer.from(entry.codeHash, 'utf8');
+  const actualBuf = Buffer.from(sha256Hex(`${token}:${cleanCode}`), 'utf8');
+  const match =
+    expectedBuf.length === actualBuf.length && crypto.timingSafeEqual(expectedBuf, actualBuf);
+
+  if (!match) {
+    entry.attempts += 1;
+    if (entry.attempts >= MAX_SIGNUP_CODE_ATTEMPTS) {
+      pendingSignupCodes.delete(token);
+      return { ok: false, reason: 'too_many_attempts' };
+    }
+    return { ok: false, reason: 'mismatch' };
+  }
+
+  return { ok: true };
 }
 
 export function saveSessionUser(sessionId: string, user: TelegramSessionUser): void {

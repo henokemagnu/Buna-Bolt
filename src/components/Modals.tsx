@@ -8,10 +8,14 @@ import {
   Gift,
   Globe,
   Home,
+  Loader2,
   Lock,
+  LogOut,
   Music,
   Play,
+  RefreshCw,
   RotateCcw,
+  Save,
   Settings,
   Sparkles,
   Star,
@@ -55,7 +59,30 @@ import {
   SiniSvgIcon,
   TelegramSvgIcon,
 } from './BunaIcons';
-import type { PendingTelegramRegistration } from '../services/telegramAuth';
+import { processAvatarUploadFile } from '../services/avatarUpload';
+import {
+  sendTelegramSignupCode,
+  type PendingTelegramRegistration,
+  type SignupVerificationCodeResult,
+  type TelegramUser,
+} from '../services/telegramAuth';
+import { sanitizeAccountDisplayName, type BunaBoltSessionRecord } from '../services/userStore';
+import {
+  COUNTRY_OPTIONS,
+  DEFAULT_COUNTRY_NAME,
+  DEFAULT_PROFILE_ICON_URL,
+  GENDER_OPTIONS,
+  generateDeleteAccountCaptchaCode,
+  isValidSignupVerificationCodeFormat,
+  ONBOARDING_MAX_AGE,
+  ONBOARDING_MIN_AGE,
+  PRESET_AVATARS,
+  validateDeleteAccountCaptchaInput,
+  validateOnboardingAge,
+  validateOnboardingCountry,
+  validateOnboardingGender,
+  type OnboardingGender,
+} from '../services/profileHelpers';
 import { useLanguage } from './LanguageContext';
 
 interface PauseModalProps {
@@ -567,6 +594,8 @@ interface SettingsModalProps {
   muted: boolean;
   sfxVolume: number;
   musicStatus: MusicSlotStatus;
+  isSignedIn?: boolean;
+  accountLabel?: string | null;
   onToggleMute: () => void;
   onSfxVolumeChange: (v: number) => void;
   onMusicVolumeChange: (v: number) => void;
@@ -574,6 +603,7 @@ interface SettingsModalProps {
   onLoadMusicUrl: (url: string) => void;
   onClearMusic: () => void;
   onResetProgress: () => Promise<void>;
+  onSignOut?: () => Promise<void>;
   onClose: () => void;
 }
 
@@ -581,6 +611,8 @@ export function SettingsModal({
   muted,
   sfxVolume,
   musicStatus,
+  isSignedIn = false,
+  accountLabel = null,
   onToggleMute,
   onSfxVolumeChange,
   onMusicVolumeChange,
@@ -588,6 +620,7 @@ export function SettingsModal({
   onLoadMusicUrl,
   onClearMusic,
   onResetProgress,
+  onSignOut,
   onClose,
 }: SettingsModalProps) {
   const { language, languageMeta, t, setLanguage } = useLanguage();
@@ -595,6 +628,8 @@ export function SettingsModal({
   const [confirmReset, setConfirmReset] = useState(false);
   const [resetBusy, setResetBusy] = useState(false);
   const [resetMessage, setResetMessage] = useState<'success' | 'error' | null>(null);
+  const [confirmSignOut, setConfirmSignOut] = useState(false);
+  const [signOutBusy, setSignOutBusy] = useState(false);
 
   const handleCloseResetDialog = () => {
     if (resetBusy) return;
@@ -602,18 +637,41 @@ export function SettingsModal({
     setConfirmReset(false);
   };
 
+  const handleCloseSignOutDialog = () => {
+    if (signOutBusy) return;
+    audioManager.playMenuClick();
+    setConfirmSignOut(false);
+  };
+
+  const handleConfirmSignOut = async () => {
+    if (!onSignOut || signOutBusy) return;
+    setSignOutBusy(true);
+    try {
+      await onSignOut();
+      setConfirmSignOut(false);
+    } finally {
+      setSignOutBusy(false);
+    }
+  };
+
   useEffect(() => {
-    if (!confirmReset) return;
+    if (!confirmReset && !confirmSignOut) return;
     const onKeyDown = (e: KeyboardEvent) => {
-      if (e.code === 'Escape' && !resetBusy) {
-        e.preventDefault();
-        e.stopPropagation();
-        setConfirmReset(false);
+      if (e.code === 'Escape') {
+        if (confirmSignOut && !signOutBusy) {
+          e.preventDefault();
+          e.stopPropagation();
+          setConfirmSignOut(false);
+        } else if (confirmReset && !resetBusy) {
+          e.preventDefault();
+          e.stopPropagation();
+          setConfirmReset(false);
+        }
       }
     };
     window.addEventListener('keydown', onKeyDown, true);
     return () => window.removeEventListener('keydown', onKeyDown, true);
-  }, [confirmReset, resetBusy]);
+  }, [confirmReset, resetBusy, confirmSignOut, signOutBusy]);
 
   const handleConfirmReset = async () => {
     setResetBusy(true);
@@ -845,6 +903,35 @@ export function SettingsModal({
               <span>{t.resetAllProgress}</span>
             </button>
           </div>
+
+          {/* Account Sign-Out (shown only when buna_bolt_session exists) */}
+          {isSignedIn && onSignOut && (
+            <div
+              data-testid="settings-signout-section"
+              className="bg-[#1a0d05] border border-[#991b1b]/80 rounded-2xl p-3.5 space-y-2.5"
+            >
+              <div className="flex items-center justify-between gap-2">
+                <span className="text-xs font-bold text-[#fca5a5]">Account</span>
+                {accountLabel && (
+                  <span className="text-[11px] font-semibold text-[#fde68a]/80 truncate max-w-[65%]">
+                    {accountLabel}
+                  </span>
+                )}
+              </div>
+              <button
+                type="button"
+                data-testid="settings-signout-trigger"
+                onClick={() => {
+                  audioManager.playMenuClick();
+                  setConfirmSignOut(true);
+                }}
+                className="w-full min-h-[42px] py-2.5 px-3 rounded-xl bg-[#dc2626] hover:bg-[#ef4444] active:scale-[0.98] border border-[#fca5a5]/60 text-xs font-extrabold uppercase tracking-wide text-white flex items-center justify-center gap-1.5 cursor-pointer shadow-md"
+              >
+                <LogOut className="w-4 h-4 shrink-0" />
+                <span>Sign-Out</span>
+              </button>
+            </div>
+          )}
         </div>
       </div>
 
@@ -917,6 +1004,72 @@ export function SettingsModal({
               >
                 <Trash2 className="w-3.5 h-3.5 shrink-0" />
                 <span>{resetBusy ? t.resetting : t.confirmReset}</span>
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
+      {/* Confirmation Pop-up Box for Sign-Out */}
+      {confirmSignOut && (
+        <div
+          data-testid="signout-confirm-backdrop"
+          onClick={(e) => {
+            if (e.target === e.currentTarget) {
+              handleCloseSignOutDialog();
+            }
+          }}
+          style={{
+            backdropFilter: 'blur(4px)',
+            WebkitBackdropFilter: 'blur(4px)',
+          }}
+          className="animate-modal-backdrop-in absolute inset-0 z-40 flex items-center justify-center bg-black/70 p-4"
+        >
+          <div
+            role="alertdialog"
+            aria-modal="true"
+            aria-labelledby="signout-confirm-title"
+            aria-describedby="signout-confirm-desc"
+            dir={languageMeta.dir}
+            data-testid="signout-confirm-dialog"
+            className="animate-modal-pop-in w-full max-w-[320px] rounded-2xl bg-[#220e0b] border-2 border-[#ef4444] p-5 shadow-[0_20px_50px_rgba(0,0,0,0.8),0_0_26px_rgba(239,68,68,0.28)] space-y-4 text-center"
+          >
+            <div className="flex flex-col items-center gap-2.5">
+              <div className="w-14 h-14 rounded-2xl bg-[#450a0a]/90 border-2 border-[#ef4444]/85 flex items-center justify-center shadow-[0_0_18px_rgba(239,68,68,0.3)]">
+                <LogOut className="w-7 h-7 text-[#fca5a5]" />
+              </div>
+              <h3
+                id="signout-confirm-title"
+                className="font-laser uppercase text-xl leading-tight text-[#fca5a5]"
+              >
+                Sign Out?
+              </h3>
+            </div>
+
+            <div className="rounded-xl bg-[#140705] border border-[#991b1b]/75 p-3">
+              <p id="signout-confirm-desc" className="text-xs font-semibold text-[#fecaca] leading-relaxed">
+                Are you sure you want to sign out of your Buna Bolt account? You can sign back in anytime using your Telegram account.
+              </p>
+            </div>
+
+            <div className="flex gap-2">
+              <button
+                type="button"
+                data-testid="signout-confirm-cancel"
+                disabled={signOutBusy}
+                onClick={handleCloseSignOutDialog}
+                className="flex-1 min-h-[42px] py-2.5 px-3 rounded-xl bg-[#2b170b] hover:bg-[#3d2110] disabled:opacity-60 border border-[#78350f] text-xs font-bold text-[#fde68a] cursor-pointer"
+              >
+                Cancel
+              </button>
+              <button
+                type="button"
+                data-testid="signout-confirm-btn"
+                disabled={signOutBusy}
+                onClick={handleConfirmSignOut}
+                className="flex-1 min-h-[42px] py-2.5 px-3 rounded-xl bg-[#dc2626] hover:bg-[#ef4444] disabled:opacity-60 border border-[#fca5a5]/50 text-xs font-extrabold text-white flex items-center justify-center gap-1.5 cursor-pointer shadow-md"
+              >
+                <LogOut className="w-3.5 h-3.5 shrink-0" />
+                <span>{signOutBusy ? 'Signing Out...' : 'Sign Out'}</span>
               </button>
             </div>
           </div>
@@ -1938,7 +2091,7 @@ interface TelegramAuthNoticeModalProps {
   callbackUrl?: string;
   originUrl?: string;
   pendingRegistration?: PendingTelegramRegistration;
-  onCreateAccount?: (displayName: string) => Promise<void>;
+  onCreateAccount?: (displayName: string, verificationCode: string) => Promise<void>;
   onRetry: () => void;
   onClose: () => void;
 }
@@ -1959,12 +2112,21 @@ export function TelegramAuthNoticeModal({
   );
   const [validationError, setValidationError] = useState<string | null>(null);
   const [creating, setCreating] = useState(false);
+  const [codeStepActive, setCodeStepActive] = useState(false);
+  const [verificationCode, setVerificationCode] = useState('');
+  const [sendingCode, setSendingCode] = useState(false);
+  const [codeDeliveryInfo, setCodeDeliveryInfo] =
+    useState<SignupVerificationCodeResult | null>(null);
 
   useEffect(() => {
     if (pendingRegistration) {
       setDisplayName(pendingRegistration.suggestedDisplayName || '');
       setValidationError(null);
       setCreating(false);
+      setCodeStepActive(false);
+      setVerificationCode('');
+      setSendingCode(false);
+      setCodeDeliveryInfo(null);
     }
   }, [pendingRegistration]);
 
@@ -1983,18 +2145,47 @@ export function TelegramAuthNoticeModal({
           : 'Telegram Account';
     const initialChar = (previewName.replace(/^@/, '')[0] || 'T').toUpperCase();
 
+    const triggerSendCode = async () => {
+      setSendingCode(true);
+      try {
+        const result = await sendTelegramSignupCode(pendingRegistration.pendingRegistrationToken);
+        setCodeDeliveryInfo(result);
+        setCodeStepActive(true);
+      } finally {
+        setSendingCode(false);
+      }
+    };
+
     const handleSubmit = async (e: React.FormEvent) => {
       e.preventDefault();
-      if (creating) return;
+      if (creating || sendingCode) return;
       const trimmed = displayName.trim().replace(/\s+/g, ' ');
       if (!trimmed) {
         setValidationError('Please enter a display name to continue.');
         return;
       }
       setValidationError(null);
+
+      if (!codeStepActive) {
+        try {
+          await triggerSendCode();
+        } catch (err) {
+          setValidationError(
+            err instanceof Error ? err.message : 'Unable to send Telegram verification code.',
+          );
+        }
+        return;
+      }
+
+      const cleanCode = verificationCode.trim();
+      if (!isValidSignupVerificationCodeFormat(cleanCode)) {
+        setValidationError('Please enter the 6-digit code sent to your Telegram bot inbox.');
+        return;
+      }
+
       setCreating(true);
       try {
-        await onCreateAccount(trimmed);
+        await onCreateAccount(trimmed, cleanCode);
       } catch (err) {
         setValidationError(
           err instanceof Error ? err.message : 'Unable to create Buna Bolt account.',
@@ -2016,12 +2207,14 @@ export function TelegramAuthNoticeModal({
           <div className="flex items-center justify-between gap-2">
             <div className="flex items-center gap-2">
               <TelegramSvgIcon className="w-6 h-6 shrink-0" />
-              <h2 className="font-laser uppercase text-xl text-[#e0f2fe]">CREATE ACCOUNT</h2>
+              <h2 className="font-laser uppercase text-xl text-[#e0f2fe]">
+                {codeStepActive ? 'VERIFY CODE' : 'CREATE ACCOUNT'}
+              </h2>
             </div>
             <button
               type="button"
               aria-label={t.close}
-              disabled={creating}
+              disabled={creating || sendingCode}
               onClick={onClose}
               className="w-8 h-8 rounded-xl bg-[#1a0d05] border border-[#78350f] flex items-center justify-center text-[#fde68a] cursor-pointer disabled:opacity-60"
             >
@@ -2030,8 +2223,10 @@ export function TelegramAuthNoticeModal({
           </div>
 
           <p className="text-xs text-[#fef3c7] leading-relaxed">
-            {message ||
-              'Welcome! No Buna Bolt account found for your Telegram account. Create one to continue.'}
+            {codeStepActive
+              ? 'Enter the 6-digit verification code sent to your Telegram bot inbox to finish creating your account.'
+              : message ||
+                'Welcome! No Buna Bolt account found for your Telegram account. Create one to continue.'}
           </p>
 
           <div className="rounded-2xl bg-[#1a0d05] border border-[#0284c7]/60 p-3 flex items-center gap-3">
@@ -2055,47 +2250,128 @@ export function TelegramAuthNoticeModal({
           </div>
 
           <form onSubmit={handleSubmit} className="space-y-3">
-            <div className="space-y-1">
-              <label
-                htmlFor="buna-create-display-name"
-                className="block text-[11px] font-bold uppercase tracking-wider text-[#fcd34d]"
-              >
-                Display Name
-              </label>
-              <input
-                id="buna-create-display-name"
-                data-testid="create-account-display-name"
-                type="text"
-                value={displayName}
-                maxLength={40}
-                disabled={creating}
-                onChange={(e) => {
-                  setDisplayName(e.target.value);
-                  if (validationError) setValidationError(null);
-                }}
-                placeholder="Enter your runner name"
-                className="w-full px-3 py-2 rounded-xl bg-[#1a0d05] border border-[#78350f] focus:border-[#38bdf8] focus:outline-none text-sm text-[#fef3c7] font-semibold"
-              />
-              {validationError && (
-                <p role="alert" className="text-[11px] text-rose-400 font-semibold">
-                  {validationError}
-                </p>
-              )}
-            </div>
+            {!codeStepActive ? (
+              <div className="space-y-1">
+                <label
+                  htmlFor="buna-create-display-name"
+                  className="block text-[11px] font-bold uppercase tracking-wider text-[#fcd34d]"
+                >
+                  Display Name
+                </label>
+                <input
+                  id="buna-create-display-name"
+                  data-testid="create-account-display-name"
+                  type="text"
+                  value={displayName}
+                  maxLength={40}
+                  disabled={creating || sendingCode}
+                  onChange={(e) => {
+                    setDisplayName(e.target.value);
+                    if (validationError) setValidationError(null);
+                  }}
+                  placeholder="Enter your runner name"
+                  className="w-full px-3 py-2 rounded-xl bg-[#1a0d05] border border-[#78350f] focus:border-[#38bdf8] focus:outline-none text-sm text-[#fef3c7] font-semibold"
+                />
+              </div>
+            ) : (
+              <div className="space-y-2.5">
+                {codeDeliveryInfo?.fallback && codeDeliveryInfo.fallbackMessage && (
+                  <div
+                    role="status"
+                    data-testid="notice-signup-fallback-banner"
+                    className="rounded-xl bg-[#2c190a] border border-[#f59e0b]/80 p-2.5 text-left space-y-1"
+                  >
+                    <div className="text-[10px] font-extrabold uppercase tracking-wider text-[#fcd34d]">
+                      Preview Bot Inbox Notice (No BOT_TOKEN Configured)
+                    </div>
+                    <p className="text-[11px] text-[#fef3c7] leading-snug select-all">
+                      {codeDeliveryInfo.fallbackMessage}
+                    </p>
+                  </div>
+                )}
+
+                <div className="space-y-1">
+                  <label
+                    htmlFor="buna-create-verification-code"
+                    className="block text-[11px] font-bold uppercase tracking-wider text-[#fcd34d]"
+                  >
+                    6-Digit Bot Inbox Code
+                  </label>
+                  <input
+                    id="buna-create-verification-code"
+                    data-testid="create-account-verification-code"
+                    type="text"
+                    inputMode="numeric"
+                    maxLength={6}
+                    value={verificationCode}
+                    disabled={creating || sendingCode}
+                    onChange={(e) => {
+                      setVerificationCode(e.target.value.replace(/\D/g, '').slice(0, 6));
+                      if (validationError) setValidationError(null);
+                    }}
+                    placeholder="000000"
+                    className="w-full px-3 py-2 rounded-xl bg-[#1a0d05] border border-[#78350f] focus:border-[#38bdf8] focus:outline-none text-base tracking-[0.3em] text-center text-[#fef3c7] font-extrabold tabular-nums"
+                  />
+                </div>
+
+                <div className="flex items-center justify-between text-[11px]">
+                  <button
+                    type="button"
+                    disabled={creating || sendingCode}
+                    onClick={() => {
+                      setCodeStepActive(false);
+                      setValidationError(null);
+                    }}
+                    className="text-[#fde68a] hover:underline font-semibold cursor-pointer"
+                  >
+                    Back
+                  </button>
+                  <button
+                    type="button"
+                    disabled={creating || sendingCode}
+                    onClick={() => {
+                      setValidationError(null);
+                      void triggerSendCode().catch((err) => {
+                        setValidationError(
+                          err instanceof Error
+                            ? err.message
+                            : 'Unable to resend Telegram verification code.',
+                        );
+                      });
+                    }}
+                    className="text-[#7dd3fc] hover:underline font-semibold cursor-pointer"
+                  >
+                    {sendingCode ? 'Sending...' : 'Resend Code'}
+                  </button>
+                </div>
+              </div>
+            )}
+
+            {validationError && (
+              <p role="alert" className="text-[11px] text-rose-400 font-semibold">
+                {validationError}
+              </p>
+            )}
 
             <div className="flex gap-2 pt-1">
               <button
                 type="submit"
                 data-testid="create-account-submit"
-                disabled={creating}
+                disabled={creating || sendingCode}
                 className="flex-1 py-2.5 px-3 rounded-xl bg-[#229ED9] hover:bg-[#38bdf8] disabled:opacity-60 text-white text-xs font-extrabold cursor-pointer"
               >
-                {creating ? 'Creating...' : 'Create Account'}
+                {creating
+                  ? 'Creating...'
+                  : sendingCode
+                    ? 'Sending Code...'
+                    : codeStepActive
+                      ? 'Verify & Create'
+                      : 'Send Verification Code'}
               </button>
               <button
                 type="button"
                 data-testid="create-account-cancel"
-                disabled={creating}
+                disabled={creating || sendingCode}
                 onClick={onClose}
                 className="px-4 py-2.5 rounded-xl bg-[#1a0d05] hover:bg-[#2b1609] border border-[#78350f] text-xs font-bold text-[#fde68a] cursor-pointer disabled:opacity-60"
               >
@@ -2179,5 +2455,691 @@ export function TelegramAuthNoticeModal({
   );
 }
 
+export interface ProfileUpdatePayload {
+  name: string;
+  photoUrl: string | null;
+  age: number;
+  gender: OnboardingGender;
+  country: string;
+}
 
+interface ProfileModalProps {
+  profile: PlayerProfile;
+  session: BunaBoltSessionRecord | null;
+  telegramUser: TelegramUser | null;
+  onSaveProfile: (updates: ProfileUpdatePayload) => Promise<void> | void;
+  onDeleteAccount: () => Promise<void> | void;
+  onClose: () => void;
+}
+
+export function ProfileModal({
+  profile,
+  session,
+  telegramUser,
+  onSaveProfile,
+  onDeleteAccount,
+  onClose,
+}: ProfileModalProps) {
+  const { t, languageMeta } = useLanguage();
+  const initialName =
+    session?.name || session?.displayName || telegramUser?.displayName || profile.displayName;
+  const initialPhoto = session?.photoUrl ?? telegramUser?.photoUrl ?? null;
+  const initialAge = typeof session?.age === 'number' ? String(session.age) : '';
+  const initialGender: OnboardingGender = session?.gender ?? 'Male';
+  const initialCountry = session?.country ?? DEFAULT_COUNTRY_NAME;
+
+  const [nameInput, setNameInput] = useState(initialName);
+  const [photoUrl, setPhotoUrl] = useState<string | null>(initialPhoto);
+  const [ageInput, setAgeInput] = useState(initialAge);
+  const [gender, setGender] = useState<OnboardingGender>(initialGender);
+  const [country, setCountry] = useState<string>(initialCountry);
+
+  const [imgError, setImgError] = useState(false);
+  const [uploadingPhoto, setUploadingPhoto] = useState(false);
+  const [saving, setSaving] = useState(false);
+  const [errorMsg, setErrorMsg] = useState<string | null>(null);
+  const [savedNotice, setSavedNotice] = useState(false);
+
+  const [deleteStage, setDeleteStage] = useState<'idle' | 'warning' | 'captcha'>('idle');
+  const [captchaCode, setCaptchaCode] = useState(() => generateDeleteAccountCaptchaCode(4));
+  const [captchaInput, setCaptchaInput] = useState('');
+  const [captchaError, setCaptchaError] = useState<string | null>(null);
+  const [deleteBusy, setDeleteBusy] = useState(false);
+
+  const fileInputRef = useRef<HTMLInputElement | null>(null);
+
+  useEffect(() => {
+    setImgError(false);
+  }, [photoUrl]);
+
+  const handleOpenDeleteWarning = () => {
+    audioManager.playMenuClick();
+    setDeleteStage('warning');
+  };
+
+  const handleProceedToCaptcha = () => {
+    audioManager.playMenuClick();
+    setCaptchaCode(generateDeleteAccountCaptchaCode(4));
+    setCaptchaInput('');
+    setCaptchaError(null);
+    setDeleteStage('captcha');
+  };
+
+  const handleRefreshCaptcha = () => {
+    audioManager.playMenuClick();
+    setCaptchaCode(generateDeleteAccountCaptchaCode(4));
+    setCaptchaInput('');
+    setCaptchaError(null);
+  };
+
+  const handleCancelDelete = () => {
+    if (deleteBusy) return;
+    audioManager.playMenuClick();
+    setCaptchaError(null);
+    setCaptchaInput('');
+    setDeleteStage('idle');
+  };
+
+  const handleConfirmDeleteAccount = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (deleteBusy) return;
+    if (!validateDeleteAccountCaptchaInput(captchaCode, captchaInput)) {
+      setCaptchaError('Security code does not match. Please try again.');
+      return;
+    }
+    setCaptchaError(null);
+    setDeleteBusy(true);
+    try {
+      await onDeleteAccount();
+    } catch (err) {
+      setCaptchaError(
+        err instanceof Error ? err.message : 'Unable to delete account right now.',
+      );
+      setDeleteBusy(false);
+    }
+  };
+
+  const usingFallbackIcon = !photoUrl || imgError;
+  const avatarSrc = usingFallbackIcon ? DEFAULT_PROFILE_ICON_URL : photoUrl;
+  const username = session?.username ?? telegramUser?.username ?? null;
+
+  const handlePhotoFileChange = async (e: React.ChangeEvent<HTMLInputElement>) => {
+    const file = e.target.files?.[0];
+    e.target.value = '';
+    if (!file) return;
+    setErrorMsg(null);
+    setSavedNotice(false);
+    setUploadingPhoto(true);
+    try {
+      const dataUrl = await processAvatarUploadFile(file);
+      setPhotoUrl(dataUrl);
+      setImgError(false);
+    } catch (err) {
+      setErrorMsg(err instanceof Error ? err.message : 'Unable to load image file.');
+    } finally {
+      setUploadingPhoto(false);
+    }
+  };
+
+  const handleSubmit = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (saving || uploadingPhoto) return;
+
+    setErrorMsg(null);
+    setSavedNotice(false);
+
+    const cleanName = sanitizeAccountDisplayName(nameInput);
+    if (!cleanName) {
+      setErrorMsg('Please enter your name.');
+      return;
+    }
+
+    const ageCheck = validateOnboardingAge(ageInput);
+    if (!ageCheck.valid) {
+      setErrorMsg(ageCheck.error);
+      return;
+    }
+
+    const validGender = validateOnboardingGender(gender);
+    if (!validGender) {
+      setErrorMsg('Please select a gender.');
+      return;
+    }
+
+    const validCountry = validateOnboardingCountry(country);
+    if (!validCountry) {
+      setErrorMsg('Please select a country.');
+      return;
+    }
+
+    setSaving(true);
+    try {
+      await onSaveProfile({
+        name: cleanName,
+        photoUrl,
+        age: ageCheck.age,
+        gender: validGender,
+        country: validCountry,
+      });
+      setNameInput(cleanName);
+      setSavedNotice(true);
+    } catch (err) {
+      setErrorMsg(err instanceof Error ? err.message : 'Unable to save profile changes.');
+    } finally {
+      setSaving(false);
+    }
+  };
+
+  return (
+    <div
+      role="dialog"
+      aria-modal="true"
+      aria-label="Profile"
+      data-testid="profile-modal"
+      className="absolute inset-0 z-30 bg-black/75 backdrop-blur-sm flex items-center justify-center p-4"
+    >
+      <div className="w-full max-w-sm max-h-[90vh] overflow-y-auto rounded-3xl bg-[#261409] border-2 border-[#f59e0b] p-5 text-[#fff8eb] shadow-2xl space-y-4">
+        <div className="flex items-center justify-between gap-2">
+          <div className="flex items-center gap-2 min-w-0">
+            <User className="w-5 h-5 text-[#fbbf24] shrink-0" />
+            <h2 className="font-laser uppercase text-xl text-[#fde68a] truncate">Profile</h2>
+          </div>
+          <button
+            type="button"
+            aria-label={t.close}
+            data-testid="profile-modal-close"
+            onClick={onClose}
+            className="min-w-[40px] min-h-[40px] rounded-xl bg-[#1a0d05] hover:bg-[#381d0e] border border-[#78350f] flex items-center justify-center text-[#fde68a] cursor-pointer shrink-0"
+          >
+            <X className="w-4 h-4" />
+          </button>
+        </div>
+
+        {/* Circular Avatar & Player Identity */}
+        <div className="flex flex-col items-center text-center gap-1.5">
+          <div className="w-20 h-20 rounded-full overflow-hidden border-2 border-[#f59e0b] bg-[#1a0d05] shadow-[0_6px_18px_rgba(0,0,0,0.45)] shrink-0">
+            <img
+              src={avatarSrc}
+              alt={nameInput || 'Player profile avatar'}
+              referrerPolicy="no-referrer"
+              onError={() => setImgError(true)}
+              className={`w-full h-full object-cover object-center ${
+                usingFallbackIcon ? 'scale-115' : ''
+              }`}
+            />
+          </div>
+          <div className="min-w-0 max-w-full">
+            <div className="text-base font-extrabold text-[#fef3c7] truncate">
+              {nameInput.trim() || initialName}
+            </div>
+            {username && (
+              <div className="text-xs font-semibold text-[#7dd3fc] truncate">@{username}</div>
+            )}
+          </div>
+        </div>
+
+        {/* Career Stats */}
+        <div
+          dir={languageMeta.dir}
+          className="grid grid-cols-4 gap-1.5"
+        >
+          <div className="rounded-xl bg-[#1a0d05] border border-[#b45309]/60 px-2 py-2 text-center">
+            <div className="text-[8px] uppercase tracking-wider font-bold text-[#fde68a]/80 truncate">
+              {t.highScore}
+            </div>
+            <div className="text-xs font-extrabold tabular-nums text-[#facc15] mt-0.5">
+              {profile.bestScore}
+            </div>
+          </div>
+          <div className="rounded-xl bg-[#1a0d05] border border-[#b45309]/60 px-2 py-2 text-center">
+            <div className="text-[8px] uppercase tracking-wider font-bold text-[#fcd34d]/80 truncate">
+              {t.sini}
+            </div>
+            <div className="text-xs font-extrabold tabular-nums text-[#fef3c7] mt-0.5">
+              {profile.totalSini}
+            </div>
+          </div>
+          <div className="rounded-xl bg-[#1a0d05] border border-[#b45309]/60 px-2 py-2 text-center">
+            <div className="text-[8px] uppercase tracking-wider font-bold text-[#6ee7b7]/80 truncate">
+              {t.rekebot}
+            </div>
+            <div className="text-xs font-extrabold tabular-nums text-[#ecfdf5] mt-0.5">
+              {profile.totalRekebots}
+            </div>
+          </div>
+          <div className="rounded-xl bg-[#1a0d05] border border-[#b45309]/60 px-2 py-2 text-center">
+            <div className="text-[8px] uppercase tracking-wider font-bold text-[#fdba74]/80 truncate">
+              Runs
+            </div>
+            <div className="text-xs font-extrabold tabular-nums text-[#fff8eb] mt-0.5">
+              {profile.runsCompleted}
+            </div>
+          </div>
+        </div>
+
+        {/* Editable Profile Form */}
+        <form onSubmit={handleSubmit} className="space-y-3" data-testid="profile-edit-form">
+          {/* Photo Picker */}
+          <div className="rounded-2xl bg-[#1a0d05] border border-[#78350f] p-3 space-y-2">
+            <div className="flex items-center justify-between gap-2">
+              <span className="text-[11px] font-bold uppercase tracking-wider text-[#fcd34d]">
+                Photo
+              </span>
+              <div className="flex items-center gap-1.5">
+                <button
+                  type="button"
+                  disabled={uploadingPhoto || saving}
+                  onClick={() => fileInputRef.current?.click()}
+                  className="px-2.5 py-1 rounded-lg bg-[#381d0e] hover:bg-[#4a2612] border border-[#d97706]/60 text-[11px] font-bold text-[#fef3c7] flex items-center gap-1 cursor-pointer disabled:opacity-60"
+                >
+                  <Upload className="w-3 h-3 shrink-0" />
+                  <span>{uploadingPhoto ? 'Loading...' : 'Upload'}</span>
+                </button>
+                <button
+                  type="button"
+                  disabled={uploadingPhoto || saving || !photoUrl}
+                  onClick={() => {
+                    setPhotoUrl(null);
+                    setImgError(false);
+                    setSavedNotice(false);
+                    setErrorMsg(null);
+                  }}
+                  className="px-2.5 py-1 rounded-lg bg-[#261409] hover:bg-[#381d0e] disabled:opacity-45 border border-[#78350f] text-[11px] font-bold text-[#fde68a] cursor-pointer"
+                >
+                  Default
+                </button>
+              </div>
+            </div>
+
+            <div className="flex items-center gap-2">
+              {PRESET_AVATARS.map((preset) => (
+                <button
+                  key={preset.id}
+                  type="button"
+                  aria-label={`Choose ${preset.label} avatar`}
+                  onClick={() => {
+                    setPhotoUrl(preset.dataUrl);
+                    setImgError(false);
+                    setSavedNotice(false);
+                    setErrorMsg(null);
+                  }}
+                  className={`w-8 h-8 rounded-full overflow-hidden border-2 cursor-pointer transition-transform hover:scale-105 ${
+                    photoUrl === preset.dataUrl ? 'border-[#fde047] scale-105' : 'border-[#78350f]'
+                  }`}
+                >
+                  <img
+                    src={preset.dataUrl}
+                    alt={preset.label}
+                    className="w-full h-full object-cover object-center"
+                  />
+                </button>
+              ))}
+            </div>
+
+            <input
+              ref={fileInputRef}
+              type="file"
+              accept="image/png,image/jpeg,image/webp"
+              className="hidden"
+              onChange={handlePhotoFileChange}
+            />
+          </div>
+
+          {/* Name */}
+          <div>
+            <label
+              htmlFor="profile-edit-name"
+              className="block text-[11px] font-bold uppercase tracking-wider text-[#fcd34d] mb-1"
+            >
+              Name
+            </label>
+            <input
+              id="profile-edit-name"
+              data-testid="profile-edit-name"
+              type="text"
+              value={nameInput}
+              maxLength={40}
+              onChange={(e) => {
+                setNameInput(e.target.value);
+                setSavedNotice(false);
+                if (errorMsg) setErrorMsg(null);
+              }}
+              placeholder="Your runner name"
+              className="w-full rounded-xl bg-[#1a0d05] border border-[#78350f] focus:border-[#f59e0b] focus:outline-none px-3 py-2 text-sm font-semibold text-[#fff8eb]"
+            />
+          </div>
+
+          {/* Age & Gender */}
+          <div className="grid grid-cols-2 gap-2.5">
+            <div>
+              <label
+                htmlFor="profile-edit-age"
+                className="block text-[11px] font-bold uppercase tracking-wider text-[#fcd34d] mb-1"
+              >
+                Age
+              </label>
+              <input
+                id="profile-edit-age"
+                data-testid="profile-edit-age"
+                type="number"
+                inputMode="numeric"
+                min={ONBOARDING_MIN_AGE}
+                max={ONBOARDING_MAX_AGE}
+                value={ageInput}
+                onChange={(e) => {
+                  setAgeInput(e.target.value);
+                  setSavedNotice(false);
+                  if (errorMsg) setErrorMsg(null);
+                }}
+                placeholder="e.g. 24"
+                className="w-full rounded-xl bg-[#1a0d05] border border-[#78350f] focus:border-[#f59e0b] focus:outline-none px-3 py-2 text-sm font-semibold tabular-nums text-[#fff8eb]"
+              />
+            </div>
+
+            <div>
+              <label
+                htmlFor="profile-edit-gender"
+                className="block text-[11px] font-bold uppercase tracking-wider text-[#fcd34d] mb-1"
+              >
+                Gender
+              </label>
+              <select
+                id="profile-edit-gender"
+                data-testid="profile-edit-gender"
+                value={gender}
+                onChange={(e) => {
+                  setGender(e.target.value as OnboardingGender);
+                  setSavedNotice(false);
+                  if (errorMsg) setErrorMsg(null);
+                }}
+                className="w-full rounded-xl bg-[#1a0d05] border border-[#78350f] focus:border-[#f59e0b] focus:outline-none px-2.5 py-2 text-xs font-semibold text-[#fff8eb]"
+              >
+                {GENDER_OPTIONS.map((opt) => (
+                  <option key={opt} value={opt}>
+                    {opt}
+                  </option>
+                ))}
+              </select>
+            </div>
+          </div>
+
+          {/* Country */}
+          <div>
+            <label
+              htmlFor="profile-edit-country"
+              className="block text-[11px] font-bold uppercase tracking-wider text-[#fcd34d] mb-1"
+            >
+              Country
+            </label>
+            <select
+              id="profile-edit-country"
+              data-testid="profile-edit-country"
+              value={country}
+              onChange={(e) => {
+                setCountry(e.target.value);
+                setSavedNotice(false);
+                if (errorMsg) setErrorMsg(null);
+              }}
+              className="w-full rounded-xl bg-[#1a0d05] border border-[#78350f] focus:border-[#f59e0b] focus:outline-none px-3 py-2 text-sm font-semibold text-[#fff8eb]"
+            >
+              {COUNTRY_OPTIONS.map((opt) => (
+                <option key={opt.code} value={opt.name}>
+                  {opt.flag} {opt.name}
+                </option>
+              ))}
+            </select>
+          </div>
+
+          {errorMsg && (
+            <p
+              role="alert"
+              data-testid="profile-edit-error"
+              className="text-xs font-bold text-[#f87171] leading-snug"
+            >
+              {errorMsg}
+            </p>
+          )}
+
+          {savedNotice && !errorMsg && (
+            <div
+              role="status"
+              data-testid="profile-edit-saved"
+              className="flex items-center gap-1.5 text-xs font-bold text-[#4ade80]"
+            >
+              <CheckCircle2 className="w-4 h-4 shrink-0" />
+              <span>Profile updated!</span>
+            </div>
+          )}
+
+          <div className="flex items-center gap-2 pt-1">
+            <button
+              type="button"
+              onClick={onClose}
+              className="min-h-[42px] px-4 py-2 rounded-xl bg-[#1a0d05] hover:bg-[#381d0e] border border-[#78350f] text-xs font-bold text-[#fde68a] cursor-pointer"
+            >
+              {t.close}
+            </button>
+            <button
+              type="submit"
+              data-testid="profile-save-btn"
+              disabled={saving || uploadingPhoto}
+              className="flex-1 min-h-[42px] py-2 px-4 rounded-xl bg-[#f59e0b] hover:bg-[#fbbf24] disabled:opacity-60 active:scale-[0.98] text-[#231208] font-laser uppercase text-sm border border-[#fef08a] shadow-[0_3px_0_#92400e] flex items-center justify-center gap-1.5 cursor-pointer"
+            >
+              {saving ? (
+                <>
+                  <Loader2 className="w-4 h-4 animate-spin shrink-0" />
+                  <span>Saving...</span>
+                </>
+              ) : (
+                <>
+                  <Save className="w-4 h-4 shrink-0" />
+                  <span>Save Changes</span>
+                </>
+              )}
+            </button>
+          </div>
+        </form>
+
+        {/* Destructive Account Options */}
+        <div className="pt-3 border-t border-[#78350f]/60 space-y-2">
+          <button
+            type="button"
+            data-testid="profile-delete-account-btn"
+            disabled={saving || uploadingPhoto || deleteBusy}
+            onClick={handleOpenDeleteWarning}
+            className="w-full min-h-[42px] py-2.5 px-4 rounded-xl bg-[#450a0a]/90 hover:bg-[#7f1d1d] disabled:opacity-60 active:scale-[0.98] border border-[#ef4444]/80 text-xs font-extrabold uppercase tracking-wide text-[#fecaca] flex items-center justify-center gap-2 cursor-pointer transition-colors"
+          >
+            <Trash2 className="w-4 h-4 shrink-0 text-[#fca5a5]" />
+            <span>Delete Account</span>
+          </button>
+        </div>
+      </div>
+
+      {/* Step 1: Warning Modal before Account Deletion */}
+      {deleteStage === 'warning' && (
+        <div
+          data-testid="delete-account-warning-backdrop"
+          onClick={(e) => {
+            if (e.target === e.currentTarget) handleCancelDelete();
+          }}
+          style={{
+            backdropFilter: 'blur(4px)',
+            WebkitBackdropFilter: 'blur(4px)',
+          }}
+          className="animate-modal-backdrop-in absolute inset-0 z-40 flex items-center justify-center bg-black/75 p-4"
+        >
+          <div
+            role="alertdialog"
+            aria-modal="true"
+            aria-labelledby="delete-account-warning-title"
+            aria-describedby="delete-account-warning-desc"
+            data-testid="delete-account-warning-modal"
+            className="animate-modal-pop-in w-full max-w-[320px] rounded-2xl bg-[#220e0b] border-2 border-[#ef4444] p-5 shadow-[0_20px_50px_rgba(0,0,0,0.85),0_0_26px_rgba(239,68,68,0.28)] space-y-4 text-center"
+          >
+            <div className="flex flex-col items-center gap-2.5">
+              <div className="w-14 h-14 rounded-2xl bg-[#450a0a]/90 border-2 border-[#ef4444]/85 flex items-center justify-center shadow-[0_0_18px_rgba(239,68,68,0.3)]">
+                <AlertTriangle className="w-7 h-7 text-[#fca5a5]" />
+              </div>
+              <h3
+                id="delete-account-warning-title"
+                className="font-laser uppercase text-xl leading-tight text-[#fca5a5]"
+              >
+                Delete Account?
+              </h3>
+            </div>
+
+            <div className="rounded-xl bg-[#140705] border border-[#991b1b]/75 p-3">
+              <p
+                id="delete-account-warning-desc"
+                className="text-xs font-semibold text-[#fecaca] leading-relaxed"
+              >
+                This will permanently remove your Buna Bolt account, profile details, leaderboard entry, and saved game stats. This action cannot be undone.
+              </p>
+            </div>
+
+            <div className="flex gap-2">
+              <button
+                type="button"
+                data-testid="delete-warning-cancel"
+                onClick={handleCancelDelete}
+                className="flex-1 min-h-[42px] py-2.5 px-3 rounded-xl bg-[#2b170b] hover:bg-[#3d2110] border border-[#78350f] text-xs font-bold text-[#fde68a] cursor-pointer"
+              >
+                Cancel
+              </button>
+              <button
+                type="button"
+                data-testid="delete-warning-proceed"
+                onClick={handleProceedToCaptcha}
+                className="flex-1 min-h-[42px] py-2.5 px-3 rounded-xl bg-[#dc2626] hover:bg-[#ef4444] border border-[#fca5a5]/50 text-xs font-extrabold text-white cursor-pointer shadow-md"
+              >
+                Proceed
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* Step 2: 4-Character Security Captcha Step */}
+      {deleteStage === 'captcha' && (
+        <div
+          data-testid="delete-account-captcha-backdrop"
+          onClick={(e) => {
+            if (e.target === e.currentTarget) handleCancelDelete();
+          }}
+          style={{
+            backdropFilter: 'blur(4px)',
+            WebkitBackdropFilter: 'blur(4px)',
+          }}
+          className="animate-modal-backdrop-in absolute inset-0 z-40 flex items-center justify-center bg-black/75 p-4"
+        >
+          <form
+            onSubmit={handleConfirmDeleteAccount}
+            role="dialog"
+            aria-modal="true"
+            aria-labelledby="delete-captcha-title"
+            data-testid="delete-account-captcha-modal"
+            className="animate-modal-pop-in w-full max-w-[320px] rounded-2xl bg-[#220e0b] border-2 border-[#ef4444] p-5 shadow-[0_20px_50px_rgba(0,0,0,0.85),0_0_26px_rgba(239,68,68,0.28)] space-y-4 text-center"
+          >
+            <div className="space-y-1">
+              <h3
+                id="delete-captcha-title"
+                className="font-laser uppercase text-lg leading-tight text-[#fca5a5]"
+              >
+                Security Check
+              </h3>
+              <p className="text-xs font-semibold text-[#fecaca]/90 leading-snug">
+                Enter the 4-character code below to confirm permanent account deletion.
+              </p>
+            </div>
+
+            {/* Challenge Display + Refresh */}
+            <div className="flex items-center justify-center gap-2">
+              <div
+                data-testid="delete-captcha-code"
+                aria-label={`Security code ${captchaCode.split('').join(' ')}`}
+                className="flex-1 rounded-xl bg-[#140705] border border-[#991b1b]/80 py-2.5 px-3 font-mono text-2xl font-black tracking-[0.42em] text-[#fde68a] select-none"
+              >
+                {captchaCode}
+              </div>
+              <button
+                type="button"
+                aria-label="Refresh security code"
+                data-testid="delete-captcha-refresh"
+                disabled={deleteBusy}
+                onClick={handleRefreshCaptcha}
+                className="min-w-[44px] min-h-[44px] rounded-xl bg-[#2b170b] hover:bg-[#3d2110] disabled:opacity-50 border border-[#78350f] text-[#fde68a] flex items-center justify-center cursor-pointer shrink-0"
+              >
+                <RefreshCw className="w-4 h-4" />
+              </button>
+            </div>
+
+            <div className="space-y-1.5 text-left">
+              <label
+                htmlFor="delete-captcha-input"
+                className="block text-[11px] font-bold uppercase tracking-wider text-[#fca5a5]"
+              >
+                Enter Code
+              </label>
+              <input
+                id="delete-captcha-input"
+                data-testid="delete-captcha-input"
+                type="text"
+                maxLength={4}
+                autoComplete="off"
+                autoCapitalize="characters"
+                disabled={deleteBusy}
+                value={captchaInput}
+                onChange={(e) => {
+                  setCaptchaInput(e.target.value.toUpperCase().replace(/[^A-Z0-9]/g, '').slice(0, 4));
+                  if (captchaError) setCaptchaError(null);
+                }}
+                placeholder="4-CHAR CODE"
+                className="w-full rounded-xl bg-[#140705] border border-[#991b1b]/80 focus:border-[#ef4444] focus:outline-none px-3 py-2.5 text-center font-mono text-lg font-extrabold tracking-[0.35em] uppercase text-[#fff8eb]"
+              />
+              {captchaError && (
+                <p
+                  role="alert"
+                  data-testid="delete-captcha-error"
+                  className="text-xs font-bold text-[#f87171] leading-snug"
+                >
+                  {captchaError}
+                </p>
+              )}
+            </div>
+
+            <div className="flex gap-2 pt-1">
+              <button
+                type="button"
+                data-testid="delete-captcha-cancel"
+                disabled={deleteBusy}
+                onClick={handleCancelDelete}
+                className="flex-1 min-h-[42px] py-2.5 px-3 rounded-xl bg-[#2b170b] hover:bg-[#3d2110] disabled:opacity-60 border border-[#78350f] text-xs font-bold text-[#fde68a] cursor-pointer"
+              >
+                Back / Cancel
+              </button>
+              <button
+                type="submit"
+                data-testid="delete-captcha-confirm"
+                disabled={deleteBusy}
+                className="flex-1 min-h-[42px] py-2.5 px-3 rounded-xl bg-[#dc2626] hover:bg-[#ef4444] disabled:opacity-60 border border-[#fca5a5]/50 text-xs font-extrabold text-white flex items-center justify-center gap-1.5 cursor-pointer shadow-md"
+              >
+                {deleteBusy ? (
+                  <>
+                    <Loader2 className="w-3.5 h-3.5 animate-spin shrink-0" />
+                    <span>Deleting...</span>
+                  </>
+                ) : (
+                  <>
+                    <Trash2 className="w-3.5 h-3.5 shrink-0" />
+                    <span>Confirm Deletion</span>
+                  </>
+                )}
+              </button>
+            </div>
+          </form>
+        </div>
+      )}
+    </div>
+  );
+}
 

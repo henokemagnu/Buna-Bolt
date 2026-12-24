@@ -15,15 +15,19 @@ import {
   deletePendingRegistration,
   deleteSessionUser,
   getExpectedOrigin,
+  getPendingRegistrationUser,
   getRedirectUri,
   getSessionUser,
   isAllowedRequestOrigin,
+  issuePendingSignupCode,
   renderOAuthCallbackHtml,
   saveSessionUser,
+  verifyPendingSignupCode,
 } from './server/oauthHelpers.ts';
 import {
   createServerUserAccount,
   createShopOrder,
+  deleteServerAccountCompletely,
   findServerUserByTelegramId,
   fulfillShopOrder,
   getOrInitServerProfile,
@@ -35,15 +39,20 @@ import {
   saveServerProfile,
   setShopOrderInvoiceUrl,
   submitServerLeaderboardRun,
+  updateServerUserAccount,
 } from './server/store.ts';
 import { getShopPackageById, SHOP_PACKAGES } from './src/game/shop.ts';
 import type { LeaderboardEntry, RunnerId } from './src/game/types.ts';
 import {
   decodeTgAuthResultBase64,
+  generateSignupVerificationCode,
   getPublicTelegramClientId,
+  resolveTelegramBotToken,
   resolveTelegramConfig,
+  sendTelegramBotVerificationCode,
   verifyTelegramBotAuthPayload,
   verifyTelegramIdToken,
+  verifyTelegramWebAppInitData,
 } from './server/telegramAuth.ts';
 import {
   answerTelegramPreCheckoutQuery,
@@ -193,7 +202,7 @@ app.get(['/auth/callback', '/auth/callback/'], async (req, res) => {
 });
 
 app.post('/api/auth/telegram/verify', async (req, res) => {
-  if (!isAllowedRequestOrigin(req.headers.origin)) {
+  if (!isAllowedRequestOrigin(req.headers.origin, req.headers['x-forwarded-host'] || req.headers.host)) {
     res.status(403).json({ error: 'Forbidden origin' });
     return;
   }
@@ -211,6 +220,7 @@ app.post('/api/auth/telegram/verify', async (req, res) => {
   }
 
   const body = req.body as {
+    initData?: unknown;
     id_token?: unknown;
     idToken?: unknown;
     state?: unknown;
@@ -218,9 +228,13 @@ app.post('/api/auth/telegram/verify', async (req, res) => {
     queryAuth?: unknown;
     user?: unknown;
     id?: unknown;
+    intent?: unknown;
   };
+  const intent =
+    body?.intent === 'signin' || body?.intent === 'signup' ? body.intent : undefined;
 
   try {
+    const rawInitData = typeof body?.initData === 'string' ? body.initData.trim() : '';
     const rawIdToken =
       typeof body?.id_token === 'string'
         ? body.id_token.trim()
@@ -229,7 +243,19 @@ app.post('/api/auth/telegram/verify', async (req, res) => {
           : '';
 
     let user;
-    if (rawIdToken) {
+    if (rawInitData) {
+      const botToken = config.botToken;
+      if (!botToken) {
+        res.status(400).json({
+          setupRequired: true,
+          error:
+            'Telegram Mini App sign-in requires TELEGRAM_BOT_TOKEN in backend Secrets so the server can verify Telegram initData.',
+          origin: getExpectedOrigin(),
+        });
+        return;
+      }
+      user = verifyTelegramWebAppInitData(rawInitData, botToken);
+    } else if (rawIdToken) {
       user = await verifyTelegramIdToken(rawIdToken, clientId);
     } else {
       let payload: Record<string, unknown> | null = null;
@@ -278,7 +304,15 @@ app.post('/api/auth/telegram/verify', async (req, res) => {
 
     const existingAccount = findServerUserByTelegramId(user.telegramId);
     if (!existingAccount) {
-      // Hold verified identity briefly until user confirms "Create Account"
+      if (intent === 'signin') {
+        res.json({
+          ok: true,
+          accountExists: false,
+          telegramUser: user,
+        });
+        return;
+      }
+      // Hold verified identity briefly until user completes Sign-Up / "Create Account"
       const pendingRegistrationToken = createPendingRegistration(user);
       res.json({
         ok: true,
@@ -289,9 +323,21 @@ app.post('/api/auth/telegram/verify', async (req, res) => {
       return;
     }
 
+    if (intent === 'signup') {
+      // Do NOT issue a session cookie when the account already exists during Sign-Up
+      res.json({
+        ok: true,
+        accountExists: true,
+        telegramUser: user,
+      });
+      return;
+    }
+
     const sessionUser = {
       ...user,
       displayName: existingAccount.displayName,
+      photoUrl: existingAccount.photoUrl ?? user.photoUrl,
+      ...(existingAccount.country ? { country: existingAccount.country } : {}),
     };
     const sessionId = crypto.randomBytes(32).toString('hex');
     saveSessionUser(sessionId, sessionUser);
@@ -312,19 +358,75 @@ app.post('/api/auth/telegram/verify', async (req, res) => {
   }
 });
 
+app.post('/api/telegram/send-signup-code', async (req, res) => {
+  if (!isAllowedRequestOrigin(req.headers.origin, req.headers['x-forwarded-host'] || req.headers.host)) {
+    res.status(403).json({ error: 'Forbidden origin' });
+    return;
+  }
+
+  const body = (req.body ?? {}) as { pendingRegistrationToken?: unknown };
+  const token =
+    typeof body.pendingRegistrationToken === 'string' ? body.pendingRegistrationToken.trim() : '';
+  const pendingUser = getPendingRegistrationUser(token);
+  if (!pendingUser) {
+    res.status(401).json({
+      error: 'Telegram verification expired. Please restart Sign-Up.',
+    });
+    return;
+  }
+
+  const code = generateSignupVerificationCode();
+  issuePendingSignupCode(token, pendingUser.telegramId, code);
+
+  const delivery = await sendTelegramBotVerificationCode({
+    chatId: pendingUser.telegramId,
+    code,
+    botToken: resolveTelegramBotToken(),
+  });
+
+  if (delivery.delivered) {
+    res.json({
+      ok: true,
+      delivered: true,
+      fallback: false,
+    });
+    return;
+  }
+
+  res.json({
+    ok: true,
+    delivered: false,
+    fallback: true,
+    fallbackCode: code,
+    fallbackMessage: delivery.message,
+    ...(delivery.botApiError ? { botApiError: delivery.botApiError } : {}),
+  });
+});
+
 app.post('/api/auth/telegram/register', (req, res) => {
-  if (!isAllowedRequestOrigin(req.headers.origin)) {
+  if (!isAllowedRequestOrigin(req.headers.origin, req.headers['x-forwarded-host'] || req.headers.host)) {
     res.status(403).json({ error: 'Forbidden origin' });
     return;
   }
 
   const body = req.body as {
     pendingRegistrationToken?: unknown;
+    verificationCode?: unknown;
     displayName?: unknown;
+    name?: unknown;
+    photoUrl?: unknown;
+    age?: unknown;
+    gender?: unknown;
+    country?: unknown;
   };
   const token =
     typeof body?.pendingRegistrationToken === 'string' ? body.pendingRegistrationToken.trim() : '';
-  const rawDisplayName = typeof body?.displayName === 'string' ? body.displayName : '';
+  const rawDisplayName =
+    typeof body?.name === 'string' && body.name.trim()
+      ? body.name
+      : typeof body?.displayName === 'string'
+        ? body.displayName
+        : '';
   const cleanDisplayName = rawDisplayName.trim().replace(/\s+/g, ' ').slice(0, 40);
 
   if (!cleanDisplayName) {
@@ -332,24 +434,71 @@ app.post('/api/auth/telegram/register', (req, res) => {
     return;
   }
 
+  const pendingUser = getPendingRegistrationUser(token);
+  if (!pendingUser) {
+    res.status(401).json({
+      error: 'Telegram verification expired. Please try again.',
+    });
+    return;
+  }
+
+  const submittedCode =
+    typeof body?.verificationCode === 'string' ? body.verificationCode.trim() : '';
+  if (submittedCode || body?.verificationCode !== undefined) {
+    const codeCheck = verifyPendingSignupCode(token, submittedCode);
+    if (!codeCheck.ok) {
+      const reasonMessages = {
+        missing: 'Please send and enter your 6-digit Telegram verification code.',
+        expired: 'Verification code expired. Please tap Resend Code.',
+        too_many_attempts: 'Too many incorrect attempts. Please tap Resend Code.',
+        mismatch: 'Invalid 6-digit verification code. Please check and try again.',
+      } as const;
+      res.status(400).json({ error: reasonMessages[codeCheck.reason] });
+      return;
+    }
+  } else {
+    res.status(400).json({
+      error: 'Please enter the 6-digit verification code sent to your Telegram bot inbox.',
+    });
+    return;
+  }
+
   const verifiedTelegramUser = consumePendingRegistration(token);
   if (!verifiedTelegramUser) {
     res.status(401).json({
-      error: 'Telegram verification expired. Please sign in with Telegram again.',
+      error: 'Telegram verification expired. Please try again.',
     });
     return;
   }
 
   try {
+    const existing = findServerUserByTelegramId(verifiedTelegramUser.telegramId);
+    if (existing) {
+      res.status(409).json({
+        error: 'An account already exists with this Telegram account.',
+      });
+      return;
+    }
+
     const account = createServerUserAccount({
       telegramId: verifiedTelegramUser.telegramId,
       displayName: cleanDisplayName,
       username: verifiedTelegramUser.username,
-      photoUrl: verifiedTelegramUser.photoUrl,
+      photoUrl:
+        body.photoUrl === null
+          ? null
+          : typeof body.photoUrl === 'string'
+            ? body.photoUrl
+            : verifiedTelegramUser.photoUrl,
+      ...(body.age !== undefined ? { age: body.age as number | string } : {}),
+      ...(body.gender !== undefined ? { gender: body.gender } : {}),
+      ...(body.country !== undefined ? { country: body.country } : {}),
     });
     const sessionUser = {
       ...verifiedTelegramUser,
       displayName: account.displayName,
+      photoUrl: account.photoUrl,
+      ...(account.country ? { country: account.country } : {}),
     };
     const sessionId = crypto.randomBytes(32).toString('hex');
     saveSessionUser(sessionId, sessionUser);
@@ -366,7 +515,7 @@ app.post('/api/auth/telegram/register', (req, res) => {
 });
 
 app.post('/api/auth/telegram/register/cancel', (req, res) => {
-  if (!isAllowedRequestOrigin(req.headers.origin)) {
+  if (!isAllowedRequestOrigin(req.headers.origin, req.headers['x-forwarded-host'] || req.headers.host)) {
     res.status(403).json({ error: 'Forbidden origin' });
     return;
   }
@@ -375,6 +524,60 @@ app.post('/api/auth/telegram/register/cancel', (req, res) => {
     typeof body?.pendingRegistrationToken === 'string' ? body.pendingRegistrationToken.trim() : '';
   deletePendingRegistration(token);
   res.json({ ok: true });
+});
+
+app.put('/api/auth/telegram/profile', (req, res) => {
+  if (!isAllowedRequestOrigin(req.headers.origin, req.headers['x-forwarded-host'] || req.headers.host)) {
+    res.status(403).json({ error: 'Forbidden origin' });
+    return;
+  }
+  const sid = req.cookies?.[SESSION_COOKIE_NAME] as string | undefined;
+  const sessionUser = getSessionUser(sid);
+  if (!sid || !sessionUser) {
+    res.status(401).json({ error: 'Not signed in with Telegram' });
+    return;
+  }
+
+  const body = (req.body ?? {}) as {
+    name?: unknown;
+    displayName?: unknown;
+    photoUrl?: unknown;
+    age?: unknown;
+    gender?: unknown;
+    country?: unknown;
+  };
+
+  const rawDisplayName =
+    typeof body.name === 'string' && body.name.trim()
+      ? body.name
+      : typeof body.displayName === 'string'
+        ? body.displayName
+        : '';
+
+  try {
+    const account = updateServerUserAccount({
+      telegramId: sessionUser.telegramId,
+      displayName: rawDisplayName,
+      username: sessionUser.username,
+      photoUrl: body.photoUrl === null ? null : typeof body.photoUrl === 'string' ? body.photoUrl : null,
+      ...(body.age !== undefined ? { age: body.age as number | string } : {}),
+      ...(body.gender !== undefined ? { gender: body.gender } : {}),
+      ...(body.country !== undefined ? { country: body.country } : {}),
+    });
+
+    const updatedSessionUser = {
+      ...sessionUser,
+      displayName: account.displayName,
+      photoUrl: account.photoUrl,
+      ...(account.country ? { country: account.country } : {}),
+    };
+    saveSessionUser(sid, updatedSessionUser);
+    res.json({ ok: true, user: updatedSessionUser, account });
+  } catch (err) {
+    res.status(400).json({
+      error: err instanceof Error ? err.message : 'Unable to update Buna Bolt profile.',
+    });
+  }
 });
 
 app.get('/api/auth/status', (req, res) => {
@@ -394,11 +597,28 @@ app.get('/api/auth/status', (req, res) => {
 });
 
 app.post('/api/auth/logout', (req, res) => {
-  if (!isAllowedRequestOrigin(req.headers.origin)) {
+  if (!isAllowedRequestOrigin(req.headers.origin, req.headers['x-forwarded-host'] || req.headers.host)) {
     res.status(403).json({ error: 'Forbidden origin' });
     return;
   }
   const sid = req.cookies?.[SESSION_COOKIE_NAME] as string | undefined;
+  deleteSessionUser(sid);
+  res.clearCookie(SESSION_COOKIE_NAME, BASE_COOKIE_OPTIONS);
+  res.json({ ok: true });
+});
+
+app.delete('/api/auth/telegram/account', (req, res) => {
+  if (!isAllowedRequestOrigin(req.headers.origin, req.headers['x-forwarded-host'] || req.headers.host)) {
+    res.status(403).json({ error: 'Forbidden origin' });
+    return;
+  }
+  const sid = req.cookies?.[SESSION_COOKIE_NAME] as string | undefined;
+  const sessionUser = getSessionUser(sid);
+  if (!sid || !sessionUser) {
+    res.status(401).json({ error: 'Not signed in with Telegram' });
+    return;
+  }
+  deleteServerAccountCompletely(sessionUser.telegramId, sessionUser.uid);
   deleteSessionUser(sid);
   res.clearCookie(SESSION_COOKIE_NAME, BASE_COOKIE_OPTIONS);
   res.json({ ok: true });
@@ -416,7 +636,7 @@ app.get('/api/profile', (req, res) => {
 });
 
 app.put('/api/profile', (req, res) => {
-  if (!isAllowedRequestOrigin(req.headers.origin)) {
+  if (!isAllowedRequestOrigin(req.headers.origin, req.headers['x-forwarded-host'] || req.headers.host)) {
     res.status(403).json({ error: 'Forbidden origin' });
     return;
   }
@@ -432,7 +652,7 @@ app.put('/api/profile', (req, res) => {
 });
 
 app.post('/api/profile/reset', (req, res) => {
-  if (!isAllowedRequestOrigin(req.headers.origin)) {
+  if (!isAllowedRequestOrigin(req.headers.origin, req.headers['x-forwarded-host'] || req.headers.host)) {
     res.status(403).json({ error: 'Forbidden origin' });
     return;
   }
@@ -539,7 +759,7 @@ app.get('/api/leaderboard', async (_req, res) => {
 });
 
 app.post('/api/leaderboard', (req, res) => {
-  if (!isAllowedRequestOrigin(req.headers.origin)) {
+  if (!isAllowedRequestOrigin(req.headers.origin, req.headers['x-forwarded-host'] || req.headers.host)) {
     res.status(403).json({ error: 'Forbidden origin' });
     return;
   }
@@ -576,7 +796,7 @@ app.get('/api/shop/status', (_req, res) => {
 });
 
 app.post('/api/shop/create-invoice', async (req, res) => {
-  if (!isAllowedRequestOrigin(req.headers.origin)) {
+  if (!isAllowedRequestOrigin(req.headers.origin, req.headers['x-forwarded-host'] || req.headers.host)) {
     res.status(403).json({ error: 'Forbidden origin' });
     return;
   }
