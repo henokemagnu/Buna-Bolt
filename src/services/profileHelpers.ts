@@ -3,9 +3,15 @@ import { COUNTRY_DIAL_CODES } from '../data/countryDialCodes.ts';
 export const TELEGRAM_BOT_URL = 'https://t.me/bunaboltgame';
 export const TELEGRAM_BOT_VERIFY_URL = 'https://t.me/bunaboltgame?start=verify';
 export const BOT_NOT_STARTED_MESSAGE =
-  'You need to start the Buna Bolt bot on Telegram before we can send a verification code to this number.';
+  'Please start @bunaboltgame on Telegram first before we can send a verification code.';
 export const PHONE_CHAT_MISMATCH_MESSAGE =
-  'This phone number is not linked to your Telegram account. Please share your own phone number in @bunaboltgame.';
+  'This number does not match the phone number you shared with @bunaboltgame.';
+export const CONTACT_PROMPT_MESSAGE =
+  'Tap Open Bot and press Share Phone Number in @bunaboltgame to verify your account.';
+export const BOT_SHARE_PHONE_DM_TEXT =
+  'Tap below to share your phone number with Buna Bolt so we can verify your account.';
+export const PHONE_SHARED_MISMATCH_MESSAGE =
+  'This number does not match the phone number you shared with @bunaboltgame.';
 export const DEFAULT_PROFILE_ICON_URL = '/assets/aistudio/image_e072499a.png';
 
 export const TELEGRAM_AUTH_ERRORS = {

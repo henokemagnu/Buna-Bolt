@@ -68,6 +68,7 @@ export interface PhoneToChatRecord {
   chatId: string;
   telegramId: string;
   startedAt: string;
+  verifiedAt?: string;
 }
 
 export interface BotChatRecord {
@@ -314,6 +315,7 @@ export function linkPhoneToTelegramChat(input: {
   chatId: string | number;
   telegramId: string | number;
   startedAt?: string;
+  verifiedAt?: string;
 }): PhoneToChatRecord | null {
   const normalizedPhone = sanitizeE164Phone(input.phoneNumber);
   const chatId = String(input.chatId ?? '').trim();
@@ -326,11 +328,16 @@ export function linkPhoneToTelegramChat(input: {
   store.phoneToChat ??= {};
   store.botChats ??= {};
 
+  const nowIso = new Date().toISOString();
   const existingBotStart = store.botChats[telegramId];
   const startedAt =
     typeof input.startedAt === 'string' && input.startedAt.trim()
       ? input.startedAt.trim()
-      : existingBotStart?.startedAt || new Date().toISOString();
+      : existingBotStart?.startedAt || nowIso;
+  const verifiedAt =
+    typeof input.verifiedAt === 'string' && input.verifiedAt.trim()
+      ? input.verifiedAt.trim()
+      : nowIso;
 
   // Remove any stale phone mapping previously linked to this same Telegram user
   for (const [phoneKey, entry] of Object.entries(store.phoneToChat)) {
@@ -344,6 +351,7 @@ export function linkPhoneToTelegramChat(input: {
     chatId,
     telegramId,
     startedAt,
+    verifiedAt,
   };
   store.phoneToChat[normalizedPhone] = record;
   store.botChats[telegramId] = {
@@ -360,6 +368,20 @@ export function getPhoneToChatMapping(phoneNumber: string): PhoneToChatRecord | 
   if (!normalized) return null;
   const record = getStore().phoneToChat?.[normalized];
   return record ? { ...record } : null;
+}
+
+export function getPhoneToChatMappingByTelegramId(
+  telegramId: string | number,
+): PhoneToChatRecord | null {
+  const cleanId = String(telegramId ?? '').trim();
+  if (!cleanId) return null;
+  const entries = getStore().phoneToChat ?? {};
+  for (const record of Object.values(entries)) {
+    if (record?.telegramId === cleanId) {
+      return { ...record };
+    }
+  }
+  return null;
 }
 
 export function deletePhoneToChatByTelegramId(telegramId: string): boolean {

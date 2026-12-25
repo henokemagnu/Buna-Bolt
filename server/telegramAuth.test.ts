@@ -9,6 +9,8 @@ import {
   createPendingRegistration,
   deletePendingRegistration,
   deleteSessionUser,
+  findPendingRegistrationByTelegramId,
+  getActivePendingSignupCodeMeta,
   getPendingRegistrationEntry,
   getSessionUser,
   getSignupCodeCooldownStatus,
@@ -16,6 +18,8 @@ import {
   issuePendingSignupCode,
   markPendingRegistrationCodeVerified,
   saveSessionUser,
+  updatePendingRegistrationPhone,
+  updatePendingRegistrationTarget,
   verifyPendingSignupCode,
 } from './oauthHelpers.ts';
 import {
@@ -41,6 +45,7 @@ import {
   getBotChatStart,
   getOrInitServerProfile,
   getPhoneToChatMapping,
+  getPhoneToChatMappingByTelegramId,
   linkPhoneToTelegramChat,
   listServerLeaderboard,
   mergeLeaderboardEntries,
@@ -50,10 +55,14 @@ import {
   updateServerUserAccount,
 } from './store.ts';
 import {
+  BOT_NOT_STARTED_MESSAGE,
+  BOT_SHARE_PHONE_DM_TEXT,
+  CONTACT_PROMPT_MESSAGE,
   getCountryFlagEmoji,
   getUtcWeekStartMs,
   isTimestampInUtcWeek,
   LEADERBOARD_TOP_LIMIT,
+  PHONE_SHARED_MISMATCH_MESSAGE,
 } from '../src/services/profileHelpers.ts';
 
 function signTelegramBotPayload(
@@ -959,4 +968,103 @@ test('phone_to_chat persistence records /start, cleans stale mappings on phone u
   }
 });
 
+test('phone_to_chat verifiedAt and pending registration contact helpers support bot-first verification and code reuse', () => {
+  const tgId = '92000111999';
+  const phone1 = '+251911777888';
+  const phone2 = '+251911777999';
+  const verifiedAt = '2026-12-25T07:00:00.000Z';
+  const baseNow = 1_750_100_000_000;
+  let token: string | undefined;
 
+  try {
+    // Exact UI & bot DM copy constants match requirements
+    assert.equal(
+      CONTACT_PROMPT_MESSAGE,
+      'Tap Open Bot and press Share Phone Number in @bunaboltgame to verify your account.',
+    );
+    assert.equal(
+      BOT_SHARE_PHONE_DM_TEXT,
+      'Tap below to share your phone number with Buna Bolt so we can verify your account.',
+    );
+    assert.equal(
+      PHONE_SHARED_MISMATCH_MESSAGE,
+      'This number does not match the phone number you shared with @bunaboltgame.',
+    );
+    assert.equal(
+      BOT_NOT_STARTED_MESSAGE,
+      'Please start @bunaboltgame on Telegram first before we can send a verification code.',
+    );
+
+    // verifiedAt persists and getPhoneToChatMappingByTelegramId looks up by telegramId
+    assert.equal(getPhoneToChatMappingByTelegramId(tgId), null);
+    const linked = linkPhoneToTelegramChat({
+      phoneNumber: phone1,
+      chatId: '600001',
+      telegramId: tgId,
+      verifiedAt,
+    });
+    assert.equal(linked?.verifiedAt, verifiedAt);
+    const byTg = getPhoneToChatMappingByTelegramId(tgId);
+    assert.equal(byTg?.phoneE164, phone1);
+    assert.equal(byTg?.chatId, '600001');
+    assert.equal(byTg?.verifiedAt, verifiedAt);
+
+    deletePhoneToChatByTelegramId(tgId);
+    assert.equal(getPhoneToChatMappingByTelegramId(tgId), null);
+
+    // Pending registration lookup by telegramId, phone update, and purpose tracking (signin/signup)
+    assert.equal(findPendingRegistrationByTelegramId(tgId), null);
+    token = createPendingRegistration(
+      {
+        uid: `tg_${tgId}`,
+        telegramId: tgId,
+        displayName: 'Contact Verify User',
+        username: 'contact_verify',
+        photoUrl: null,
+      },
+      { phoneNumber: phone1, purpose: 'signin' },
+    );
+
+    const foundBefore = findPendingRegistrationByTelegramId(tgId);
+    assert.equal(foundBefore?.token, token);
+    assert.equal(foundBefore?.entry.phoneNumber, phone1);
+    assert.equal(foundBefore?.entry.purpose, 'signin');
+
+    assert.equal(updatePendingRegistrationPhone(token, phone2), true);
+    assert.equal(findPendingRegistrationByTelegramId(tgId)?.entry.phoneNumber, phone2);
+    assert.equal(updatePendingRegistrationPhone('missing-token', phone1), false);
+
+    assert.equal(updatePendingRegistrationTarget(token, { phoneNumber: phone1, purpose: 'signup' }), true);
+    assert.equal(findPendingRegistrationByTelegramId(tgId)?.entry.phoneNumber, phone1);
+    assert.equal(findPendingRegistrationByTelegramId(tgId)?.entry.purpose, 'signup');
+    assert.equal(updatePendingRegistrationTarget('missing-token', { purpose: 'signin' }), false);
+
+    // Active signup code metadata: inactive before issue, active within 60s, inactive at/after expiry
+    assert.deepEqual(getActivePendingSignupCodeMeta(token, baseNow), {
+      active: false,
+      sentAtMs: null,
+      expiresAtMs: null,
+    });
+    const issued = issuePendingSignupCode(token, tgId, '334455', baseNow);
+    const activeMeta = getActivePendingSignupCodeMeta(token, baseNow + 15_000);
+    assert.equal(activeMeta.active, true);
+    if (activeMeta.active) {
+      assert.equal(activeMeta.sentAtMs, issued.sentAtMs);
+      assert.equal(activeMeta.expiresAtMs, issued.expiresAtMs);
+    }
+    assert.deepEqual(getActivePendingSignupCodeMeta(token, issued.expiresAtMs), {
+      active: false,
+      sentAtMs: null,
+      expiresAtMs: null,
+    });
+    assert.deepEqual(getActivePendingSignupCodeMeta('missing-token', baseNow), {
+      active: false,
+      sentAtMs: null,
+      expiresAtMs: null,
+    });
+  } finally {
+    deletePendingRegistration(token);
+    clearSignupCodeCooldownForTelegramId(tgId);
+    deletePhoneToChatByTelegramId(tgId);
+  }
+});

@@ -30,6 +30,7 @@ interface SessionEntry {
 export interface PendingRegistrationEntry {
   telegramUser: TelegramSessionUser;
   phoneNumber?: string;
+  purpose?: 'signin' | 'signup';
   codeVerified?: boolean;
   expiresAt: number;
 }
@@ -37,6 +38,7 @@ export interface PendingRegistrationEntry {
 interface PendingSignupCodeEntry {
   telegramId: string;
   codeHash: string;
+  sentAtMs?: number;
   expiresAt: number;
   attempts: number;
 }
@@ -176,7 +178,7 @@ export function consumeOAuthState(
 
 export function createPendingRegistration(
   telegramUser: TelegramSessionUser,
-  options?: { phoneNumber?: string },
+  options?: { phoneNumber?: string; purpose?: 'signin' | 'signup' },
 ): string {
   const now = Date.now();
   for (const [key, entry] of pendingRegistrations.entries()) {
@@ -191,6 +193,7 @@ export function createPendingRegistration(
   pendingRegistrations.set(token, {
     telegramUser,
     ...(options?.phoneNumber ? { phoneNumber: options.phoneNumber } : {}),
+    purpose: options?.purpose === 'signin' ? 'signin' : 'signup',
     codeVerified: false,
     expiresAt: now + REGISTRATION_TTL_MS,
   });
@@ -221,6 +224,53 @@ export function markPendingRegistrationCodeVerified(token: string | undefined): 
 
 export function getPendingRegistrationUser(token: string | undefined): TelegramSessionUser | null {
   return getPendingRegistrationEntry(token)?.telegramUser ?? null;
+}
+
+export function findPendingRegistrationByTelegramId(
+  telegramId: string,
+): { token: string; entry: PendingRegistrationEntry } | null {
+  const cleanTgId = String(telegramId ?? '').trim();
+  if (!cleanTgId) return null;
+  const now = Date.now();
+  let latest: { token: string; entry: PendingRegistrationEntry } | null = null;
+  for (const [token, entry] of pendingRegistrations.entries()) {
+    if (entry.expiresAt <= now) {
+      pendingRegistrations.delete(token);
+      pendingSignupCodes.delete(token);
+      continue;
+    }
+    if (entry.telegramUser.telegramId === cleanTgId) {
+      if (!latest || entry.expiresAt >= latest.entry.expiresAt) {
+        latest = { token, entry };
+      }
+    }
+  }
+  return latest;
+}
+
+export function updatePendingRegistrationPhone(
+  token: string | undefined,
+  phoneNumber: string,
+): boolean {
+  const entry = getPendingRegistrationEntry(token);
+  if (!entry) return false;
+  entry.phoneNumber = phoneNumber;
+  return true;
+}
+
+export function updatePendingRegistrationTarget(
+  token: string | undefined,
+  updates: { phoneNumber?: string; purpose?: 'signin' | 'signup' },
+): boolean {
+  const entry = getPendingRegistrationEntry(token);
+  if (!entry) return false;
+  if (updates.phoneNumber !== undefined) {
+    entry.phoneNumber = updates.phoneNumber;
+  }
+  if (updates.purpose === 'signin' || updates.purpose === 'signup') {
+    entry.purpose = updates.purpose;
+  }
+  return true;
 }
 
 export function consumePendingRegistration(token: string | undefined): TelegramSessionUser | null {
@@ -299,6 +349,7 @@ export function issuePendingSignupCode(
   pendingSignupCodes.set(token, {
     telegramId: cleanTgId,
     codeHash: sha256Hex(`${token}:${code}`),
+    sentAtMs: nowMs,
     expiresAt: expiresAtMs,
     attempts: 0,
   });
@@ -309,6 +360,25 @@ export function issuePendingSignupCode(
     });
   }
   return { sentAtMs: nowMs, expiresAtMs };
+}
+
+export function getActivePendingSignupCodeMeta(
+  token: string | undefined,
+  nowMs = Date.now(),
+): { active: boolean; sentAtMs: number | null; expiresAtMs: number | null } {
+  if (!token) {
+    return { active: false, sentAtMs: null, expiresAtMs: null };
+  }
+  const entry = pendingSignupCodes.get(token);
+  if (!entry || entry.expiresAt <= nowMs) {
+    if (entry) pendingSignupCodes.delete(token);
+    return { active: false, sentAtMs: null, expiresAtMs: null };
+  }
+  return {
+    active: true,
+    sentAtMs: entry.sentAtMs ?? entry.expiresAt - SIGNUP_CODE_TTL_MS,
+    expiresAtMs: entry.expiresAt,
+  };
 }
 
 export function verifyPendingSignupCode(

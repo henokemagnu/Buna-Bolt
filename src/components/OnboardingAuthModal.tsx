@@ -28,6 +28,7 @@ import {
   buildTelegramInitialDisplayName,
   clearSignupCodeCooldown,
   computeRemainingCooldownSeconds,
+  CONTACT_PROMPT_MESSAGE,
   COUNTRY_OPTIONS,
   DEFAULT_COUNTRY_NAME,
   GENDER_OPTIONS,
@@ -35,6 +36,7 @@ import {
   loadSignupCodeCooldown,
   ONBOARDING_MAX_AGE,
   ONBOARDING_MIN_AGE,
+  PHONE_SHARED_MISMATCH_MESSAGE,
   PRESET_AVATARS,
   sanitizeAvatarPhotoUrl,
   saveSignupCodeCooldown,
@@ -53,10 +55,9 @@ import {
   getTelegramMiniAppUser,
   getTelegramMiniAppWebApp,
   isSafeTelegramBotUrl,
+  requestContactOrSignupCode,
   sendTelegramSignupCode,
   setMiniAppSignedOutThisSession,
-  signInWithPhoneNumber,
-  startPhoneSignUp,
   TelegramAuthError,
   verifyTelegramSignupCode,
   type PendingTelegramRegistration,
@@ -105,6 +106,17 @@ export function OnboardingAuthModal({ onAuthenticated }: OnboardingAuthModalProp
     message: string;
     botUrl: string;
   } | null>(null);
+  const [verifyMode, setVerifyMode] = useState<'signin' | 'signup'>('signup');
+  const [contactPrompt, setContactPrompt] = useState<{
+    message: string;
+    botUrl: string;
+    phoneE164: string;
+    formatted: string;
+    mode: 'signin' | 'signup';
+  } | null>(null);
+  const [mismatchBotUrl, setMismatchBotUrl] = useState<string | null>(null);
+  const autoCheckInFlightRef = useRef(false);
+  const lastAutoCheckMsRef = useRef(0);
   const [verifiedPhoneFormatted, setVerifiedPhoneFormatted] = useState<string>('');
   const searchInputRef = useRef<HTMLInputElement | null>(null);
   const phoneInputRef = useRef<HTMLInputElement | null>(null);
@@ -201,6 +213,8 @@ export function OnboardingAuthModal({ onAuthenticated }: OnboardingAuthModalProp
     setMiniAppSignedOutThisSession(false);
     setPhoneError(null);
     setBotStartWarning(null);
+    setContactPrompt(null);
+    setMismatchBotUrl(null);
     setCountryPickerOpen(false);
     setCountrySearchQuery('');
     setStep(mode === 'signin' ? 'phone-signin' : 'phone-signup');
@@ -224,6 +238,8 @@ export function OnboardingAuthModal({ onAuthenticated }: OnboardingAuthModalProp
     setPhoneDigitsDisplay((prev) => formatSubscriberDigits(prev, tpl));
     setPhoneError(null);
     setBotStartWarning(null);
+    setContactPrompt(null);
+    setMismatchBotUrl(null);
     setCountryPickerOpen(false);
     setCountrySearchQuery('');
     window.setTimeout(() => phoneInputRef.current?.focus(), 30);
@@ -234,12 +250,17 @@ export function OnboardingAuthModal({ onAuthenticated }: OnboardingAuthModalProp
     setPhoneDigitsDisplay(formatted);
     if (phoneError) setPhoneError(null);
     if (botStartWarning) setBotStartWarning(null);
+    if (contactPrompt) setContactPrompt(null);
+    if (mismatchBotUrl) setMismatchBotUrl(null);
   };
 
   const handlePhoneSignInSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
     if (busyAction) return;
     setPhoneError(null);
+    setBotStartWarning(null);
+    setMismatchBotUrl(null);
+    setCodeError(null);
 
     const parsed = normalizeToE164Phone(phoneDigitsDisplay, selectedTemplate);
     if (!parsed.ok) {
@@ -247,23 +268,127 @@ export function OnboardingAuthModal({ onAuthenticated }: OnboardingAuthModalProp
       return;
     }
 
-    setBusyAction('signin');
+    await runRequestContactOrCode(parsed.e164, parsed.formatted, 'signin', false);
+  };
+
+  const runRequestContactOrCode = async (
+    targetE164: string,
+    targetFormatted: string,
+    mode: 'signin' | 'signup',
+    isAutoCheck = false,
+  ) => {
+    if (isAutoCheck) {
+      if (autoCheckInFlightRef.current || busyAction) return;
+      const now = Date.now();
+      if (now - lastAutoCheckMsRef.current < 1500) return;
+      autoCheckInFlightRef.current = true;
+      lastAutoCheckMsRef.current = now;
+    } else if (busyAction) {
+      return;
+    }
+
+    if (!isAutoCheck) {
+      setPhoneError(null);
+      setBotStartWarning(null);
+      setMismatchBotUrl(null);
+      setCodeError(null);
+      setProfileError(null);
+      setPhotoError(null);
+    }
+
+    setBusyAction(mode === 'signin' ? 'signin' : 'signup');
     try {
-      const result = await signInWithPhoneNumber(parsed.e164);
-      if (!result.found || !result.user || !result.account) {
-        setPhoneError(result.error || PHONE_AUTH_ERRORS.NO_ACCOUNT);
+      const result = await requestContactOrSignupCode(targetE164, mode);
+
+      if (result.status === 'NEEDS_CONTACT') {
+        setVerifyMode(result.mode);
+        setPendingReg({
+          telegramUser: result.telegramUser,
+          pendingRegistrationToken: result.pendingRegistrationToken,
+          suggestedDisplayName: '',
+          phoneNumber: result.phoneNumber,
+        });
+        setContactPrompt({
+          message: result.message || CONTACT_PROMPT_MESSAGE,
+          botUrl: isSafeTelegramBotUrl(result.botUrl)
+            ? result.botUrl
+            : TELEGRAM_BOT_VERIFY_URL,
+          phoneE164: result.phoneNumber,
+          formatted: targetFormatted,
+          mode: result.mode,
+        });
         return;
       }
-      const session = saveSessionFromUserRecord(result.account);
-      onAuthenticated(session, result.user);
-    } catch (err) {
-      setPhoneError(
-        err instanceof Error
-          ? err.message
-          : 'Unable to sign in right now. Please try again.',
+
+      // status === 'CODE_SENT' (reused bot-sent code OR freshly sent DM)
+      const nowMs = Date.now();
+      const sentAtMs = result.sentAt;
+      const expiresAtMs = result.expiresAt;
+      saveSignupCodeCooldown(result.telegramUser.telegramId, sentAtMs, expiresAtMs);
+      setCooldownExpiresAtMs(expiresAtMs);
+      setRemainingSeconds(
+        computeRemainingCooldownSeconds(expiresAtMs, nowMs) || SIGNUP_CODE_COOLDOWN_SECONDS,
       );
+      setVerifyMode(result.mode);
+      setPendingReg({
+        telegramUser: result.telegramUser,
+        pendingRegistrationToken: result.pendingRegistrationToken,
+        suggestedDisplayName: '',
+        phoneNumber: result.phoneNumber,
+      });
+      setVerifiedPhoneFormatted(targetFormatted);
+      setCodeDeliveryInfo({
+        delivered: result.delivered,
+        fallback: result.fallback,
+        sentAt: sentAtMs,
+        expiresAt: expiresAtMs,
+        cooldownSeconds: result.cooldownSeconds,
+      });
+      setContactPrompt(null);
+      setMismatchBotUrl(null);
+      setBotStartWarning(null);
+      setVerificationCodeInput('');
+      setCodeError(null);
+      setStep('verify-code');
+    } catch (err) {
+      if (err instanceof TelegramAuthError && err.errorCode === 'BOT_NOT_STARTED') {
+        setContactPrompt(null);
+        setBotStartWarning({
+          message: err.message || BOT_NOT_STARTED_MESSAGE,
+          botUrl: isSafeTelegramBotUrl(err.botUrl) ? err.botUrl : TELEGRAM_BOT_VERIFY_URL,
+        });
+        return;
+      }
+      if (
+        err instanceof TelegramAuthError &&
+        (err.errorCode === 'PHONE_MISMATCH' || err.errorCode === 'PHONE_CHAT_MISMATCH')
+      ) {
+        setContactPrompt(null);
+        setPhoneError(err.message || PHONE_SHARED_MISMATCH_MESSAGE);
+        setMismatchBotUrl(
+          isSafeTelegramBotUrl(err.botUrl) ? err.botUrl : TELEGRAM_BOT_VERIFY_URL,
+        );
+        return;
+      }
+      if (err instanceof TelegramAuthError && err.errorCode === 'NO_ACCOUNT') {
+        setContactPrompt(null);
+        setPhoneError(err.message || PHONE_AUTH_ERRORS.NO_ACCOUNT);
+        return;
+      }
+      if (!isAutoCheck) {
+        setPhoneError(
+          err instanceof Error
+            ? err.message
+            : mode === 'signin'
+              ? 'Unable to sign in right now. Please try again.'
+              : 'Unable to start Sign-Up with this phone number.',
+        );
+      }
     } finally {
       setBusyAction(null);
+      if (isAutoCheck) {
+        autoCheckInFlightRef.current = false;
+      }
     }
   };
 
@@ -272,6 +397,7 @@ export function OnboardingAuthModal({ onAuthenticated }: OnboardingAuthModalProp
     if (busyAction) return;
     setPhoneError(null);
     setBotStartWarning(null);
+    setMismatchBotUrl(null);
     setCodeError(null);
     setProfileError(null);
     setPhotoError(null);
@@ -282,65 +408,28 @@ export function OnboardingAuthModal({ onAuthenticated }: OnboardingAuthModalProp
       return;
     }
 
-    setBusyAction('signup');
-    try {
-      const started = await startPhoneSignUp(parsed.e164);
-      const nowMs = Date.now();
-      const sentAtMs = typeof started.sentAt === 'number' ? started.sentAt : nowMs;
-      const expiresAtMs =
-        typeof started.expiresAt === 'number'
-          ? started.expiresAt
-          : sentAtMs +
-            (typeof started.retryAfterSeconds === 'number'
-              ? started.retryAfterSeconds * 1000
-              : SIGNUP_CODE_COOLDOWN_MS);
-
-      saveSignupCodeCooldown(started.telegramUser.telegramId, sentAtMs, expiresAtMs);
-      setCooldownExpiresAtMs(expiresAtMs);
-      setRemainingSeconds(
-        computeRemainingCooldownSeconds(expiresAtMs, nowMs) || SIGNUP_CODE_COOLDOWN_SECONDS,
-      );
-
-      setPendingReg({
-        telegramUser: started.telegramUser,
-        pendingRegistrationToken: started.pendingRegistrationToken,
-        suggestedDisplayName: '',
-        phoneNumber: started.phoneNumber,
-      });
-      setVerifiedPhoneFormatted(parsed.formatted);
-      if (!started.rateLimited) {
-        setCodeDeliveryInfo({
-          delivered: started.delivered,
-          fallback: started.fallback,
-          fallbackReason: started.fallbackReason,
-          fallbackCode: started.fallbackCode,
-          fallbackMessage: started.fallbackMessage,
-          botApiError: started.botApiError,
-          sentAt: sentAtMs,
-          expiresAt: expiresAtMs,
-          cooldownSeconds: started.cooldownSeconds,
-        });
-      }
-      setVerificationCodeInput('');
-      setCodeError(null);
-      setStep('verify-code');
-    } catch (err) {
-      if (err instanceof TelegramAuthError && err.errorCode === 'BOT_NOT_STARTED') {
-        setBotStartWarning({
-          message: err.message || BOT_NOT_STARTED_MESSAGE,
-          botUrl: isSafeTelegramBotUrl(err.botUrl) ? err.botUrl : TELEGRAM_BOT_VERIFY_URL,
-        });
-        return;
-      }
-      setPhoneError(
-        err instanceof Error
-          ? err.message
-          : 'Unable to start Sign-Up with this phone number.',
-      );
-    } finally {
-      setBusyAction(null);
-    }
+    await runRequestContactOrCode(parsed.e164, parsed.formatted, 'signup', false);
   };
+
+  // Auto-check verification when returning from the Telegram bot (focus / visibilitychange)
+  useEffect(() => {
+    if ((step !== 'phone-signin' && step !== 'phone-signup') || !contactPrompt) return;
+    const handleReturnToApp = () => {
+      if (document.visibilityState === 'hidden') return;
+      void runRequestContactOrCode(
+        contactPrompt.phoneE164,
+        contactPrompt.formatted,
+        contactPrompt.mode,
+        true,
+      );
+    };
+    window.addEventListener('focus', handleReturnToApp);
+    document.addEventListener('visibilitychange', handleReturnToApp);
+    return () => {
+      window.removeEventListener('focus', handleReturnToApp);
+      document.removeEventListener('visibilitychange', handleReturnToApp);
+    };
+  }, [step, contactPrompt]);
 
   const handleResendSignupCode = async () => {
     if (!pendingReg || busyAction || remainingSeconds > 0) return;
@@ -417,8 +506,16 @@ export function OnboardingAuthModal({ onAuthenticated }: OnboardingAuthModalProp
 
     setBusyAction('verify-code');
     try {
-      await verifyTelegramSignupCode(pendingReg.pendingRegistrationToken, cleanCode);
-      // Pre-fill Complete Profile from Telegram user after verification succeeds
+      const verifyResult = await verifyTelegramSignupCode(
+        pendingReg.pendingRegistrationToken,
+        cleanCode,
+      );
+      if (verifyResult.mode === 'signin' && verifyResult.user && verifyResult.account) {
+        const session = saveSessionFromUserRecord(verifyResult.account);
+        onAuthenticated(session, verifyResult.user);
+        return;
+      }
+      // Pre-fill Complete Profile from Telegram user after Sign-Up verification succeeds
       const liveTgUser = getTelegramMiniAppUser() ?? miniAppUser;
       const prefilledName = buildTelegramInitialDisplayName(liveTgUser);
       const prefilledPhoto = sanitizeAvatarPhotoUrl(liveTgUser?.photo_url);
@@ -502,6 +599,8 @@ export function OnboardingAuthModal({ onAuthenticated }: OnboardingAuthModalProp
     setCountryPickerOpen(false);
     setCountrySearchQuery('');
     setBotStartWarning(null);
+    setContactPrompt(null);
+    setMismatchBotUrl(null);
     if (step === 'verify-code') {
       if (pendingReg?.pendingRegistrationToken) {
         void cancelTelegramRegistration(pendingReg.pendingRegistrationToken);
@@ -509,7 +608,7 @@ export function OnboardingAuthModal({ onAuthenticated }: OnboardingAuthModalProp
       setPendingReg(null);
       setCodeError(null);
       setVerificationCodeInput('');
-      setStep('phone-signup');
+      setStep(verifyMode === 'signin' ? 'phone-signin' : 'phone-signup');
       return;
     }
     if (step === 'complete-profile') {
@@ -859,15 +958,93 @@ export function OnboardingAuthModal({ onAuthenticated }: OnboardingAuthModalProp
                 </div>
               )}
 
-              {phoneError && (
-                <p
-                  role="alert"
-                  data-testid="auth-phone-error"
-                  className="mt-1.5 flex items-start gap-1.5 text-xs font-bold text-[#f87171] leading-snug"
+              {contactPrompt && (
+                <div
+                  role="status"
+                  data-testid="auth-request-contact-prompt"
+                  className="mt-2 rounded-2xl bg-[#1a0d05] border border-[#f59e0b]/80 p-3 space-y-2"
                 >
-                  <AlertCircle className="w-4 h-4 shrink-0 mt-0.5" />
-                  <span>{phoneError}</span>
-                </p>
+                  <div className="flex items-start gap-2 text-xs font-semibold text-[#fde68a] leading-snug">
+                    <TelegramSvgIcon className="w-4 h-4 shrink-0 mt-0.5" />
+                    <span>{contactPrompt.message}</span>
+                  </div>
+                  <div className="flex flex-col gap-2">
+                    <a
+                      href={
+                        isSafeTelegramBotUrl(contactPrompt.botUrl)
+                          ? contactPrompt.botUrl
+                          : TELEGRAM_BOT_VERIFY_URL
+                      }
+                      target="_blank"
+                      rel="noopener noreferrer"
+                      data-testid="auth-open-bot-contact-link"
+                      onClick={(e) => {
+                        if (openBotVerifyLink(contactPrompt.botUrl)) {
+                          e.preventDefault();
+                        }
+                      }}
+                      className="w-full min-h-[42px] px-3 py-2 rounded-xl bg-[#0088cc] hover:bg-[#009be6] active:scale-[0.98] text-white text-xs font-extrabold border border-[#7dd3fc]/70 flex items-center justify-center gap-1.5 cursor-pointer transition-transform"
+                    >
+                      <TelegramSvgIcon className="w-4 h-4 shrink-0" />
+                      <span>Open Bot</span>
+                      <ExternalLink className="w-3.5 h-3.5 shrink-0" />
+                    </a>
+                    <button
+                      type="button"
+                      disabled={isBusy}
+                      data-testid="auth-check-verification-btn"
+                      onClick={() =>
+                        void runRequestContactOrCode(
+                          contactPrompt.phoneE164,
+                          contactPrompt.formatted,
+                          contactPrompt.mode,
+                          false,
+                        )
+                      }
+                      className="w-full min-h-[40px] px-3 py-2 rounded-xl bg-[#381d0e] hover:bg-[#4a2612] disabled:opacity-60 border border-[#d97706]/70 text-xs font-bold text-[#fde047] flex items-center justify-center gap-1.5 cursor-pointer transition-colors"
+                    >
+                      {busyAction === 'signup' || busyAction === 'signin' ? (
+                        <>
+                          <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                          Checking...
+                        </>
+                      ) : (
+                        'Check Again / Continue'
+                      )}
+                    </button>
+                  </div>
+                </div>
+              )}
+
+              {phoneError && (
+                <div role="alert" data-testid="auth-phone-error" className="mt-1.5 space-y-2">
+                  <p className="flex items-start gap-1.5 text-xs font-bold text-[#f87171] leading-snug">
+                    <AlertCircle className="w-4 h-4 shrink-0 mt-0.5" />
+                    <span>{phoneError}</span>
+                  </p>
+                  {mismatchBotUrl && (
+                    <a
+                      href={
+                        isSafeTelegramBotUrl(mismatchBotUrl)
+                          ? mismatchBotUrl
+                          : TELEGRAM_BOT_VERIFY_URL
+                      }
+                      target="_blank"
+                      rel="noopener noreferrer"
+                      data-testid="auth-mismatch-open-bot-link"
+                      onClick={(e) => {
+                        if (openBotVerifyLink(mismatchBotUrl)) {
+                          e.preventDefault();
+                        }
+                      }}
+                      className="w-full min-h-[40px] px-3 py-2 rounded-xl bg-[#0088cc] hover:bg-[#009be6] active:scale-[0.98] text-white text-xs font-extrabold border border-[#7dd3fc]/70 flex items-center justify-center gap-1.5 cursor-pointer transition-transform"
+                    >
+                      <TelegramSvgIcon className="w-4 h-4 shrink-0" />
+                      <span>Open Bot</span>
+                      <ExternalLink className="w-3.5 h-3.5 shrink-0" />
+                    </a>
+                  )}
+                </div>
               )}
             </div>
 
@@ -877,18 +1054,11 @@ export function OnboardingAuthModal({ onAuthenticated }: OnboardingAuthModalProp
               data-testid="auth-phone-submit-btn"
               className="w-full min-h-[48px] mt-1 py-3 px-4 rounded-xl bg-[#f59e0b] hover:bg-[#fbbf24] disabled:opacity-60 active:scale-[0.98] text-[#231208] font-laser uppercase text-base leading-none border border-[#fef08a] shadow-[0_3px_0_#92400e] flex items-center justify-center gap-2 cursor-pointer transition-transform duration-150"
             >
-              {busyAction === 'signin' ? (
+              {busyAction === 'signin' || busyAction === 'signup' ? (
                 <>
                   <Loader2 className="w-4 h-4 animate-spin" />
                   Checking...
                 </>
-              ) : busyAction === 'signup' ? (
-                <>
-                  <Loader2 className="w-4 h-4 animate-spin" />
-                  Sending Code...
-                </>
-              ) : step === 'phone-signin' ? (
-                'Sign-In'
               ) : (
                 'Continue'
               )}
@@ -921,7 +1091,9 @@ export function OnboardingAuthModal({ onAuthenticated }: OnboardingAuthModalProp
               <p className="text-xs font-medium text-[#fde68a]/85 leading-relaxed">
                 {codeDeliveryInfo?.delivered
                   ? 'Enter the 6-digit verification code sent to your Buna Bolt Telegram bot inbox.'
-                  : 'Enter your 6-digit verification code to continue to profile setup.'}
+                  : verifyMode === 'signin'
+                    ? 'Enter your 6-digit verification code to sign in.'
+                    : 'Enter your 6-digit verification code to continue to profile setup.'}
               </p>
               {verifiedPhoneFormatted && (
                 <p className="text-[11px] font-semibold text-[#fcd34d]/90 tabular-nums">

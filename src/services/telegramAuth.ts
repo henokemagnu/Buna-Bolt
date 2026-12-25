@@ -1055,10 +1055,169 @@ export async function startPhoneSignUp(rawPhoneNumber: string): Promise<StartPho
   };
 }
 
+export type RequestContactOrCodeResult =
+  | {
+      status: 'CODE_SENT';
+      mode: 'signin' | 'signup';
+      reusedCode: boolean;
+      delivered: boolean;
+      fallback: boolean;
+      pendingRegistrationToken: string;
+      phoneNumber: string;
+      telegramUser: TelegramUser;
+      sentAt: number;
+      expiresAt: number;
+      cooldownSeconds: number;
+    }
+  | {
+      status: 'NEEDS_CONTACT';
+      botStarted: boolean;
+      mode: 'signin' | 'signup';
+      message: string;
+      botUrl: string;
+      pendingRegistrationToken: string;
+      phoneNumber: string;
+      telegramUser: TelegramUser;
+    };
+
+export async function requestContactOrSignupCode(
+  rawPhoneE164: string,
+  mode: 'signin' | 'signup' = 'signup',
+): Promise<RequestContactOrCodeResult> {
+  const cleanPhone = sanitizeE164Phone(rawPhoneE164);
+  if (!cleanPhone) {
+    throw new TelegramAuthError(PHONE_AUTH_ERRORS.INVALID_FORMAT);
+  }
+
+  if (mode === 'signup' && getLocalUserByPhoneNumber(cleanPhone)) {
+    throw new TelegramAuthError(PHONE_AUTH_ERRORS.DUPLICATE_ACCOUNT);
+  }
+
+  const webApp = getTelegramMiniAppWebApp();
+  const miniAppUser = getTelegramMiniAppUser();
+  if (!miniAppUser) {
+    throw new TelegramAuthError('Telegram Mini App user data is not available.');
+  }
+
+  const rawInitData = typeof webApp?.initData === 'string' ? webApp.initData.trim() : '';
+
+  const resp = await fetchWithTimeout(
+    '/api/telegram/request-code',
+    {
+      method: 'POST',
+      credentials: 'include',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        phoneE164: cleanPhone,
+        telegramId: String(miniAppUser.id),
+        initData: rawInitData,
+        mode,
+      }),
+    },
+    8000,
+  );
+
+  const data = (await resp.json().catch(() => ({}))) as {
+    ok?: boolean;
+    status?: 'CODE_SENT' | 'NEEDS_CONTACT' | 'PHONE_MISMATCH' | 'BOT_NOT_STARTED';
+    botStarted?: boolean;
+    mode?: 'signin' | 'signup';
+    reusedCode?: boolean;
+    delivered?: boolean;
+    fallback?: boolean;
+    message?: string;
+    botUrl?: string;
+    code?: string;
+    pendingRegistrationToken?: string;
+    phoneNumber?: string;
+    telegramUser?: TelegramUser;
+    sentAt?: number;
+    expiresAt?: number;
+    cooldownSeconds?: number;
+    rateLimited?: boolean;
+    retryAfterSeconds?: number;
+    error?: string;
+  };
+
+  if (!resp.ok || !data.ok) {
+    const resolvedErrorCode =
+      typeof data.code === 'string'
+        ? data.code
+        : data.status === 'PHONE_MISMATCH' || data.status === 'BOT_NOT_STARTED'
+          ? data.status
+          : undefined;
+    throw new TelegramAuthError(
+      data.error || 'Unable to verify your phone number with Telegram right now.',
+      {
+        rateLimited: Boolean(data.rateLimited || resp.status === 429),
+        retryAfterSeconds:
+          typeof data.retryAfterSeconds === 'number' ? data.retryAfterSeconds : undefined,
+        sentAt: typeof data.sentAt === 'number' ? data.sentAt : undefined,
+        expiresAt: typeof data.expiresAt === 'number' ? data.expiresAt : undefined,
+        errorCode: resolvedErrorCode,
+        botUrl: isSafeTelegramBotUrl(data.botUrl) ? data.botUrl : undefined,
+      },
+    );
+  }
+
+  if (
+    data.status === 'CODE_SENT' &&
+    data.pendingRegistrationToken &&
+    data.telegramUser
+  ) {
+    const nowMs = Date.now();
+    const sentAt = typeof data.sentAt === 'number' ? data.sentAt : nowMs;
+    const expiresAt = typeof data.expiresAt === 'number' ? data.expiresAt : sentAt + 60_000;
+    return {
+      status: 'CODE_SENT',
+      mode: data.mode === 'signin' ? 'signin' : mode,
+      reusedCode: Boolean(data.reusedCode),
+      delivered: Boolean(data.delivered),
+      fallback: Boolean(data.fallback),
+      pendingRegistrationToken: data.pendingRegistrationToken,
+      phoneNumber: data.phoneNumber || cleanPhone,
+      telegramUser: data.telegramUser,
+      sentAt,
+      expiresAt,
+      cooldownSeconds: typeof data.cooldownSeconds === 'number' ? data.cooldownSeconds : 60,
+    };
+  }
+
+  if (
+    data.status === 'NEEDS_CONTACT' &&
+    data.pendingRegistrationToken &&
+    data.telegramUser
+  ) {
+    return {
+      status: 'NEEDS_CONTACT',
+      botStarted: Boolean(data.botStarted),
+      mode: data.mode === 'signin' ? 'signin' : mode,
+      message:
+        data.message ||
+        'Tap Open Bot and press Share Phone Number in @bunaboltgame to verify your account.',
+      botUrl: isSafeTelegramBotUrl(data.botUrl)
+        ? data.botUrl
+        : 'https://t.me/bunaboltgame?start=verify',
+      pendingRegistrationToken: data.pendingRegistrationToken,
+      phoneNumber: data.phoneNumber || cleanPhone,
+      telegramUser: data.telegramUser,
+    };
+  }
+
+  throw new TelegramAuthError('Unexpected verification response from server.');
+}
+
+
 export async function verifyTelegramSignupCode(
   pendingRegistrationToken: string,
   verificationCode: string,
-): Promise<{ verified: boolean; phoneNumber?: string }> {
+): Promise<{
+  verified: boolean;
+  mode?: 'signin' | 'signup';
+  phoneNumber?: string;
+  user?: TelegramUser;
+  account?: BunaBoltUserRecord;
+}> {
   const token = pendingRegistrationToken.trim();
   const code = verificationCode.trim();
   const resp = await fetchWithTimeout(
@@ -1075,7 +1234,10 @@ export async function verifyTelegramSignupCode(
   const data = (await resp.json().catch(() => ({}))) as {
     ok?: boolean;
     verified?: boolean;
+    mode?: 'signin' | 'signup';
     phoneNumber?: string;
+    user?: TelegramUser;
+    account?: BunaBoltUserRecord;
     error?: string;
     codeReason?: string;
   };
@@ -1087,9 +1249,16 @@ export async function verifyTelegramSignupCode(
     );
   }
 
+  if (data.mode === 'signin' && data.account) {
+    saveLocalUserRecord(data.account);
+  }
+
   return {
     verified: true,
+    ...(data.mode === 'signin' || data.mode === 'signup' ? { mode: data.mode } : {}),
     ...(typeof data.phoneNumber === 'string' ? { phoneNumber: data.phoneNumber } : {}),
+    ...(data.user ? { user: data.user } : {}),
+    ...(data.account ? { account: data.account } : {}),
   };
 }
 
