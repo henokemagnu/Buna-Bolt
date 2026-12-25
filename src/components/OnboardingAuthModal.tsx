@@ -51,6 +51,7 @@ import {
 } from '../services/profileHelpers';
 import {
   cancelTelegramRegistration,
+  checkTelegramVerificationStatus,
   completeTelegramAccountCreation,
   getTelegramMiniAppUser,
   getTelegramMiniAppWebApp,
@@ -411,25 +412,136 @@ export function OnboardingAuthModal({ onAuthenticated }: OnboardingAuthModalProp
     await runRequestContactOrCode(parsed.e164, parsed.formatted, 'signup', false);
   };
 
-  // Auto-check verification when returning from the Telegram bot (focus / visibilitychange)
+  const pollVerificationStatus = async (
+    targetFormatted: string,
+    fallbackToken: string | null,
+    isManual = false,
+  ) => {
+    if (autoCheckInFlightRef.current) return;
+    if (!isManual) {
+      const now = Date.now();
+      if (now - lastAutoCheckMsRef.current < 1500) return;
+      lastAutoCheckMsRef.current = now;
+    } else if (busyAction) {
+      return;
+    }
+
+    autoCheckInFlightRef.current = true;
+    if (isManual) {
+      setPhoneError(null);
+      setBotStartWarning(null);
+      setMismatchBotUrl(null);
+      setBusyAction(verifyMode === 'signin' ? 'signin' : 'signup');
+    }
+
+    try {
+      const statusRes = await checkTelegramVerificationStatus();
+      if (statusRes.status === 'CODE_SENT') {
+        const tokenToUse = statusRes.pendingRegistrationToken || fallbackToken;
+        if (tokenToUse) {
+          const nowMs = Date.now();
+          saveSignupCodeCooldown(
+            statusRes.telegramUser.telegramId,
+            statusRes.sentAt,
+            statusRes.expiresAt,
+          );
+          setCooldownExpiresAtMs(statusRes.expiresAt);
+          setRemainingSeconds(
+            computeRemainingCooldownSeconds(statusRes.expiresAt, nowMs) ||
+              SIGNUP_CODE_COOLDOWN_SECONDS,
+          );
+          setVerifyMode(statusRes.mode);
+          setPendingReg({
+            telegramUser: statusRes.telegramUser,
+            pendingRegistrationToken: tokenToUse,
+            suggestedDisplayName: '',
+            phoneNumber: statusRes.phoneNumber,
+          });
+          setVerifiedPhoneFormatted(targetFormatted);
+          setCodeDeliveryInfo({
+            delivered: statusRes.delivered,
+            fallback: statusRes.fallback,
+            sentAt: statusRes.sentAt,
+            expiresAt: statusRes.expiresAt,
+            cooldownSeconds: statusRes.cooldownSeconds,
+          });
+          setContactPrompt(null);
+          setMismatchBotUrl(null);
+          setBotStartWarning(null);
+          setVerificationCodeInput('');
+          setCodeError(null);
+          setStep('verify-code');
+          return;
+        }
+      }
+
+      if (statusRes.status === 'PHONE_MISMATCH') {
+        setContactPrompt(null);
+        setPhoneError(statusRes.error || PHONE_SHARED_MISMATCH_MESSAGE);
+        setMismatchBotUrl(
+          isSafeTelegramBotUrl(statusRes.botUrl) ? statusRes.botUrl : TELEGRAM_BOT_VERIFY_URL,
+        );
+        return;
+      }
+
+      if (isManual && contactPrompt) {
+        // Fallback: if user tapped Check Now manually and no OTP is active yet, re-run request-code
+        setBusyAction(null);
+        autoCheckInFlightRef.current = false;
+        await runRequestContactOrCode(
+          contactPrompt.phoneE164,
+          contactPrompt.formatted,
+          contactPrompt.mode,
+          false,
+        );
+      }
+    } catch (err) {
+      if (isManual) {
+        setPhoneError(
+          err instanceof Error
+            ? err.message
+            : 'Unable to check verification status right now.',
+        );
+      }
+    } finally {
+      if (isManual) {
+        setBusyAction(null);
+      }
+      autoCheckInFlightRef.current = false;
+    }
+  };
+
+  // Poll every 2.5s (up to 2 minutes) and on refocus while waiting in NEEDS_CONTACT
   useEffect(() => {
     if ((step !== 'phone-signin' && step !== 'phone-signup') || !contactPrompt) return;
+
+    const pollStartedAtMs = Date.now();
+    const MAX_POLL_DURATION_MS = 2 * 60 * 1000;
+    const POLL_INTERVAL_MS = 2500;
+    const fallbackToken = pendingReg?.pendingRegistrationToken ?? null;
+
+    const intervalId = window.setInterval(() => {
+      if (Date.now() - pollStartedAtMs >= MAX_POLL_DURATION_MS) {
+        window.clearInterval(intervalId);
+        return;
+      }
+      if (document.visibilityState === 'hidden') return;
+      void pollVerificationStatus(contactPrompt.formatted, fallbackToken, false);
+    }, POLL_INTERVAL_MS);
+
     const handleReturnToApp = () => {
       if (document.visibilityState === 'hidden') return;
-      void runRequestContactOrCode(
-        contactPrompt.phoneE164,
-        contactPrompt.formatted,
-        contactPrompt.mode,
-        true,
-      );
+      void pollVerificationStatus(contactPrompt.formatted, fallbackToken, false);
     };
+
     window.addEventListener('focus', handleReturnToApp);
     document.addEventListener('visibilitychange', handleReturnToApp);
     return () => {
+      window.clearInterval(intervalId);
       window.removeEventListener('focus', handleReturnToApp);
       document.removeEventListener('visibilitychange', handleReturnToApp);
     };
-  }, [step, contactPrompt]);
+  }, [step, contactPrompt, pendingReg?.pendingRegistrationToken]);
 
   const handleResendSignupCode = async () => {
     if (!pendingReg || busyAction || remainingSeconds > 0) return;
@@ -994,11 +1106,10 @@ export function OnboardingAuthModal({ onAuthenticated }: OnboardingAuthModalProp
                       disabled={isBusy}
                       data-testid="auth-check-verification-btn"
                       onClick={() =>
-                        void runRequestContactOrCode(
-                          contactPrompt.phoneE164,
+                        void pollVerificationStatus(
                           contactPrompt.formatted,
-                          contactPrompt.mode,
-                          false,
+                          pendingReg?.pendingRegistrationToken ?? null,
+                          true,
                         )
                       }
                       className="w-full min-h-[40px] px-3 py-2 rounded-xl bg-[#381d0e] hover:bg-[#4a2612] disabled:opacity-60 border border-[#d97706]/70 text-xs font-bold text-[#fde047] flex items-center justify-center gap-1.5 cursor-pointer transition-colors"
@@ -1009,7 +1120,7 @@ export function OnboardingAuthModal({ onAuthenticated }: OnboardingAuthModalProp
                           Checking...
                         </>
                       ) : (
-                        'Check Again / Continue'
+                        'I Shared It — Check Now'
                       )}
                     </button>
                   </div>

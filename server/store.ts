@@ -77,6 +77,34 @@ export interface BotChatRecord {
   startedAt: string;
 }
 
+export type PhoneVerificationSource = 'contact_share' | 'dm_text' | 'miniapp_continue';
+
+export interface TelegramPhoneVerificationRecord {
+  telegramUserId: string;
+  chatId: string;
+  username?: string;
+  phoneE164: string | null;
+  source: PhoneVerificationSource;
+  isVerifiedSelfShare: boolean;
+  verifiedAt: string | null;
+  pendingFlow: 'signin' | 'signup' | null;
+  pendingPhoneE164: string | null;
+  mismatchWarning?: string | null;
+  mismatchSharedLast4?: string | null;
+  mismatchEnteredE164?: string | null;
+  updatedAt: string;
+}
+
+export interface OtpCodeRecord {
+  telegramUserId: string;
+  codeHash: string;
+  phoneE164: string;
+  expiresAt: number;
+  lastSentAt: number;
+  attempts: number;
+  consumedAt: number | null;
+}
+
 interface StoreData {
   users?: Record<string, BunaBoltUserRecord>;
   profiles: Record<string, PlayerProfile>;
@@ -85,6 +113,9 @@ interface StoreData {
   processedChargeIds?: Record<string, string>;
   phoneToChat?: Record<string, PhoneToChatRecord>;
   botChats?: Record<string, BotChatRecord>;
+  telegramPhoneVerifications?: Record<string, TelegramPhoneVerificationRecord>;
+  otpCodes?: Record<string, OtpCodeRecord>;
+  processedWebhookUpdates?: number[];
 }
 
 const globalStore = globalThis as typeof globalThis & {
@@ -207,6 +238,15 @@ function getStore(): StoreData {
               : {},
           botChats:
             parsed.botChats && typeof parsed.botChats === 'object' ? parsed.botChats : {},
+          telegramPhoneVerifications:
+            parsed.telegramPhoneVerifications && typeof parsed.telegramPhoneVerifications === 'object'
+              ? parsed.telegramPhoneVerifications
+              : {},
+          otpCodes:
+            parsed.otpCodes && typeof parsed.otpCodes === 'object' ? parsed.otpCodes : {},
+          processedWebhookUpdates: Array.isArray(parsed.processedWebhookUpdates)
+            ? parsed.processedWebhookUpdates.filter((id): id is number => typeof id === 'number' && Number.isFinite(id)).slice(-500)
+            : [],
         };
       } else {
         globalStore.__bunaBoltStore = {
@@ -217,6 +257,9 @@ function getStore(): StoreData {
           processedChargeIds: {},
           phoneToChat: {},
           botChats: {},
+          telegramPhoneVerifications: {},
+          otpCodes: {},
+          processedWebhookUpdates: [],
         };
       }
     } catch {
@@ -228,6 +271,9 @@ function getStore(): StoreData {
         processedChargeIds: {},
         phoneToChat: {},
         botChats: {},
+        telegramPhoneVerifications: {},
+        otpCodes: {},
+        processedWebhookUpdates: [],
       };
     }
   }
@@ -239,12 +285,18 @@ function getStore(): StoreData {
     processedChargeIds: {},
     phoneToChat: {},
     botChats: {},
+    telegramPhoneVerifications: {},
+    otpCodes: {},
+    processedWebhookUpdates: [],
   });
   store.users ??= {};
   store.shopOrders ??= {};
   store.processedChargeIds ??= {};
   store.phoneToChat ??= {};
   store.botChats ??= {};
+  store.telegramPhoneVerifications ??= {};
+  store.otpCodes ??= {};
+  store.processedWebhookUpdates ??= [];
   return store;
 }
 
@@ -401,10 +453,219 @@ export function deletePhoneToChatByTelegramId(telegramId: string): boolean {
     delete store.botChats[cleanId];
     mutated = true;
   }
+  if (store.telegramPhoneVerifications?.[cleanId]) {
+    delete store.telegramPhoneVerifications[cleanId];
+    mutated = true;
+  }
+  if (store.otpCodes?.[cleanId]) {
+    delete store.otpCodes[cleanId];
+    mutated = true;
+  }
   if (mutated) {
     persistStore();
   }
   return mutated;
+}
+
+const MAX_PROCESSED_WEBHOOK_UPDATES = 500;
+
+export function getTelegramPhoneVerification(
+  telegramUserId: string | number,
+): TelegramPhoneVerificationRecord | null {
+  const cleanId = String(telegramUserId ?? '').trim();
+  if (!cleanId) return null;
+  const rec = getStore().telegramPhoneVerifications?.[cleanId];
+  return rec ? { ...rec } : null;
+}
+
+export function findTelegramPhoneVerificationByPhone(
+  phoneE164: string,
+): TelegramPhoneVerificationRecord | null {
+  const normalized = sanitizeE164Phone(phoneE164);
+  if (!normalized) return null;
+  const entries = getStore().telegramPhoneVerifications ?? {};
+  for (const rec of Object.values(entries)) {
+    if (rec?.isVerifiedSelfShare && rec.phoneE164 === normalized) {
+      return { ...rec };
+    }
+  }
+  return null;
+}
+
+export function upsertTelegramPhoneVerification(input: {
+  telegramUserId: string | number;
+  chatId?: string | number | null;
+  username?: string | null;
+  phoneE164?: string | null;
+  source?: PhoneVerificationSource;
+  isVerifiedSelfShare?: boolean;
+  verifiedAt?: string | null;
+  pendingFlow?: 'signin' | 'signup' | null;
+  pendingPhoneE164?: string | null;
+  mismatchWarning?: string | null;
+  mismatchSharedLast4?: string | null;
+  mismatchEnteredE164?: string | null;
+}): TelegramPhoneVerificationRecord | null {
+  const telegramUserId = String(input.telegramUserId ?? '').trim();
+  if (!/^\d{1,30}$/.test(telegramUserId)) return null;
+
+  const store = getStore();
+  store.telegramPhoneVerifications ??= {};
+  store.phoneToChat ??= {};
+  store.botChats ??= {};
+
+  const existing = store.telegramPhoneVerifications[telegramUserId];
+  const nowIso = new Date().toISOString();
+
+  const rawChatId =
+    input.chatId !== undefined && input.chatId !== null
+      ? String(input.chatId).trim()
+      : existing?.chatId || store.botChats[telegramUserId]?.chatId || telegramUserId;
+  const chatId = /^-?\d{1,30}$/.test(rawChatId) ? rawChatId : telegramUserId;
+
+  const nextIsVerified =
+    input.isVerifiedSelfShare !== undefined
+      ? Boolean(input.isVerifiedSelfShare)
+      : Boolean(existing?.isVerifiedSelfShare);
+  const nextPhoneE164 =
+    input.phoneE164 !== undefined
+      ? input.phoneE164
+        ? sanitizeE164Phone(input.phoneE164)
+        : null
+      : existing?.phoneE164 ?? null;
+  const nextVerifiedAt =
+    input.verifiedAt !== undefined
+      ? input.verifiedAt
+      : nextIsVerified
+        ? existing?.verifiedAt || nowIso
+        : existing?.verifiedAt ?? null;
+  const nextUsername =
+    input.username !== undefined
+      ? typeof input.username === 'string' && input.username.trim()
+        ? input.username.trim()
+        : undefined
+      : existing?.username;
+
+  const record: TelegramPhoneVerificationRecord = {
+    telegramUserId,
+    chatId,
+    ...(nextUsername ? { username: nextUsername } : {}),
+    phoneE164: nextPhoneE164,
+    source: input.source ?? existing?.source ?? 'miniapp_continue',
+    isVerifiedSelfShare: nextIsVerified,
+    verifiedAt: nextVerifiedAt,
+    pendingFlow: input.pendingFlow !== undefined ? input.pendingFlow : existing?.pendingFlow ?? null,
+    pendingPhoneE164:
+      input.pendingPhoneE164 !== undefined
+        ? input.pendingPhoneE164
+          ? sanitizeE164Phone(input.pendingPhoneE164)
+          : null
+        : existing?.pendingPhoneE164 ?? null,
+    mismatchWarning:
+      input.mismatchWarning !== undefined
+        ? input.mismatchWarning
+        : existing?.mismatchWarning ?? null,
+    mismatchSharedLast4:
+      input.mismatchSharedLast4 !== undefined
+        ? input.mismatchSharedLast4
+        : existing?.mismatchSharedLast4 ?? null,
+    mismatchEnteredE164:
+      input.mismatchEnteredE164 !== undefined
+        ? input.mismatchEnteredE164
+        : existing?.mismatchEnteredE164 ?? null,
+    updatedAt: nowIso,
+  };
+
+  store.telegramPhoneVerifications[telegramUserId] = record;
+
+  // Keep phoneToChat and botChats synchronized when a self-shared contact is verified
+  if (record.isVerifiedSelfShare && record.phoneE164) {
+    for (const [phoneKey, entry] of Object.entries(store.phoneToChat)) {
+      if (entry?.telegramId === telegramUserId && phoneKey !== record.phoneE164) {
+        delete store.phoneToChat[phoneKey];
+      }
+    }
+    const existingBotStart = store.botChats[telegramUserId];
+    const startedAt = existingBotStart?.startedAt || record.verifiedAt || nowIso;
+    store.phoneToChat[record.phoneE164] = {
+      phoneE164: record.phoneE164,
+      chatId: record.chatId,
+      telegramId: telegramUserId,
+      startedAt,
+      verifiedAt: record.verifiedAt || nowIso,
+    };
+    store.botChats[telegramUserId] = {
+      chatId: record.chatId,
+      telegramId: telegramUserId,
+      startedAt,
+    };
+  } else if (input.chatId !== undefined && input.chatId !== null && /^-?\d{1,30}$/.test(chatId)) {
+    const existingBotStart = store.botChats[telegramUserId];
+    store.botChats[telegramUserId] = {
+      chatId,
+      telegramId: telegramUserId,
+      startedAt: existingBotStart?.startedAt || nowIso,
+    };
+  }
+
+  persistStore();
+  return { ...record };
+}
+
+export function deleteTelegramPhoneVerification(telegramUserId: string | number): boolean {
+  const cleanId = String(telegramUserId ?? '').trim();
+  if (!cleanId) return false;
+  const store = getStore();
+  if (!store.telegramPhoneVerifications?.[cleanId]) return false;
+  delete store.telegramPhoneVerifications[cleanId];
+  persistStore();
+  return true;
+}
+
+export function saveOtpCodeRecord(record: OtpCodeRecord): OtpCodeRecord {
+  const store = getStore();
+  store.otpCodes ??= {};
+  store.otpCodes[record.telegramUserId] = { ...record };
+  persistStore();
+  return { ...record };
+}
+
+export function getOtpCodeRecord(telegramUserId: string | number): OtpCodeRecord | null {
+  const cleanId = String(telegramUserId ?? '').trim();
+  if (!cleanId) return null;
+  const rec = getStore().otpCodes?.[cleanId];
+  return rec ? { ...rec } : null;
+}
+
+export function deleteOtpCodeRecord(telegramUserId: string | number): boolean {
+  const cleanId = String(telegramUserId ?? '').trim();
+  if (!cleanId) return false;
+  const store = getStore();
+  if (!store.otpCodes?.[cleanId]) return false;
+  delete store.otpCodes[cleanId];
+  persistStore();
+  return true;
+}
+
+export function hasProcessedWebhookUpdate(updateId: number): boolean {
+  if (!Number.isFinite(updateId)) return false;
+  const list = getStore().processedWebhookUpdates ?? [];
+  return list.includes(updateId);
+}
+
+export function markWebhookUpdateProcessed(updateId: number): void {
+  if (!Number.isFinite(updateId)) return;
+  const store = getStore();
+  store.processedWebhookUpdates ??= [];
+  if (!store.processedWebhookUpdates.includes(updateId)) {
+    store.processedWebhookUpdates.push(updateId);
+    if (store.processedWebhookUpdates.length > MAX_PROCESSED_WEBHOOK_UPDATES) {
+      store.processedWebhookUpdates = store.processedWebhookUpdates.slice(
+        -MAX_PROCESSED_WEBHOOK_UPDATES,
+      );
+    }
+    persistStore();
+  }
 }
 
 export function createServerUserAccount(input: {
@@ -695,6 +956,16 @@ export function deleteServerAccountCompletely(telegramId: string, uid?: string):
 
   if (cleanTgId && store.botChats?.[cleanTgId]) {
     delete store.botChats[cleanTgId];
+    mutated = true;
+  }
+
+  if (cleanTgId && store.telegramPhoneVerifications?.[cleanTgId]) {
+    delete store.telegramPhoneVerifications[cleanTgId];
+    mutated = true;
+  }
+
+  if (cleanTgId && store.otpCodes?.[cleanTgId]) {
+    delete store.otpCodes[cleanTgId];
     mutated = true;
   }
 

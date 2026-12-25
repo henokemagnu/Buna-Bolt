@@ -1208,6 +1208,130 @@ export async function requestContactOrSignupCode(
 }
 
 
+export type TelegramVerificationStatusResult =
+  | {
+      status: 'CODE_SENT';
+      mode: 'signin' | 'signup';
+      delivered: boolean;
+      fallback: boolean;
+      pendingRegistrationToken: string | null;
+      phoneNumber: string;
+      telegramUser: TelegramUser;
+      sentAt: number;
+      expiresAt: number;
+      cooldownSeconds: number;
+    }
+  | {
+      status: 'PHONE_MISMATCH';
+      mode: 'signin' | 'signup';
+      error: string;
+      expectedLast4?: string;
+      botUrl: string;
+    }
+  | {
+      status: 'NEEDS_CONTACT';
+      mode: 'signin' | 'signup';
+      isVerifiedSelfShare: boolean;
+      pendingPhoneE164: string | null;
+      botUrl: string;
+    };
+
+export async function checkTelegramVerificationStatus(): Promise<TelegramVerificationStatusResult> {
+  const webApp = getTelegramMiniAppWebApp();
+  const rawInitData = typeof webApp?.initData === 'string' ? webApp.initData.trim() : '';
+  if (!rawInitData) {
+    throw new TelegramAuthError('Signed Telegram initData is required.');
+  }
+
+  const resp = await fetchWithTimeout(
+    '/api/telegram/verification-status',
+    {
+      method: 'GET',
+      credentials: 'include',
+      headers: {
+        'X-Telegram-Init-Data': rawInitData,
+      },
+    },
+    6000,
+  );
+
+  const data = (await resp.json().catch(() => ({}))) as {
+    ok?: boolean;
+    status?: 'CODE_SENT' | 'PHONE_MISMATCH' | 'NEEDS_CONTACT';
+    mode?: 'signin' | 'signup';
+    delivered?: boolean;
+    fallback?: boolean;
+    pendingRegistrationToken?: string | null;
+    phoneNumber?: string;
+    telegramUser?: TelegramUser;
+    sentAt?: number;
+    expiresAt?: number;
+    cooldownSec?: number;
+    cooldownSeconds?: number;
+    error?: string;
+    expectedLast4?: string;
+    botUrl?: string;
+    isVerifiedSelfShare?: boolean;
+    pendingPhoneE164?: string | null;
+  };
+
+  if (!resp.ok || !data.ok) {
+    throw new TelegramAuthError(
+      data.error || 'Unable to check verification status right now.',
+      { errorCode: resp.status === 401 ? 'INVALID_INIT_DATA' : undefined },
+    );
+  }
+
+  const safeBotUrl = isSafeTelegramBotUrl(data.botUrl)
+    ? data.botUrl
+    : 'https://t.me/bunaboltgame?start=verify';
+  const mode: 'signin' | 'signup' = data.mode === 'signin' ? 'signin' : 'signup';
+
+  if (data.status === 'CODE_SENT' && data.telegramUser && data.phoneNumber) {
+    const nowMs = Date.now();
+    const sentAt = typeof data.sentAt === 'number' ? data.sentAt : nowMs;
+    const expiresAt = typeof data.expiresAt === 'number' ? data.expiresAt : sentAt + 60_000;
+    return {
+      status: 'CODE_SENT',
+      mode,
+      delivered: Boolean(data.delivered),
+      fallback: Boolean(data.fallback),
+      pendingRegistrationToken:
+        typeof data.pendingRegistrationToken === 'string' ? data.pendingRegistrationToken : null,
+      phoneNumber: data.phoneNumber,
+      telegramUser: data.telegramUser,
+      sentAt,
+      expiresAt,
+      cooldownSeconds:
+        typeof data.cooldownSeconds === 'number'
+          ? data.cooldownSeconds
+          : typeof data.cooldownSec === 'number'
+            ? data.cooldownSec
+            : 60,
+    };
+  }
+
+  if (data.status === 'PHONE_MISMATCH') {
+    return {
+      status: 'PHONE_MISMATCH',
+      mode,
+      error:
+        data.error ||
+        'This number does not match the phone number you shared with @bunaboltgame.',
+      ...(typeof data.expectedLast4 === 'string' ? { expectedLast4: data.expectedLast4 } : {}),
+      botUrl: safeBotUrl,
+    };
+  }
+
+  return {
+    status: 'NEEDS_CONTACT',
+    mode,
+    isVerifiedSelfShare: Boolean(data.isVerifiedSelfShare),
+    pendingPhoneE164: typeof data.pendingPhoneE164 === 'string' ? data.pendingPhoneE164 : null,
+    botUrl: safeBotUrl,
+  };
+}
+
 export async function verifyTelegramSignupCode(
   pendingRegistrationToken: string,
   verificationCode: string,
@@ -1221,7 +1345,7 @@ export async function verifyTelegramSignupCode(
   const token = pendingRegistrationToken.trim();
   const code = verificationCode.trim();
   const resp = await fetchWithTimeout(
-    '/api/telegram/verify-signup-code',
+    '/api/telegram/verify-code',
     {
       method: 'POST',
       credentials: 'include',

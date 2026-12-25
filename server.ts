@@ -39,12 +39,16 @@ import {
   fulfillShopOrder,
   getBotChatStart,
   getOrInitServerProfile,
+  getOtpCodeRecord,
   getPhoneToChatMapping,
   getPhoneToChatMappingByTelegramId,
   getShopOrder,
+  getTelegramPhoneVerification,
+  hasProcessedWebhookUpdate,
   linkPhoneToTelegramChat,
   listServerLeaderboard,
   markShopOrderFailed,
+  markWebhookUpdateProcessed,
   mergeLeaderboardEntries,
   NameChangeCooldownError,
   recordBotChatStart,
@@ -53,7 +57,17 @@ import {
   setShopOrderInvoiceUrl,
   submitServerLeaderboardRun,
   updateServerUserAccount,
+  upsertTelegramPhoneVerification,
 } from './server/store.ts';
+import {
+  getActiveOtpMeta,
+  issueAndSendOtp,
+  looksLikePhoneNumber,
+  normalizePhoneToE164,
+  OTP_RESEND_COOLDOWN_SECONDS,
+  verifyStoredOtp,
+  type OtpIssueReason,
+} from './server/telegram/phoneVerification.ts';
 import { getShopPackageById, SHOP_PACKAGES } from './src/game/shop.ts';
 import type { LeaderboardEntry, RunnerId } from './src/game/types.ts';
 import {
@@ -458,6 +472,7 @@ async function deliverStrictSignupCode(params: {
   phoneE164: string;
   telegramId: string;
   botToken: string;
+  reason?: OtpIssueReason;
 }): Promise<
   | {
       ok: true;
@@ -471,6 +486,8 @@ async function deliverStrictSignupCode(params: {
       code: string;
       error: string;
       botUrl?: string;
+      rateLimited?: boolean;
+      retryAfterSeconds?: number;
     }
 > {
   const match = verifyPhoneToBotChatMatch({
@@ -481,15 +498,16 @@ async function deliverStrictSignupCode(params: {
     return match;
   }
 
-  const code = generateSignupVerificationCode();
-  const delivery = await sendTelegramBotVerificationCode({
+  const delivery = await issueAndSendOtp({
+    telegramUserId: params.telegramId,
     chatId: match.chatId,
-    code,
+    phoneE164: params.phoneE164,
+    reason: params.reason ?? 'initial_request',
     botToken: params.botToken,
   });
 
-  if (!delivery.delivered) {
-    if (delivery.botNotStarted) {
+  if (!delivery.ok) {
+    if (delivery.reason === 'BOT_NOT_STARTED') {
       return {
         ok: false,
         status: 403,
@@ -498,23 +516,33 @@ async function deliverStrictSignupCode(params: {
         botUrl: TELEGRAM_BOT_VERIFY_URL,
       };
     }
+    if (delivery.reason === 'RATE_LIMITED') {
+      return {
+        ok: false,
+        status: 429,
+        code: 'COOLDOWN_ACTIVE',
+        rateLimited: true,
+        retryAfterSeconds: delivery.retryAfter ?? OTP_RESEND_COOLDOWN_SECONDS,
+        error:
+          delivery.error ||
+          `Please wait ${delivery.retryAfter ?? OTP_RESEND_COOLDOWN_SECONDS}s before requesting another code.`,
+      };
+    }
     return {
       ok: false,
       status: 502,
-      code: 'BOT_API_ERROR',
+      code: delivery.reason,
       error:
-        delivery.botApiError ||
+        delivery.error ||
         'Unable to send verification code via Telegram right now. Please try again.',
     };
   }
 
-  // Only start the 60-second cooldown once Telegram confirms the DM was delivered
-  const issued = issuePendingSignupCode(params.pendingRegistrationToken, params.telegramId, code);
   return {
     ok: true,
-    sentAt: issued.sentAtMs,
-    expiresAt: issued.expiresAtMs,
-    cooldownSeconds: SIGNUP_CODE_COOLDOWN_SECONDS,
+    sentAt: delivery.sentAt,
+    expiresAt: delivery.expiresAt,
+    cooldownSeconds: delivery.cooldownSec,
   };
 }
 
@@ -601,15 +629,20 @@ app.post('/api/telegram/send-signup-code', async (req, res) => {
     return;
   }
 
-  const cooldown = getSignupCodeCooldownStatus(verifiedUser.telegramId);
-  if (cooldown.active) {
+  const existingOtp = getOtpCodeRecord(verifiedUser.telegramId);
+  const nowMs = Date.now();
+  if (existingOtp && nowMs - existingOtp.lastSentAt < OTP_RESEND_COOLDOWN_SECONDS * 1000) {
+    const retryAfterSeconds = Math.max(
+      1,
+      Math.ceil((OTP_RESEND_COOLDOWN_SECONDS * 1000 - (nowMs - existingOtp.lastSentAt)) / 1000),
+    );
     res.status(429).json({
       ok: false,
       rateLimited: true,
-      retryAfterSeconds: cooldown.remainingSeconds,
-      sentAt: cooldown.sentAtMs,
-      expiresAt: cooldown.expiresAtMs,
-      error: `Please wait ${cooldown.remainingSeconds}s before requesting another 6-digit code.`,
+      retryAfterSeconds,
+      sentAt: existingOtp.lastSentAt,
+      expiresAt: existingOtp.expiresAt,
+      error: `Please wait ${retryAfterSeconds}s before requesting another 6-digit code.`,
     });
     return;
   }
@@ -619,12 +652,15 @@ app.post('/api/telegram/send-signup-code', async (req, res) => {
     phoneE164: resolvedPhone,
     telegramId: verifiedUser.telegramId,
     botToken,
+    reason: 'resend',
   });
 
   if (!sent.ok) {
     res.status(sent.status).json({
       ok: false,
       code: sent.code,
+      ...(sent.rateLimited ? { rateLimited: true } : {}),
+      ...(sent.retryAfterSeconds ? { retryAfterSeconds: sent.retryAfterSeconds } : {}),
       error: sent.error,
       ...(sent.botUrl ? { botUrl: sent.botUrl } : {}),
     });
@@ -703,7 +739,7 @@ const handleTelegramRequestCode: express.RequestHandler = async (req, res) => {
     return;
   }
 
-  const cleanPhone = sanitizeE164Phone(body.phoneE164 ?? body.phoneNumber);
+  const cleanPhone = normalizePhoneToE164(body.phoneE164 ?? body.phoneNumber);
   if (!cleanPhone) {
     res.status(400).json({
       ok: false,
@@ -754,6 +790,23 @@ const handleTelegramRequestCode: express.RequestHandler = async (req, res) => {
     }
   }
 
+  // Persist pending flow + phone on telegram_phone_verifications and clear stale mismatch flags
+  const existingVerification = getTelegramPhoneVerification(verifiedUser.telegramId);
+  const knownChatId =
+    existingVerification?.chatId ||
+    getBotChatStart(verifiedUser.telegramId)?.chatId ||
+    verifiedUser.telegramId;
+  upsertTelegramPhoneVerification({
+    telegramUserId: verifiedUser.telegramId,
+    chatId: knownChatId,
+    username: verifiedUser.username,
+    pendingFlow: mode,
+    pendingPhoneE164: cleanPhone,
+    mismatchWarning: null,
+    mismatchSharedLast4: null,
+    mismatchEnteredE164: null,
+  });
+
   // Ensure a pending verification token exists and is tied to this exact phoneE164 and flow mode
   const pending = findPendingRegistrationByTelegramId(verifiedUser.telegramId);
   let pendingToken: string;
@@ -773,13 +826,17 @@ const handleTelegramRequestCode: express.RequestHandler = async (req, res) => {
   }
 
   const phoneMapping = getPhoneToChatMapping(cleanPhone);
+  const userVerification = getTelegramPhoneVerification(verifiedUser.telegramId);
   const userMapping = getPhoneToChatMappingByTelegramId(verifiedUser.telegramId);
+  const verifiedSelfPhone =
+    userVerification?.isVerifiedSelfShare && userVerification.phoneE164
+      ? userVerification.phoneE164
+      : userMapping?.phoneE164 ?? null;
 
-  // CASE A (match): Exact verified phone_to_chat record for this Telegram user
-  if (phoneMapping && phoneMapping.telegramId === verifiedUser.telegramId) {
-    // Reuse an active 6-digit code already sent by the bot webhook without sending a duplicate DM
-    const activeCode = getActivePendingSignupCodeMeta(pendingToken);
-    if (activeCode.active && activeCode.sentAtMs !== null && activeCode.expiresAtMs !== null) {
+  // CASE A (match): Already verified self-shared phone matches entered phoneE164
+  if (verifiedSelfPhone === cleanPhone) {
+    const activeOtp = getActiveOtpMeta(verifiedUser.telegramId, cleanPhone);
+    if (activeOtp.active && activeOtp.sentAt !== null && activeOtp.expiresAt !== null) {
       res.json({
         ok: true,
         status: 'CODE_SENT',
@@ -790,23 +847,10 @@ const handleTelegramRequestCode: express.RequestHandler = async (req, res) => {
         pendingRegistrationToken: pendingToken,
         phoneNumber: cleanPhone,
         telegramUser: verifiedUser,
-        sentAt: activeCode.sentAtMs,
-        expiresAt: activeCode.expiresAtMs,
-        cooldownSeconds: SIGNUP_CODE_COOLDOWN_SECONDS,
-      });
-      return;
-    }
-
-    const cooldown = getSignupCodeCooldownStatus(verifiedUser.telegramId);
-    if (cooldown.active) {
-      res.status(429).json({
-        ok: false,
-        code: 'COOLDOWN_ACTIVE',
-        rateLimited: true,
-        retryAfterSeconds: cooldown.remainingSeconds,
-        sentAt: cooldown.sentAtMs,
-        expiresAt: cooldown.expiresAtMs,
-        error: `Please wait ${cooldown.remainingSeconds}s before requesting another code.`,
+        sentAt: activeOtp.sentAt,
+        expiresAt: activeOtp.expiresAt,
+        cooldownSec: OTP_RESEND_COOLDOWN_SECONDS,
+        cooldownSeconds: OTP_RESEND_COOLDOWN_SECONDS,
       });
       return;
     }
@@ -816,6 +860,7 @@ const handleTelegramRequestCode: express.RequestHandler = async (req, res) => {
       phoneE164: cleanPhone,
       telegramId: verifiedUser.telegramId,
       botToken,
+      reason: 'initial_request',
     });
     if (!sent.ok) {
       res.status(sent.status).json({
@@ -823,6 +868,8 @@ const handleTelegramRequestCode: express.RequestHandler = async (req, res) => {
         ...(sent.code === 'BOT_NOT_STARTED' ? { status: 'BOT_NOT_STARTED' } : {}),
         ...(sent.code === 'PHONE_CHAT_MISMATCH' ? { status: 'PHONE_MISMATCH' } : {}),
         code: sent.code,
+        ...(sent.rateLimited ? { rateLimited: true } : {}),
+        ...(sent.retryAfterSeconds ? { retryAfterSeconds: sent.retryAfterSeconds } : {}),
         error: sent.error,
         ...(sent.botUrl ? { botUrl: sent.botUrl } : {}),
       });
@@ -841,24 +888,27 @@ const handleTelegramRequestCode: express.RequestHandler = async (req, res) => {
       telegramUser: verifiedUser,
       sentAt: sent.sentAt,
       expiresAt: sent.expiresAt,
+      cooldownSec: sent.cooldownSeconds,
       cooldownSeconds: sent.cooldownSeconds,
     });
     return;
   }
 
-  // CASE A (mismatch): This Telegram user already shared a different phone number with the bot
-  if (userMapping && userMapping.phoneE164 !== cleanPhone) {
+  // CASE A (mismatch): User already self-shared a different phone number with the bot
+  if (verifiedSelfPhone && verifiedSelfPhone !== cleanPhone) {
+    const expectedLast4 = verifiedSelfPhone.slice(-4);
     res.status(403).json({
       ok: false,
       status: 'PHONE_MISMATCH',
       code: 'PHONE_MISMATCH',
-      error: PHONE_SHARED_MISMATCH_MESSAGE,
+      expectedLast4,
+      error: `${PHONE_SHARED_MISMATCH_MESSAGE} (Ending in ••${expectedLast4}).`,
       botUrl: TELEGRAM_BOT_VERIFY_URL,
     });
     return;
   }
 
-  // CASE A (cross-account mismatch): Entered phone number is already linked to a different Telegram account
+  // CASE A (cross-account mismatch): Entered phone number is already verified by a different Telegram user
   if (phoneMapping && phoneMapping.telegramId !== verifiedUser.telegramId) {
     res.status(403).json({
       ok: false,
@@ -870,11 +920,9 @@ const handleTelegramRequestCode: express.RequestHandler = async (req, res) => {
     return;
   }
 
-  // CASE B: No verified phone_to_chat record yet — attempt to DM the Share Phone Number keyboard.
-  // Telegram private chat_id equals the user's telegramId if no /start record was stored yet.
-  const targetChatId = getBotChatStart(verifiedUser.telegramId)?.chatId || verifiedUser.telegramId;
+  // CASE B: Not verified yet — attempt to send the Share Phone Number keyboard DM
   const promptSent = await sendTelegramBotMessage({
-    chatId: targetChatId,
+    chatId: knownChatId,
     text: BOT_SHARE_PHONE_DM_TEXT,
     replyMarkup: {
       keyboard: [[{ text: 'Share Phone Number', request_contact: true }]],
@@ -909,6 +957,117 @@ const handleTelegramRequestCode: express.RequestHandler = async (req, res) => {
 
 app.post('/api/telegram/request-code', handleTelegramRequestCode);
 app.post('/api/telegram/request-contact-or-code', handleTelegramRequestCode);
+
+// Authenticated polling endpoint — strictly requires signed Telegram initData (via header or body)
+const handleTelegramVerificationStatus: express.RequestHandler = (req, res) => {
+  if (!isAllowedRequestOrigin(req.headers.origin, req.headers['x-forwarded-host'] || req.headers.host)) {
+    res.status(403).json({ ok: false, error: 'Forbidden origin' });
+    return;
+  }
+
+  const botToken = resolveTelegramBotToken();
+  if (!botToken) {
+    res.status(503).json({
+      ok: false,
+      code: 'BOT_NOT_CONFIGURED',
+      error: 'Telegram bot verification is unavailable right now.',
+    });
+    return;
+  }
+
+  const headerInitData = req.headers['x-telegram-init-data'];
+  const bodyInitData = (req.body as { initData?: unknown } | undefined)?.initData;
+  const rawInitData =
+    typeof headerInitData === 'string' && headerInitData.trim()
+      ? headerInitData.trim()
+      : typeof bodyInitData === 'string'
+        ? bodyInitData.trim()
+        : '';
+
+  if (!rawInitData) {
+    res.status(401).json({
+      ok: false,
+      code: 'INIT_DATA_REQUIRED',
+      error: 'Signed Telegram initData is required.',
+    });
+    return;
+  }
+
+  let verifiedUser;
+  try {
+    verifiedUser = verifyTelegramWebAppInitData(rawInitData, botToken);
+  } catch {
+    res.status(401).json({
+      ok: false,
+      code: 'INVALID_INIT_DATA',
+      error: 'Unable to verify your Telegram Mini App session.',
+    });
+    return;
+  }
+
+  const rec = getTelegramPhoneVerification(verifiedUser.telegramId);
+  const pending = findPendingRegistrationByTelegramId(verifiedUser.telegramId);
+  const pendingPhone = rec?.pendingPhoneE164 || pending?.entry.phoneNumber || null;
+  const mode: 'signin' | 'signup' = rec?.pendingFlow || pending?.entry.purpose || 'signup';
+
+  if (rec?.mismatchWarning) {
+    res.json({
+      ok: true,
+      status: 'PHONE_MISMATCH',
+      mode,
+      error: rec.mismatchWarning,
+      expectedLast4: rec.mismatchSharedLast4 ?? undefined,
+      botUrl: TELEGRAM_BOT_VERIFY_URL,
+    });
+    return;
+  }
+
+  if (rec?.isVerifiedSelfShare && rec.phoneE164) {
+    if (pendingPhone && rec.phoneE164 !== pendingPhone) {
+      const expectedLast4 = rec.phoneE164.slice(-4);
+      res.json({
+        ok: true,
+        status: 'PHONE_MISMATCH',
+        mode,
+        expectedLast4,
+        error: `${PHONE_SHARED_MISMATCH_MESSAGE} (Ending in ••${expectedLast4}).`,
+        botUrl: TELEGRAM_BOT_VERIFY_URL,
+      });
+      return;
+    }
+
+    const activeOtp = getActiveOtpMeta(verifiedUser.telegramId, rec.phoneE164);
+    if (activeOtp.active && activeOtp.sentAt !== null && activeOtp.expiresAt !== null) {
+      res.json({
+        ok: true,
+        status: 'CODE_SENT',
+        mode,
+        delivered: true,
+        fallback: false,
+        pendingRegistrationToken: pending?.token ?? null,
+        phoneNumber: rec.phoneE164,
+        telegramUser: verifiedUser,
+        sentAt: activeOtp.sentAt,
+        expiresAt: activeOtp.expiresAt,
+        cooldownSec: OTP_RESEND_COOLDOWN_SECONDS,
+        cooldownSeconds: OTP_RESEND_COOLDOWN_SECONDS,
+      });
+      return;
+    }
+  }
+
+  res.json({
+    ok: true,
+    status: 'NEEDS_CONTACT',
+    mode,
+    isVerifiedSelfShare: Boolean(rec?.isVerifiedSelfShare),
+    pendingPhoneE164: pendingPhone,
+    botUrl: TELEGRAM_BOT_VERIFY_URL,
+  });
+};
+
+app.get('/api/telegram/verification-status', handleTelegramVerificationStatus);
+app.post('/api/telegram/verification-status', handleTelegramVerificationStatus);
 
 app.post('/api/auth/phone/signin', (req, res) => {
   if (!isAllowedRequestOrigin(req.headers.origin, req.headers['x-forwarded-host'] || req.headers.host)) {
@@ -1098,7 +1257,7 @@ app.post('/api/auth/phone/start-signup', async (req, res) => {
   });
 });
 
-app.post('/api/telegram/verify-signup-code', (req, res) => {
+const handleVerifyOtpCode: express.RequestHandler = (req, res) => {
   if (!isAllowedRequestOrigin(req.headers.origin, req.headers['x-forwarded-host'] || req.headers.host)) {
     res.status(403).json({ error: 'Forbidden origin' });
     return;
@@ -1107,6 +1266,8 @@ app.post('/api/telegram/verify-signup-code', (req, res) => {
   const body = (req.body ?? {}) as {
     pendingRegistrationToken?: unknown;
     verificationCode?: unknown;
+    code?: unknown;
+    phoneE164?: unknown;
   };
   const token =
     typeof body.pendingRegistrationToken === 'string' ? body.pendingRegistrationToken.trim() : '';
@@ -1114,17 +1275,28 @@ app.post('/api/telegram/verify-signup-code', (req, res) => {
   if (!entry) {
     res.status(401).json({
       ok: false,
-      error: 'Verification session expired. Please restart Sign-Up.',
+      error: 'Verification session expired. Please restart verification.',
     });
     return;
   }
 
   const submittedCode =
-    typeof body.verificationCode === 'string' ? body.verificationCode.trim() : '';
-  const codeCheck = verifyPendingSignupCode(token, submittedCode);
+    typeof body.verificationCode === 'string'
+      ? body.verificationCode.trim()
+      : typeof body.code === 'string'
+        ? body.code.trim()
+        : '';
+  const targetPhone = entry.phoneNumber || (typeof body.phoneE164 === 'string' ? body.phoneE164 : null);
+
+  const codeCheck = verifyStoredOtp({
+    telegramUserId: entry.telegramUser.telegramId,
+    phoneE164: targetPhone,
+    submittedCode,
+  });
   if (!codeCheck.ok) {
     const reasonMessages = {
       missing: SIGNUP_CODE_MISMATCH_MESSAGE,
+      consumed: SIGNUP_CODE_EXPIRED_MESSAGE,
       expired: SIGNUP_CODE_EXPIRED_MESSAGE,
       too_many_attempts: 'Too many incorrect attempts. Please tap Resend 6-Digit Code.',
       mismatch: SIGNUP_CODE_MISMATCH_MESSAGE,
@@ -1133,13 +1305,26 @@ app.post('/api/telegram/verify-signup-code', (req, res) => {
       ok: false,
       error: reasonMessages[codeCheck.reason],
       codeReason: codeCheck.reason,
+      ...(typeof codeCheck.attemptsRemaining === 'number'
+        ? { attemptsRemaining: codeCheck.attemptsRemaining }
+        : {}),
     });
     return;
   }
 
+  // Clear pending flow markers once OTP succeeds
+  upsertTelegramPhoneVerification({
+    telegramUserId: entry.telegramUser.telegramId,
+    pendingFlow: null,
+    pendingPhoneE164: null,
+    mismatchWarning: null,
+    mismatchSharedLast4: null,
+    mismatchEnteredE164: null,
+  });
+
   if (entry.purpose === 'signin') {
-    const existing = entry.phoneNumber
-      ? findServerUserByPhoneNumber(entry.phoneNumber)
+    const existing = codeCheck.phoneE164
+      ? findServerUserByPhoneNumber(codeCheck.phoneE164)
       : findServerUserByTelegramId(entry.telegramUser.telegramId);
     if (!existing) {
       consumePendingRegistration(token);
@@ -1192,7 +1377,10 @@ app.post('/api/telegram/verify-signup-code', (req, res) => {
     mode: 'signup',
     ...(entry.phoneNumber ? { phoneNumber: entry.phoneNumber } : {}),
   });
-});
+};
+
+app.post('/api/telegram/verify-code', handleVerifyOtpCode);
+app.post('/api/telegram/verify-signup-code', handleVerifyOtpCode);
 
 app.post('/api/auth/telegram/register', (req, res) => {
   if (!isAllowedRequestOrigin(req.headers.origin, req.headers['x-forwarded-host'] || req.headers.host)) {
@@ -1743,11 +1931,12 @@ app.get('/api/shop/orders/:orderId', (req, res) => {
 
 app.post('/api/telegram/webhook', async (req, res) => {
   if (!verifyWebhookSecretHeader(req.headers['x-telegram-bot-api-secret-token'])) {
-    res.status(403).json({ ok: false, error: 'Invalid webhook secret' });
+    res.status(401).json({ ok: false, error: 'Invalid webhook secret' });
     return;
   }
 
   const update = (req.body ?? {}) as {
+    update_id?: number;
     pre_checkout_query?: {
       id?: string;
       currency?: string;
@@ -1758,7 +1947,7 @@ app.post('/api/telegram/webhook', async (req, res) => {
       text?: string;
       date?: number;
       chat?: { id?: number | string; type?: string };
-      from?: { id?: number | string };
+      from?: { id?: number | string; username?: string };
       contact?: {
         phone_number?: string;
         user_id?: number | string;
@@ -1772,12 +1961,21 @@ app.post('/api/telegram/webhook', async (req, res) => {
     };
   };
 
+  // Deduplicate Telegram webhook retries so OTPs are never double-sent
+  if (typeof update.update_id === 'number' && Number.isFinite(update.update_id)) {
+    if (hasProcessedWebhookUpdate(update.update_id)) {
+      res.status(200).json({ ok: true, duplicate: true });
+      return;
+    }
+    markWebhookUpdateProcessed(update.update_id);
+  }
+
   try {
     if (update.pre_checkout_query?.id) {
       const pcq = update.pre_checkout_query;
       const preCheckoutQueryId = pcq.id;
       if (typeof preCheckoutQueryId !== 'string') {
-        res.json({ ok: true });
+        res.status(200).json({ ok: true });
         return;
       }
       const orderId = typeof pcq.invoice_payload === 'string' ? pcq.invoice_payload : '';
@@ -1793,50 +1991,42 @@ app.post('/api/telegram/webhook', async (req, res) => {
         ok: valid,
         errorMessage: valid ? undefined : 'This Buna Bolt order is no longer valid.',
       });
-      res.json({ ok: true });
+      res.status(200).json({ ok: true });
       return;
     }
 
     const msg = update.message;
     if (msg) {
       const fromId = msg.from?.id !== undefined ? String(msg.from.id).trim() : '';
+      const fromUsername =
+        typeof msg.from?.username === 'string' && msg.from.username.trim()
+          ? msg.from.username.trim()
+          : undefined;
       const chatId = msg.chat?.id !== undefined ? String(msg.chat.id).trim() : '';
       const msgStartedAt =
         typeof msg.date === 'number' && Number.isFinite(msg.date) && msg.date > 0
           ? new Date(msg.date * 1000).toISOString()
           : new Date().toISOString();
+      const trimmedText = typeof msg.text === 'string' ? msg.text.trim() : '';
+      const botToken = resolveTelegramBotToken() ?? undefined;
 
-      // 1. /start (including /start verify): save chat session and prompt Share Phone Number button
-      if (typeof msg.text === 'string' && /^\/start(?:@[a-zA-Z0-9_]+)?(?:\s|$)/i.test(msg.text.trim())) {
-        if (fromId && chatId && msg.chat?.type === 'private') {
-          recordBotChatStart({ chatId, telegramId: fromId, startedAt: msgStartedAt });
-          await sendTelegramBotMessage({
-            chatId,
-            text: BOT_SHARE_PHONE_DM_TEXT,
-            replyMarkup: {
-              keyboard: [[{ text: 'Share Phone Number', request_contact: true }]],
-              resize_keyboard: true,
-              one_time_keyboard: true,
-            },
-          });
-        }
-      }
-
-      // 2. Contact sharing: strictly verify contact belongs to sender (anti-spoofing) before linking
+      // CASE A: Contact share (user tapped "Share Phone Number")
       if (msg.contact && fromId && chatId && msg.chat?.type === 'private') {
         const contactOwnerId =
           msg.contact.user_id !== undefined ? String(msg.contact.user_id).trim() : '';
         if (!contactOwnerId || contactOwnerId !== fromId) {
           await sendTelegramBotMessage({
             chatId,
-            text: 'Please tap the "Share Phone Number" button to share your own Telegram phone number.',
+            text: "⚠️ Please tap 'Share Phone Number' to share your own contact (forwarded contacts are not accepted).",
+            botToken,
           });
         } else {
-          const normalizedPhone = normalizeTelegramContactPhone(msg.contact.phone_number);
+          const normalizedPhone = normalizePhoneToE164(msg.contact.phone_number);
           if (!normalizedPhone) {
             await sendTelegramBotMessage({
               chatId,
               text: 'We could not read a valid international phone number from that contact. Please try again.',
+              botToken,
             });
           } else {
             const existingAccountOwner = findServerUserByPhoneNumber(normalizedPhone);
@@ -1845,54 +2035,148 @@ app.post('/api/telegram/webhook', async (req, res) => {
                 chatId,
                 text: 'An account already exists with this phone number.',
                 replyMarkup: { remove_keyboard: true },
+                botToken,
               });
             } else {
-              linkPhoneToTelegramChat({
-                phoneNumber: normalizedPhone,
+              const existingVer = getTelegramPhoneVerification(fromId);
+              const pendingReg = findPendingRegistrationByTelegramId(fromId);
+              const pendingPhone =
+                existingVer?.pendingPhoneE164 || pendingReg?.entry.phoneNumber || null;
+
+              const isMismatch = Boolean(pendingPhone && pendingPhone !== normalizedPhone);
+              const mismatchMsg = isMismatch
+                ? `The number you shared (${normalizedPhone}) does not match the number entered in Buna Bolt (${pendingPhone}). Please re-enter matching numbers in the app.`
+                : null;
+
+              upsertTelegramPhoneVerification({
+                telegramUserId: fromId,
                 chatId,
-                telegramId: fromId,
-                startedAt: msgStartedAt,
+                username: fromUsername,
+                phoneE164: normalizedPhone,
+                source: 'contact_share',
+                isVerifiedSelfShare: true,
                 verifiedAt: msgStartedAt,
+                mismatchWarning: mismatchMsg,
+                mismatchSharedLast4: isMismatch ? normalizedPhone.slice(-4) : null,
+                mismatchEnteredE164: isMismatch ? pendingPhone : null,
               });
 
-              const pending = findPendingRegistrationByTelegramId(fromId);
-              const pendingPhone = pending?.entry.phoneNumber ?? null;
-
-              if (pending && pendingPhone && pendingPhone !== normalizedPhone) {
+              if (isMismatch && mismatchMsg) {
                 await sendTelegramBotMessage({
                   chatId,
-                  text: `${PHONE_SHARED_MISMATCH_MESSAGE} Please return to Buna Bolt to update it or tap "Open Bot" to re-share the matching number.`,
+                  text: mismatchMsg,
                   replyMarkup: { remove_keyboard: true },
+                  botToken,
                 });
-              } else if (pending && pendingPhone && pendingPhone === normalizedPhone) {
-                const cooldown = getSignupCodeCooldownStatus(fromId);
-                const botToken = resolveTelegramBotToken();
-                if (!cooldown.active && botToken) {
-                  const code = generateSignupVerificationCode();
-                  const sent = await sendTelegramBotMessage({
+              } else {
+                // Match OR no prior pending number -> immediately issue and send 6-digit OTP
+                const otpRes = await issueAndSendOtp({
+                  telegramUserId: fromId,
+                  chatId,
+                  phoneE164: normalizedPhone,
+                  reason: 'auto_after_contact',
+                  botToken,
+                });
+                if (!otpRes.ok) {
+                  await sendTelegramBotMessage({
                     chatId,
-                    text: `Your phone number is verified! Your Buna Bolt verification code is: ${code}. If you didn't request this, you can safely ignore this message.`,
+                    text: 'Your phone number is verified! Please return to Buna Bolt to request your 6-digit verification code.',
                     replyMarkup: { remove_keyboard: true },
                     botToken,
                   });
-                  if (sent.ok) {
-                    issuePendingSignupCode(pending.token, fromId, code);
-                  }
-                } else {
-                  await sendTelegramBotMessage({
-                    chatId,
-                    text: 'Your phone number is verified! Return to Buna Bolt to enter your 6-digit verification code.',
-                    replyMarkup: { remove_keyboard: true },
-                  });
                 }
-              } else {
-                await sendTelegramBotMessage({
-                  chatId,
-                  text: 'Your phone number is now linked to Buna Bolt. Return to the app to receive your 6-digit verification code.',
-                  replyMarkup: { remove_keyboard: true },
-                });
               }
             }
+          }
+        }
+      }
+      // CASE B: /start verify (or /start)
+      else if (
+        trimmedText &&
+        /^\/start(?:@[a-zA-Z0-9_]+)?(?:\s|$)/i.test(trimmedText) &&
+        fromId &&
+        chatId &&
+        msg.chat?.type === 'private'
+      ) {
+        recordBotChatStart({ chatId, telegramId: fromId, startedAt: msgStartedAt });
+        const existingVer = upsertTelegramPhoneVerification({
+          telegramUserId: fromId,
+          chatId,
+          username: fromUsername,
+        });
+        const pendingReg = findPendingRegistrationByTelegramId(fromId);
+        const pendingPhone =
+          existingVer?.pendingPhoneE164 || pendingReg?.entry.phoneNumber || null;
+
+        if (
+          existingVer?.isVerifiedSelfShare &&
+          existingVer.phoneE164 &&
+          pendingPhone &&
+          existingVer.phoneE164 === pendingPhone
+        ) {
+          const otpRes = await issueAndSendOtp({
+            telegramUserId: fromId,
+            chatId,
+            phoneE164: existingVer.phoneE164,
+            reason: 'start_command',
+            botToken,
+          });
+          if (otpRes.ok) {
+            await sendTelegramBotMessage({
+              chatId,
+              text: 'Your verification code has been sent above.',
+              replyMarkup: { remove_keyboard: true },
+              botToken,
+            });
+          }
+        } else {
+          await sendTelegramBotMessage({
+            chatId,
+            text: BOT_SHARE_PHONE_DM_TEXT,
+            replyMarkup: {
+              keyboard: [[{ text: 'Share Phone Number', request_contact: true }]],
+              resize_keyboard: true,
+              one_time_keyboard: true,
+            },
+            botToken,
+          });
+        }
+      }
+      // CASE C: Direct phone number typed in DM (fallback safety net)
+      else if (
+        trimmedText &&
+        looksLikePhoneNumber(trimmedText) &&
+        fromId &&
+        chatId &&
+        msg.chat?.type === 'private'
+      ) {
+        const normalizedTyped = normalizePhoneToE164(trimmedText);
+        if (normalizedTyped) {
+          const existingVer = upsertTelegramPhoneVerification({
+            telegramUserId: fromId,
+            chatId,
+            username: fromUsername,
+            source: 'dm_text',
+          });
+          if (existingVer?.isVerifiedSelfShare && existingVer.phoneE164 === normalizedTyped) {
+            await issueAndSendOtp({
+              telegramUserId: fromId,
+              chatId,
+              phoneE164: normalizedTyped,
+              reason: 'dm_text',
+              botToken,
+            });
+          } else {
+            await sendTelegramBotMessage({
+              chatId,
+              text: 'Tap below to share your phone number with Buna Bolt so we can cryptographically verify your account and send your code.',
+              replyMarkup: {
+                keyboard: [[{ text: 'Share Phone Number', request_contact: true }]],
+                resize_keyboard: true,
+                one_time_keyboard: true,
+              },
+              botToken,
+            });
           }
         }
       }
