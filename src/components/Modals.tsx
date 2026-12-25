@@ -2257,15 +2257,18 @@ export function TelegramAuthNoticeModal({
       setRemainingSeconds(0);
       return;
     }
-    const tick = () => {
+    const initial = computeRemainingCooldownSeconds(cooldownExpiresAtMs);
+    setRemainingSeconds(initial);
+    if (initial <= 0) {
+      return;
+    }
+    const timer = window.setInterval(() => {
       const next = computeRemainingCooldownSeconds(cooldownExpiresAtMs);
       setRemainingSeconds(next);
       if (next <= 0) {
-        setCooldownExpiresAtMs(null);
+        window.clearInterval(timer);
       }
-    };
-    tick();
-    const timer = window.setInterval(tick, 250);
+    }, 250);
     return () => window.clearInterval(timer);
   }, [cooldownExpiresAtMs]);
 
@@ -2372,7 +2375,6 @@ export function TelegramAuthNoticeModal({
       }
 
       if (cooldownExpiresAtMs !== null && Date.now() >= cooldownExpiresAtMs) {
-        setCooldownExpiresAtMs(null);
         setRemainingSeconds(0);
         setCodeError(SIGNUP_CODE_EXPIRED_MESSAGE);
         return;
