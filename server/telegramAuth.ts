@@ -1,5 +1,6 @@
 import crypto from 'node:crypto';
 import { formatSignupBotVerificationMessage } from '../src/services/profileHelpers.ts';
+import { sanitizeE164Phone } from '../src/services/phoneFormat.ts';
 import type { TelegramSessionUser } from './oauthHelpers.ts';
 
 const TELEGRAM_ISSUER = 'https://oauth.telegram.org';
@@ -509,28 +510,43 @@ export function generateSignupVerificationCode(): string {
   return crypto.randomInt(0, 1_000_000).toString().padStart(6, '0');
 }
 
-export async function sendTelegramBotVerificationCode(params: {
-  chatId: string;
-  code: string;
+export function normalizeTelegramContactPhone(raw: unknown): string | null {
+  if (typeof raw !== 'string') return null;
+  const trimmed = raw.trim();
+  if (!trimmed) return null;
+  const candidate = trimmed.startsWith('+')
+    ? trimmed
+    : `+${trimmed.replace(/[^\d]/g, '')}`;
+  return sanitizeE164Phone(candidate);
+}
+
+export function isTelegramBotNotStartedError(status: number, description?: string): boolean {
+  if (status === 403) return true;
+  if (typeof description !== 'string') return false;
+  return /bot was blocked|can't initiate conversation|chat not found|user is deactivated|forbidden/i.test(
+    description,
+  );
+}
+
+export async function sendTelegramBotMessage(params: {
+  chatId: string | number;
+  text: string;
+  replyMarkup?: Record<string, unknown>;
   botToken?: string | null;
   fetchImpl?: typeof fetch;
 }): Promise<{
-  delivered: boolean;
-  fallback: boolean;
-  message: string;
+  ok: boolean;
+  httpStatus?: number;
   botApiError?: string;
+  botNotStarted?: boolean;
 }> {
-  const message = formatSignupBotVerificationMessage(params.code);
   const botToken = (params.botToken ?? resolveTelegramBotToken())?.trim() || null;
-
   if (!botToken) {
     return {
-      delivered: false,
-      fallback: true,
-      message,
+      ok: false,
+      botApiError: 'TELEGRAM_BOT_TOKEN is not configured on the server.',
     };
   }
-
   const doFetch = params.fetchImpl ?? fetch;
   try {
     const resp = await doFetch(`https://api.telegram.org/bot${botToken}/sendMessage`, {
@@ -538,7 +554,8 @@ export async function sendTelegramBotVerificationCode(params: {
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({
         chat_id: params.chatId,
-        text: message,
+        text: params.text,
+        ...(params.replyMarkup ? { reply_markup: params.replyMarkup } : {}),
       }),
       signal: AbortSignal.timeout(6000),
     });
@@ -549,26 +566,74 @@ export async function sendTelegramBotVerificationCode(params: {
     };
 
     if (!resp.ok || !data.ok) {
+      const desc = data.description || `Telegram Bot API returned HTTP ${resp.status}`;
       return {
-        delivered: false,
-        fallback: true,
-        message,
-        botApiError: data.description || `Telegram Bot API returned HTTP ${resp.status}`,
+        ok: false,
+        httpStatus: resp.status,
+        botApiError: desc,
+        botNotStarted: isTelegramBotNotStartedError(resp.status, desc),
       };
     }
 
-    return {
-      delivered: true,
-      fallback: false,
-      message,
-    };
+    return { ok: true, httpStatus: resp.status };
   } catch (err) {
+    return {
+      ok: false,
+      botApiError: err instanceof Error ? err.message : 'Unable to reach Telegram Bot API',
+    };
+  }
+}
+
+export async function sendTelegramBotVerificationCode(params: {
+  chatId: string;
+  code: string;
+  botToken?: string | null;
+  fetchImpl?: typeof fetch;
+}): Promise<{
+  delivered: boolean;
+  fallback: boolean;
+  message: string;
+  botApiError?: string;
+  httpStatus?: number;
+  botNotStarted?: boolean;
+  errorCode?: 'BOT_NOT_CONFIGURED' | 'BOT_NOT_STARTED' | 'BOT_API_ERROR';
+}> {
+  const message = formatSignupBotVerificationMessage(params.code);
+  const botToken = (params.botToken ?? resolveTelegramBotToken())?.trim() || null;
+
+  if (!botToken) {
     return {
       delivered: false,
       fallback: true,
       message,
-      botApiError: err instanceof Error ? err.message : 'Unable to reach Telegram Bot API',
+      errorCode: 'BOT_NOT_CONFIGURED',
     };
   }
+
+  const sent = await sendTelegramBotMessage({
+    chatId: params.chatId,
+    text: message,
+    botToken,
+    fetchImpl: params.fetchImpl,
+  });
+
+  if (!sent.ok) {
+    return {
+      delivered: false,
+      fallback: false,
+      message,
+      httpStatus: sent.httpStatus,
+      botApiError: sent.botApiError,
+      botNotStarted: Boolean(sent.botNotStarted),
+      errorCode: sent.botNotStarted ? 'BOT_NOT_STARTED' : 'BOT_API_ERROR',
+    };
+  }
+
+  return {
+    delivered: true,
+    fallback: false,
+    message,
+    httpStatus: sent.httpStatus,
+  };
 }
 

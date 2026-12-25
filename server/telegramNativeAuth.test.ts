@@ -2,11 +2,14 @@ import assert from 'node:assert/strict';
 import crypto from 'node:crypto';
 import test from 'node:test';
 import {
+  buildTelegramInitialDisplayName,
   DEFAULT_COUNTRY_NAME,
   DEFAULT_PROFILE_ICON_URL,
   formatSignupBotVerificationMessage,
   generateDeleteAccountCaptchaCode,
+  getNameChangeCooldownStatus,
   isValidSignupVerificationCodeFormat,
+  NAME_CHANGE_COOLDOWN_MS,
   PRESET_AVATARS,
   sanitizeAvatarOrPresetUrl,
   sanitizeAvatarPhotoUrl,
@@ -43,6 +46,7 @@ import {
   findServerUserByTelegramId,
   getOrInitServerProfile,
   listServerLeaderboard,
+  NameChangeCooldownError,
   submitServerLeaderboardRun,
   updateServerUserAccount,
 } from './store.ts';
@@ -495,6 +499,242 @@ test('TELEGRAM_BOT_TOKEN || BOT_TOKEN precedence and preview initDataUnsafe fall
 
   assert.throws(() => parseUnsafeTelegramWebAppInitData('', null));
 });
+
+test('expanded preset avatars keep original 4 IDs, add 10+ icons, and pass sanitization', () => {
+  const ids = new Set(PRESET_AVATARS.map((a) => a.id));
+  assert.ok(PRESET_AVATARS.length >= 14, `expected >= 14 avatars, got ${PRESET_AVATARS.length}`);
+  assert.equal(ids.size, PRESET_AVATARS.length);
+  for (const requiredId of [
+    'coffee',
+    'bolt',
+    'runner',
+    'star',
+    'sini',
+    'bean',
+    'flame',
+    'trophy',
+    'crown',
+    'lightning_runner',
+    'ethiopia',
+    'headphones',
+    'sneaker',
+    'shield',
+  ]) {
+    assert.ok(ids.has(requiredId), `missing preset avatar id: ${requiredId}`);
+  }
+  for (const avatar of PRESET_AVATARS) {
+    assert.equal(sanitizeAvatarOrPresetUrl(avatar.dataUrl), avatar.dataUrl);
+  }
+});
+
+test('buildTelegramInitialDisplayName trims first and last names cleanly', () => {
+  assert.equal(
+    buildTelegramInitialDisplayName({ first_name: ' Abebe ', last_name: ' Bikila ' }),
+    'Abebe Bikila',
+  );
+  assert.equal(buildTelegramInitialDisplayName({ first_name: 'Selam' }), 'Selam');
+  assert.equal(buildTelegramInitialDisplayName({ last_name: 'Tesfaye' }), 'Tesfaye');
+  assert.equal(buildTelegramInitialDisplayName({}), '');
+  assert.equal(buildTelegramInitialDisplayName(null), '');
+});
+
+test('7-day name change cooldown is skipped on signup, enforced locally & server-side, and allows non-name edits', () => {
+  const baseMs = Date.UTC(2026, 11, 1, 12, 0, 0);
+  const oneDayMs = 24 * 60 * 60 * 1000;
+
+  assert.equal(getNameChangeCooldownStatus(undefined, baseMs).locked, false);
+  assert.equal(getNameChangeCooldownStatus('not-a-date', baseMs).locked, false);
+
+  const locked2d = getNameChangeCooldownStatus(new Date(baseMs).toISOString(), baseMs + 2 * oneDayMs);
+  assert.equal(locked2d.locked, true);
+  assert.equal(locked2d.remainingDays, 5);
+  assert.equal(
+    locked2d.message,
+    'You can change your name once every 7 days. Next change available in 5 days.',
+  );
+
+  const lockedLastHour = getNameChangeCooldownStatus(
+    new Date(baseMs).toISOString(),
+    baseMs + NAME_CHANGE_COOLDOWN_MS - 30 * 60 * 1000,
+  );
+  assert.equal(lockedLastHour.locked, true);
+  assert.equal(lockedLastHour.remainingDays, 1);
+  assert.equal(
+    lockedLastHour.message,
+    'You can change your name once every 7 days. Next change available in 1 day.',
+  );
+
+  assert.equal(
+    getNameChangeCooldownStatus(new Date(baseMs).toISOString(), baseMs + NAME_CHANGE_COOLDOWN_MS).locked,
+    false,
+  );
+
+  // Local store lifecycle
+  const storage = createMemoryStorage();
+  const created = createLocalUserRecord(
+    {
+      telegramId: '7770011',
+      displayName: 'Initial Runner',
+      username: 'init_run',
+      photoUrl: null,
+      age: 22,
+      gender: 'Male',
+      country: 'Ethiopia',
+    },
+    storage,
+  );
+  assert.equal(created.lastNameChangedAt, undefined);
+  saveSessionFromUserRecord(created, storage);
+
+  // First name edit after signup succeeds and starts 7-day lock
+  const firstRename = updateLocalUserProfileAndSession(
+    {
+      telegramId: '7770011',
+      name: 'First Rename',
+      photoUrl: null,
+      age: 22,
+      gender: 'Male',
+      country: 'Ethiopia',
+    },
+    storage,
+    baseMs,
+  );
+  assert.equal(firstRename.account.lastNameChangedAt, new Date(baseMs).toISOString());
+  assert.equal(firstRename.session.lastNameChangedAt, new Date(baseMs).toISOString());
+
+  // Non-name edit (photo/age/country) succeeds during cooldown and preserves lastNameChangedAt
+  const nonNameEdit = updateLocalUserProfileAndSession(
+    {
+      telegramId: '7770011',
+      name: 'First Rename',
+      photoUrl: PRESET_AVATARS[4].dataUrl,
+      age: 23,
+      gender: 'Male',
+      country: 'Kenya',
+    },
+    storage,
+    baseMs + oneDayMs,
+  );
+  assert.equal(nonNameEdit.account.age, 23);
+  assert.equal(nonNameEdit.account.country, 'Kenya');
+  assert.equal(nonNameEdit.account.lastNameChangedAt, new Date(baseMs).toISOString());
+
+  // Second name edit within 7 days is rejected
+  assert.throws(
+    () =>
+      updateLocalUserProfileAndSession(
+        {
+          telegramId: '7770011',
+          name: 'Blocked Rename',
+          photoUrl: PRESET_AVATARS[4].dataUrl,
+          age: 23,
+          gender: 'Male',
+          country: 'Kenya',
+        },
+        storage,
+        baseMs + 3 * oneDayMs,
+      ),
+    /Next change available in 4 days/,
+  );
+
+  // After 7 days elapse, renaming succeeds and updates lastNameChangedAt
+  const unlockedRename = updateLocalUserProfileAndSession(
+    {
+      telegramId: '7770011',
+      name: 'Unlocked Rename',
+      photoUrl: PRESET_AVATARS[4].dataUrl,
+      age: 23,
+      gender: 'Male',
+      country: 'Kenya',
+    },
+    storage,
+    baseMs + NAME_CHANGE_COOLDOWN_MS,
+  );
+  assert.equal(unlockedRename.account.name, 'Unlocked Rename');
+  assert.equal(
+    unlockedRename.account.lastNameChangedAt,
+    new Date(baseMs + NAME_CHANGE_COOLDOWN_MS).toISOString(),
+  );
+
+  // Server store lifecycle
+  const testTgId = 'test_name_cooldown_user';
+  deleteServerUserByTelegramId(testTgId);
+  try {
+    const srvCreated = createServerUserAccount({
+      telegramId: testTgId,
+      displayName: 'Server Initial',
+      username: 'srv_init',
+      photoUrl: null,
+      age: 25,
+      gender: 'Female',
+      country: 'Ethiopia',
+    });
+    assert.equal(srvCreated.lastNameChangedAt, undefined);
+
+    const srvRenamed = updateServerUserAccount(
+      {
+        telegramId: testTgId,
+        displayName: 'Server Renamed',
+        photoUrl: null,
+        age: 25,
+        gender: 'Female',
+        country: 'Ethiopia',
+      },
+      baseMs,
+    );
+    assert.equal(srvRenamed.lastNameChangedAt, new Date(baseMs).toISOString());
+
+    const srvOtherEdit = updateServerUserAccount(
+      {
+        telegramId: testTgId,
+        displayName: 'Server Renamed',
+        photoUrl: PRESET_AVATARS[10].dataUrl,
+        age: 26,
+        gender: 'Female',
+        country: 'Spain',
+      },
+      baseMs + 2 * oneDayMs,
+    );
+    assert.equal(srvOtherEdit.country, 'Spain');
+    assert.equal(srvOtherEdit.lastNameChangedAt, new Date(baseMs).toISOString());
+
+    assert.throws(
+      () =>
+        updateServerUserAccount(
+          {
+            telegramId: testTgId,
+            displayName: 'Server Blocked',
+            photoUrl: PRESET_AVATARS[10].dataUrl,
+            age: 26,
+            gender: 'Female',
+            country: 'Spain',
+          },
+          baseMs + 2 * oneDayMs,
+        ),
+      NameChangeCooldownError,
+    );
+
+    const srvAfter7d = updateServerUserAccount(
+      {
+        telegramId: testTgId,
+        displayName: 'Server Allowed',
+        photoUrl: PRESET_AVATARS[10].dataUrl,
+        age: 26,
+        gender: 'Female',
+        country: 'Spain',
+      },
+      baseMs + NAME_CHANGE_COOLDOWN_MS,
+    );
+    assert.equal(srvAfter7d.displayName, 'Server Allowed');
+    assert.equal(
+      srvAfter7d.lastNameChangedAt,
+      new Date(baseMs + NAME_CHANGE_COOLDOWN_MS).toISOString(),
+    );
+  } finally {
+    deleteServerUserByTelegramId(testTgId);
+  }
+});
+
 
 
 

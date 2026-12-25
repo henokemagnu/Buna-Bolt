@@ -1,5 +1,7 @@
 import { fetchWithTimeout } from './network';
+import { PHONE_AUTH_ERRORS, sanitizeE164Phone } from './phoneFormat';
 import {
+  getLocalUserByPhoneNumber,
   getLocalUserByTelegramId,
   sanitizeAccountDisplayName,
   saveLocalUserRecord,
@@ -18,12 +20,14 @@ export interface TelegramUser {
   displayName: string;
   username: string | null;
   photoUrl: string | null;
+  phoneNumber?: string;
 }
 
 export interface PendingTelegramRegistration {
   telegramUser: TelegramUser;
   pendingRegistrationToken: string;
   suggestedDisplayName: string;
+  phoneNumber?: string;
 }
 
 export type TelegramSignInFlowResult =
@@ -115,6 +119,7 @@ export interface TelegramWebApp {
     url: string,
     callback?: (status: 'paid' | 'cancelled' | 'failed' | 'pending') => void,
   ) => void;
+  openTelegramLink?: (url: string) => void;
 }
 
 interface GlobalTelegramWindow {
@@ -158,6 +163,8 @@ export class TelegramAuthError extends Error {
   sentAt?: number;
   expiresAt?: number;
   codeReason?: string;
+  errorCode?: string;
+  botUrl?: string;
 
   constructor(
     message: string,
@@ -170,6 +177,8 @@ export class TelegramAuthError extends Error {
       sentAt?: number;
       expiresAt?: number;
       codeReason?: string;
+      errorCode?: string;
+      botUrl?: string;
     },
   ) {
     super(message);
@@ -182,6 +191,18 @@ export class TelegramAuthError extends Error {
     this.sentAt = opts?.sentAt;
     this.expiresAt = opts?.expiresAt;
     this.codeReason = opts?.codeReason;
+    this.errorCode = opts?.errorCode;
+    this.botUrl = opts?.botUrl;
+  }
+}
+
+export function isSafeTelegramBotUrl(raw: unknown): raw is string {
+  if (typeof raw !== 'string') return false;
+  try {
+    const parsed = new URL(raw.trim());
+    return parsed.protocol === 'https:' && parsed.hostname === 't.me';
+  } catch {
+    return false;
   }
 }
 
@@ -787,11 +808,15 @@ export interface SignupVerificationCodeResult {
 
 export async function sendTelegramSignupCode(
   pendingRegistrationToken: string,
+  opts?: { phoneNumber?: string },
 ): Promise<SignupVerificationCodeResult> {
   const token = pendingRegistrationToken.trim();
   if (!token) {
     throw new TelegramAuthError('Missing pending registration session. Please restart Sign-Up.');
   }
+
+  const webApp = getTelegramMiniAppWebApp();
+  const rawInitData = typeof webApp?.initData === 'string' ? webApp.initData.trim() : '';
 
   const resp = await fetchWithTimeout(
     '/api/telegram/send-signup-code',
@@ -799,13 +824,19 @@ export async function sendTelegramSignupCode(
       method: 'POST',
       credentials: 'include',
       headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ pendingRegistrationToken: token }),
+      body: JSON.stringify({
+        pendingRegistrationToken: token,
+        ...(rawInitData ? { initData: rawInitData } : {}),
+        ...(opts?.phoneNumber ? { phoneNumber: opts.phoneNumber } : {}),
+      }),
     },
     8000,
   );
 
   const data = (await resp.json().catch(() => ({}))) as {
     ok?: boolean;
+    code?: string;
+    botUrl?: string;
     delivered?: boolean;
     fallback?: boolean;
     fallbackReason?: 'missing_token' | 'bot_api_error';
@@ -827,6 +858,8 @@ export async function sendTelegramSignupCode(
         typeof data.retryAfterSeconds === 'number' ? data.retryAfterSeconds : undefined,
       sentAt: typeof data.sentAt === 'number' ? data.sentAt : undefined,
       expiresAt: typeof data.expiresAt === 'number' ? data.expiresAt : undefined,
+      errorCode: typeof data.code === 'string' ? data.code : undefined,
+      botUrl: isSafeTelegramBotUrl(data.botUrl) ? data.botUrl : undefined,
     });
   }
 
@@ -845,9 +878,225 @@ export async function sendTelegramSignupCode(
   };
 }
 
+export interface PhoneSignInResult {
+  found: boolean;
+  user?: TelegramUser;
+  account?: BunaBoltUserRecord;
+  error?: string;
+}
+
+export async function signInWithPhoneNumber(rawPhoneNumber: string): Promise<PhoneSignInResult> {
+  const cleanPhone = sanitizeE164Phone(rawPhoneNumber);
+  if (!cleanPhone) {
+    throw new TelegramAuthError(PHONE_AUTH_ERRORS.INVALID_FORMAT);
+  }
+
+  let serverError: string | null = null;
+  try {
+    const resp = await fetchWithTimeout(
+      '/api/auth/phone/signin',
+      {
+        method: 'POST',
+        credentials: 'include',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ phoneNumber: cleanPhone }),
+      },
+      8000,
+    );
+    const data = (await resp.json().catch(() => ({}))) as {
+      ok?: boolean;
+      found?: boolean;
+      user?: TelegramUser;
+      account?: BunaBoltUserRecord;
+      error?: string;
+    };
+
+    if (resp.ok && data.ok && data.found && data.user && data.account) {
+      const savedAccount = saveLocalUserRecord({
+        ...data.account,
+        phoneNumber: data.account.phoneNumber || cleanPhone,
+      });
+      return {
+        found: true,
+        user: {
+          ...data.user,
+          phoneNumber: data.user.phoneNumber || cleanPhone,
+        },
+        account: savedAccount,
+      };
+    }
+
+    if (!resp.ok && resp.status >= 400 && resp.status < 500 && data.error) {
+      serverError = data.error;
+    }
+  } catch {
+    // Fall back to local buna_bolt_users lookup when backend is unreachable
+  }
+
+  const localMatch = getLocalUserByPhoneNumber(cleanPhone);
+  if (localMatch) {
+    return {
+      found: true,
+      user: {
+        uid: localMatch.uid,
+        telegramId: localMatch.telegramId,
+        displayName: localMatch.displayName,
+        username: localMatch.username,
+        photoUrl: localMatch.photoUrl,
+        ...(localMatch.phoneNumber ? { phoneNumber: localMatch.phoneNumber } : {}),
+      },
+      account: localMatch,
+    };
+  }
+
+  return {
+    found: false,
+    error: serverError || PHONE_AUTH_ERRORS.NO_ACCOUNT,
+  };
+}
+
+export interface StartPhoneSignUpResult extends SignupVerificationCodeResult {
+  pendingRegistrationToken: string;
+  phoneNumber: string;
+  telegramUser: TelegramUser;
+  rateLimited?: boolean;
+  retryAfterSeconds?: number;
+}
+
+export async function startPhoneSignUp(rawPhoneNumber: string): Promise<StartPhoneSignUpResult> {
+  const cleanPhone = sanitizeE164Phone(rawPhoneNumber);
+  if (!cleanPhone) {
+    throw new TelegramAuthError(PHONE_AUTH_ERRORS.INVALID_FORMAT);
+  }
+
+  if (getLocalUserByPhoneNumber(cleanPhone)) {
+    throw new TelegramAuthError(PHONE_AUTH_ERRORS.DUPLICATE_ACCOUNT);
+  }
+
+  const webApp = getTelegramMiniAppWebApp();
+  const miniAppUser = getTelegramMiniAppUser();
+  if (!miniAppUser) {
+    throw new TelegramAuthError('Telegram Mini App user data is not available.');
+  }
+
+  const rawInitData = typeof webApp?.initData === 'string' ? webApp.initData.trim() : '';
+
+  const resp = await fetchWithTimeout(
+    '/api/auth/phone/start-signup',
+    {
+      method: 'POST',
+      credentials: 'include',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        phoneNumber: cleanPhone,
+        initData: rawInitData,
+        initDataUnsafeUser: miniAppUser,
+      }),
+    },
+    8000,
+  );
+
+  const data = (await resp.json().catch(() => ({}))) as {
+    ok?: boolean;
+    code?: string;
+    botUrl?: string;
+    pendingRegistrationToken?: string;
+    phoneNumber?: string;
+    telegramUser?: TelegramUser;
+    delivered?: boolean;
+    fallback?: boolean;
+    fallbackReason?: 'missing_token' | 'bot_api_error';
+    fallbackCode?: string;
+    fallbackMessage?: string;
+    botApiError?: string;
+    sentAt?: number;
+    expiresAt?: number;
+    cooldownSeconds?: number;
+    rateLimited?: boolean;
+    retryAfterSeconds?: number;
+    error?: string;
+    setupRequired?: boolean;
+    origin?: string;
+  };
+
+  if (!resp.ok || !data.ok || !data.pendingRegistrationToken || !data.telegramUser) {
+    throw new TelegramAuthError(data.error || 'Unable to start Sign-Up with this phone number.', {
+      setupRequired: Boolean(data.setupRequired),
+      origin: data.origin,
+      rateLimited: Boolean(data.rateLimited || resp.status === 429),
+      retryAfterSeconds:
+        typeof data.retryAfterSeconds === 'number' ? data.retryAfterSeconds : undefined,
+      sentAt: typeof data.sentAt === 'number' ? data.sentAt : undefined,
+      expiresAt: typeof data.expiresAt === 'number' ? data.expiresAt : undefined,
+      errorCode: typeof data.code === 'string' ? data.code : undefined,
+      botUrl: isSafeTelegramBotUrl(data.botUrl) ? data.botUrl : undefined,
+    });
+  }
+
+  return {
+    pendingRegistrationToken: data.pendingRegistrationToken,
+    phoneNumber: data.phoneNumber || cleanPhone,
+    telegramUser: data.telegramUser,
+    delivered: Boolean(data.delivered),
+    fallback: Boolean(data.fallback),
+    ...(data.fallbackReason === 'missing_token' || data.fallbackReason === 'bot_api_error'
+      ? { fallbackReason: data.fallbackReason }
+      : {}),
+    ...(typeof data.fallbackCode === 'string' ? { fallbackCode: data.fallbackCode } : {}),
+    ...(typeof data.fallbackMessage === 'string' ? { fallbackMessage: data.fallbackMessage } : {}),
+    ...(typeof data.botApiError === 'string' ? { botApiError: data.botApiError } : {}),
+    ...(typeof data.sentAt === 'number' ? { sentAt: data.sentAt } : {}),
+    ...(typeof data.expiresAt === 'number' ? { expiresAt: data.expiresAt } : {}),
+    ...(typeof data.cooldownSeconds === 'number' ? { cooldownSeconds: data.cooldownSeconds } : {}),
+    ...(data.rateLimited ? { rateLimited: true } : {}),
+    ...(typeof data.retryAfterSeconds === 'number'
+      ? { retryAfterSeconds: data.retryAfterSeconds }
+      : {}),
+  };
+}
+
+export async function verifyTelegramSignupCode(
+  pendingRegistrationToken: string,
+  verificationCode: string,
+): Promise<{ verified: boolean; phoneNumber?: string }> {
+  const token = pendingRegistrationToken.trim();
+  const code = verificationCode.trim();
+  const resp = await fetchWithTimeout(
+    '/api/telegram/verify-signup-code',
+    {
+      method: 'POST',
+      credentials: 'include',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ pendingRegistrationToken: token, verificationCode: code }),
+    },
+    8000,
+  );
+
+  const data = (await resp.json().catch(() => ({}))) as {
+    ok?: boolean;
+    verified?: boolean;
+    phoneNumber?: string;
+    error?: string;
+    codeReason?: string;
+  };
+
+  if (!resp.ok || !data.ok || !data.verified) {
+    throw new TelegramAuthError(
+      data.error || 'Incorrect verification code. Please check the 6-digit code sent by the bot.',
+      { codeReason: typeof data.codeReason === 'string' ? data.codeReason : undefined },
+    );
+  }
+
+  return {
+    verified: true,
+    ...(typeof data.phoneNumber === 'string' ? { phoneNumber: data.phoneNumber } : {}),
+  };
+}
+
 export async function completeTelegramAccountCreation(params: {
   pendingRegistrationToken: string;
   verificationCode?: string;
+  phoneNumber?: string;
   displayName: string;
   photoUrl?: string | null;
   age?: number;
@@ -870,6 +1119,7 @@ export async function completeTelegramAccountCreation(params: {
         ...(params.verificationCode !== undefined
           ? { verificationCode: params.verificationCode }
           : {}),
+        ...(params.phoneNumber !== undefined ? { phoneNumber: params.phoneNumber } : {}),
         displayName: cleanName,
         name: cleanName,
         ...(params.photoUrl !== undefined ? { photoUrl: params.photoUrl } : {}),

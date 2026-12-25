@@ -1,4 +1,11 @@
+import { COUNTRY_DIAL_CODES } from '../data/countryDialCodes.ts';
+
 export const TELEGRAM_BOT_URL = 'https://t.me/bunaboltgame';
+export const TELEGRAM_BOT_VERIFY_URL = 'https://t.me/bunaboltgame?start=verify';
+export const BOT_NOT_STARTED_MESSAGE =
+  'You need to start the Buna Bolt bot on Telegram before we can send a verification code to this number.';
+export const PHONE_CHAT_MISMATCH_MESSAGE =
+  'This phone number is not linked to your Telegram account. Please share your own phone number in @bunaboltgame.';
 export const DEFAULT_PROFILE_ICON_URL = '/assets/aistudio/image_e072499a.png';
 
 export const TELEGRAM_AUTH_ERRORS = {
@@ -28,41 +35,11 @@ export interface CountryOption {
 export const DEFAULT_COUNTRY_NAME = 'Ethiopia';
 
 export const COUNTRY_OPTIONS: readonly CountryOption[] = [
-  { code: 'ET', name: 'Ethiopia', flag: '🇪🇹' },
-  { code: 'US', name: 'United States', flag: '🇺🇸' },
-  { code: 'GB', name: 'United Kingdom', flag: '🇬🇧' },
-  { code: 'CA', name: 'Canada', flag: '🇨🇦' },
-  { code: 'KE', name: 'Kenya', flag: '🇰🇪' },
-  { code: 'UG', name: 'Uganda', flag: '🇺🇬' },
-  { code: 'TZ', name: 'Tanzania', flag: '🇹🇿' },
-  { code: 'RW', name: 'Rwanda', flag: '🇷🇼' },
-  { code: 'DJ', name: 'Djibouti', flag: '🇩🇯' },
-  { code: 'SO', name: 'Somalia', flag: '🇸🇴' },
-  { code: 'ER', name: 'Eritrea', flag: '🇪🇷' },
-  { code: 'SD', name: 'Sudan', flag: '🇸🇩' },
-  { code: 'SS', name: 'South Sudan', flag: '🇸🇸' },
-  { code: 'EG', name: 'Egypt', flag: '🇪🇬' },
-  { code: 'NG', name: 'Nigeria', flag: '🇳🇬' },
-  { code: 'GH', name: 'Ghana', flag: '🇬🇭' },
-  { code: 'ZA', name: 'South Africa', flag: '🇿🇦' },
-  { code: 'AE', name: 'United Arab Emirates', flag: '🇦🇪' },
-  { code: 'SA', name: 'Saudi Arabia', flag: '🇸🇦' },
-  { code: 'QA', name: 'Qatar', flag: '🇶🇦' },
-  { code: 'KW', name: 'Kuwait', flag: '🇰🇼' },
-  { code: 'DE', name: 'Germany', flag: '🇩🇪' },
-  { code: 'FR', name: 'France', flag: '🇫🇷' },
-  { code: 'IT', name: 'Italy', flag: '🇮🇹' },
-  { code: 'ES', name: 'Spain', flag: '🇪🇸' },
-  { code: 'NL', name: 'Netherlands', flag: '🇳🇱' },
-  { code: 'SE', name: 'Sweden', flag: '🇸🇪' },
-  { code: 'NO', name: 'Norway', flag: '🇳🇴' },
-  { code: 'CH', name: 'Switzerland', flag: '🇨🇭' },
-  { code: 'AU', name: 'Australia', flag: '🇦🇺' },
-  { code: 'IN', name: 'India', flag: '🇮🇳' },
-  { code: 'CN', name: 'China', flag: '🇨🇳' },
-  { code: 'JP', name: 'Japan', flag: '🇯🇵' },
-  { code: 'BR', name: 'Brazil', flag: '🇧🇷' },
-  { code: 'TR', name: 'Turkey', flag: '🇹🇷' },
+  ...COUNTRY_DIAL_CODES.map((entry) => ({
+    code: entry.iso,
+    name: entry.name,
+    flag: entry.flag,
+  })),
   { code: 'OTHER', name: 'Other', flag: '🌍' },
 ];
 
@@ -132,15 +109,38 @@ export interface PresetAvatarOption {
 }
 
 function makePresetSvgDataUrl(bgTop: string, bgBottom: string, emoji: string): string {
-  const svg = `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 120 120"><defs><linearGradient id="g" x1="0" y1="0" x2="0" y2="1"><stop offset="0%" stop-color="${bgTop}"/><stop offset="100%" stop-color="${bgBottom}"/></linearGradient></defs><rect width="120" height="120" rx="60" fill="url(#g)"/><text x="60" y="76" font-size="58" text-anchor="middle">${emoji}</text></svg>`;
+  const svg = `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 120 120"><defs><linearGradient id="g" x1="0" y1="0" x2="0" y2="1"><stop offset="0%" stop-color="${bgTop}"/><stop offset="100%" stop-color="${bgBottom}"/></linearGradient></defs><rect width="120" height="120" rx="60" fill="url(#g)"/><text x="60" y="77" font-size="56" text-anchor="middle">${emoji}</text></svg>`;
   return `data:image/svg+xml,${encodeURIComponent(svg)}`;
 }
+
+function makeCustomPresetSvgDataUrl(bgTop: string, bgBottom: string, innerSvg: string): string {
+  const svg = `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 120 120"><defs><linearGradient id="g" x1="0" y1="0" x2="0" y2="1"><stop offset="0%" stop-color="${bgTop}"/><stop offset="100%" stop-color="${bgBottom}"/></linearGradient></defs><rect width="120" height="120" rx="60" fill="url(#g)"/>${innerSvg}</svg>`;
+  return `data:image/svg+xml,${encodeURIComponent(svg)}`;
+}
+
+const SINI_CUP_SVG = `<path d="M46 28c0-6 5-8 5-14M60 26c0-6 5-8 5-14M74 28c0-6 5-8 5-14" fill="none" stroke="#fef3c7" stroke-width="4" stroke-linecap="round" opacity="0.85"/><path d="M36 42h48l-6 36c-1.2 7.5-7.6 13-15.2 13h-5.6c-7.6 0-14-5.5-15.2-13L36 42z" fill="#fffbeb" stroke="#78350f" stroke-width="3"/><ellipse cx="60" cy="43" rx="22" ry="5" fill="#451a03"/><path d="M41 56h38" stroke="#16a34a" stroke-width="4"/><path d="M42.5 64h35" stroke="#eab308" stroke-width="4"/><path d="M44 72h32" stroke="#dc2626" stroke-width="4"/><ellipse cx="60" cy="95" rx="28" ry="6" fill="#fef3c7" stroke="#78350f" stroke-width="2.5"/>`;
+
+const COFFEE_BEAN_SVG = `<g transform="rotate(-24 60 60)"><ellipse cx="60" cy="60" rx="27" ry="38" fill="#5c2d16" stroke="#2a1106" stroke-width="3"/><ellipse cx="52" cy="48" rx="9" ry="18" fill="#7c3f20" opacity="0.55"/><path d="M60 23c-11 18 11 54 0 74" fill="none" stroke="#230d04" stroke-width="5.5" stroke-linecap="round"/></g>`;
+
+const ETHIOPIA_FLAG_SVG = `<clipPath id="ef"><circle cx="60" cy="60" r="46"/></clipPath><g clip-path="url(#ef)"><rect x="14" y="14" width="92" height="31" fill="#078930"/><rect x="14" y="45" width="92" height="30" fill="#FCDD09"/><rect x="14" y="75" width="92" height="31" fill="#DA121A"/><circle cx="60" cy="60" r="19" fill="#0F47AF"/><polygon points="60,44 63.6,55 75.2,55 65.8,61.8 69.4,72.8 60,66 50.6,72.8 54.2,61.8 44.8,55 56.4,55" fill="none" stroke="#FCDD09" stroke-width="2.8" stroke-linejoin="round"/></g><circle cx="60" cy="60" r="46" fill="none" stroke="#fef08a" stroke-width="3"/>`;
+
+const LIGHTNING_RUNNER_SVG = `<polygon points="68,18 36,64 56,64 49,102 84,54 62,54" fill="#fde047" stroke="#92400e" stroke-width="3" stroke-linejoin="round"/><circle cx="84" cy="30" r="7" fill="#fff8eb"/>`;
 
 export const PRESET_AVATARS: readonly PresetAvatarOption[] = [
   { id: 'coffee', label: 'Buna', dataUrl: makePresetSvgDataUrl('#d97706', '#451a03', '☕') },
   { id: 'bolt', label: 'Bolt', dataUrl: makePresetSvgDataUrl('#f59e0b', '#78350f', '⚡') },
   { id: 'runner', label: 'Runner', dataUrl: makePresetSvgDataUrl('#b45309', '#291205', '🏃') },
   { id: 'star', label: 'Champion', dataUrl: makePresetSvgDataUrl('#ca8a04', '#422006', '🌟') },
+  { id: 'sini', label: 'Sini Cup', dataUrl: makeCustomPresetSvgDataUrl('#92400e', '#291205', SINI_CUP_SVG) },
+  { id: 'bean', label: 'Coffee Bean', dataUrl: makeCustomPresetSvgDataUrl('#b45309', '#301407', COFFEE_BEAN_SVG) },
+  { id: 'flame', label: 'Flame', dataUrl: makePresetSvgDataUrl('#ea580c', '#431407', '🔥') },
+  { id: 'trophy', label: 'Trophy', dataUrl: makePresetSvgDataUrl('#eab308', '#522607', '🏆') },
+  { id: 'crown', label: 'Crown', dataUrl: makePresetSvgDataUrl('#f59e0b', '#451a03', '👑') },
+  { id: 'lightning_runner', label: 'Spark Dash', dataUrl: makeCustomPresetSvgDataUrl('#d97706', '#3b1506', LIGHTNING_RUNNER_SVG) },
+  { id: 'ethiopia', label: 'Ethiopia', dataUrl: makeCustomPresetSvgDataUrl('#3b1f0e', '#1a0d05', ETHIOPIA_FLAG_SVG) },
+  { id: 'headphones', label: 'Headphones', dataUrl: makePresetSvgDataUrl('#a16207', '#271306', '🎧') },
+  { id: 'sneaker', label: 'Sneaker', dataUrl: makePresetSvgDataUrl('#c2410c', '#301105', '👟') },
+  { id: 'shield', label: 'Shield', dataUrl: makePresetSvgDataUrl('#78350f', '#1c0c04', '🛡️') },
 ];
 
 export function isPresetAvatarDataUrl(raw: unknown): boolean {
@@ -152,6 +152,74 @@ export function sanitizeAvatarOrPresetUrl(raw: unknown): string | null {
   if (isPresetAvatarDataUrl(raw)) return raw as string;
   return sanitizeAvatarPhotoUrl(raw);
 }
+
+export const NAME_CHANGE_COOLDOWN_DAYS = 7;
+export const NAME_CHANGE_COOLDOWN_MS = NAME_CHANGE_COOLDOWN_DAYS * 24 * 60 * 60 * 1000;
+
+export interface NameChangeCooldownStatus {
+  locked: boolean;
+  remainingMs: number;
+  remainingDays: number;
+  nextAvailableAtIso: string | null;
+  message: string | null;
+}
+
+export function sanitizeLastNameChangedAt(raw: unknown): string | undefined {
+  if (typeof raw !== 'string') return undefined;
+  const trimmed = raw.trim();
+  if (!trimmed) return undefined;
+  const ts = new Date(trimmed).getTime();
+  if (!Number.isFinite(ts) || ts <= 0) return undefined;
+  return new Date(ts).toISOString();
+}
+
+export function getNameChangeCooldownStatus(
+  lastNameChangedAt: string | null | undefined,
+  nowMs: number = Date.now(),
+): NameChangeCooldownStatus {
+  const validIso = sanitizeLastNameChangedAt(lastNameChangedAt);
+  if (!validIso) {
+    return {
+      locked: false,
+      remainingMs: 0,
+      remainingDays: 0,
+      nextAvailableAtIso: null,
+      message: null,
+    };
+  }
+  const changedAtMs = new Date(validIso).getTime();
+  const elapsedMs = nowMs - changedAtMs;
+  if (elapsedMs >= NAME_CHANGE_COOLDOWN_MS) {
+    return {
+      locked: false,
+      remainingMs: 0,
+      remainingDays: 0,
+      nextAvailableAtIso: null,
+      message: null,
+    };
+  }
+  const remainingMs = NAME_CHANGE_COOLDOWN_MS - Math.max(0, elapsedMs);
+  const remainingDays = Math.max(1, Math.ceil(remainingMs / (24 * 60 * 60 * 1000)));
+  const nextAvailableAtIso = new Date(changedAtMs + NAME_CHANGE_COOLDOWN_MS).toISOString();
+  const unit = remainingDays === 1 ? 'day' : 'days';
+  return {
+    locked: true,
+    remainingMs,
+    remainingDays,
+    nextAvailableAtIso,
+    message: `You can change your name once every 7 days. Next change available in ${remainingDays} ${unit}.`,
+  };
+}
+
+export function buildTelegramInitialDisplayName(
+  user?: { first_name?: unknown; last_name?: unknown } | null,
+): string {
+  if (!user || typeof user !== 'object') return '';
+  const first = typeof user.first_name === 'string' ? user.first_name.trim() : '';
+  const last = typeof user.last_name === 'string' ? user.last_name.trim() : '';
+  return [first, last].filter(Boolean).join(' ').replace(/\s+/g, ' ').slice(0, 40);
+}
+
 
 const CAPTCHA_ALPHABET = 'ABCDEFGHJKLMNPQRSTUVWXYZ23456789';
 

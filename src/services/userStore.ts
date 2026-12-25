@@ -1,10 +1,13 @@
 import {
+  getNameChangeCooldownStatus,
   sanitizeAvatarOrPresetUrl,
+  sanitizeLastNameChangedAt,
   validateOnboardingAge,
   validateOnboardingCountry,
   validateOnboardingGender,
   type OnboardingGender,
 } from './profileHelpers.ts';
+import { sanitizeE164Phone } from './phoneFormat.ts';
 
 export const USERS_STORAGE_KEY = 'buna_bolt_users';
 export const SESSION_STORAGE_KEY = 'buna_bolt_session';
@@ -16,9 +19,11 @@ export interface BunaBoltUserRecord {
   name?: string;
   username: string | null;
   photoUrl: string | null;
+  phoneNumber?: string;
   age?: number;
   gender?: OnboardingGender;
   country?: string;
+  lastNameChangedAt?: string;
   authMethod?: 'telegram';
   createdAt: string;
 }
@@ -31,9 +36,11 @@ export interface BunaBoltSessionRecord {
   username?: string | null;
   telegramId: string;
   photoUrl: string | null;
+  phoneNumber?: string;
   country?: string;
   age?: number;
   gender?: OnboardingGender;
+  lastNameChangedAt?: string;
   createdAt: string;
   signedInAt: string;
 }
@@ -90,15 +97,19 @@ export function listLocalUserRecords(
       const validAge = rec.age !== undefined ? validateOnboardingAge(rec.age) : null;
       const validGender = validateOnboardingGender(rec.gender) ?? undefined;
       const validCountry = validateOnboardingCountry(rec.country) ?? undefined;
+      const validPhone = sanitizeE164Phone(rec.phoneNumber) ?? undefined;
+      const validLastNameChangedAt = sanitizeLastNameChangedAt(rec.lastNameChangedAt);
 
       clean[telegramId] = {
         uid: typeof rec.uid === 'string' && rec.uid ? rec.uid : `tg_${telegramId}`,
         telegramId,
         displayName,
         name: displayName,
+        ...(validPhone ? { phoneNumber: validPhone } : {}),
         ...(validAge && validAge.valid ? { age: validAge.age } : {}),
         ...(validGender ? { gender: validGender } : {}),
         ...(validCountry ? { country: validCountry } : {}),
+        ...(validLastNameChangedAt ? { lastNameChangedAt: validLastNameChangedAt } : {}),
         authMethod: 'telegram',
         username: typeof rec.username === 'string' && rec.username.trim() ? rec.username.trim() : null,
         photoUrl: sanitizeAvatarOrPresetUrl(rec.photoUrl),
@@ -121,6 +132,21 @@ export function getLocalUserByTelegramId(
   return users[cleanId] ?? null;
 }
 
+export function getLocalUserByPhoneNumber(
+  phoneNumber: string,
+  storage: StorageLike | null = getDefaultStorage(),
+): BunaBoltUserRecord | null {
+  const normalized = sanitizeE164Phone(phoneNumber);
+  if (!normalized) return null;
+  const users = listLocalUserRecords(storage);
+  for (const record of Object.values(users)) {
+    if (record.phoneNumber && sanitizeE164Phone(record.phoneNumber) === normalized) {
+      return record;
+    }
+  }
+  return null;
+}
+
 export function saveLocalUserRecord(
   record: BunaBoltUserRecord,
   storage: StorageLike | null = getDefaultStorage(),
@@ -133,15 +159,19 @@ export function saveLocalUserRecord(
   if (!cleanTelegramId) {
     throw new Error('Missing Telegram user ID.');
   }
+  const validPhone = sanitizeE164Phone(record.phoneNumber) ?? undefined;
+  const validLastNameChangedAt = sanitizeLastNameChangedAt(record.lastNameChangedAt);
 
   const normalized: BunaBoltUserRecord = {
     uid: record.uid || `tg_${cleanTelegramId}`,
     telegramId: cleanTelegramId,
     displayName: cleanName,
     name: cleanName,
+    ...(validPhone ? { phoneNumber: validPhone } : {}),
     ...(record.age !== undefined ? { age: record.age } : {}),
     ...(record.gender ? { gender: record.gender } : {}),
     ...(record.country ? { country: record.country } : {}),
+    ...(validLastNameChangedAt ? { lastNameChangedAt: validLastNameChangedAt } : {}),
     authMethod: 'telegram',
     username: record.username ?? null,
     photoUrl: sanitizeAvatarOrPresetUrl(record.photoUrl),
@@ -166,6 +196,7 @@ export function createLocalUserRecord(
     displayName: string;
     username: string | null;
     photoUrl: string | null;
+    phoneNumber?: string;
     age?: number;
     gender?: OnboardingGender;
     country?: string;
@@ -184,6 +215,7 @@ export function createLocalUserRecord(
       name: input.displayName,
       username: input.username,
       photoUrl: input.photoUrl,
+      ...(input.phoneNumber ? { phoneNumber: input.phoneNumber } : {}),
       ...(input.age !== undefined ? { age: input.age } : {}),
       ...(input.gender ? { gender: input.gender } : {}),
       ...(input.country ? { country: input.country } : {}),
@@ -236,6 +268,8 @@ export function getLocalSession(
 
     const validGender = validateOnboardingGender(parsed.gender) ?? undefined;
     const validCountry = validateOnboardingCountry(parsed.country) ?? undefined;
+    const validPhone = sanitizeE164Phone(parsed.phoneNumber) ?? undefined;
+    const validLastNameChangedAt = sanitizeLastNameChangedAt(parsed.lastNameChangedAt);
 
     return {
       uid,
@@ -245,9 +279,11 @@ export function getLocalSession(
       ...(parsed.username !== undefined ? { username: parsed.username } : {}),
       telegramId,
       photoUrl: sanitizeAvatarOrPresetUrl(parsed.photoUrl),
+      ...(validPhone ? { phoneNumber: validPhone } : {}),
       ...(validCountry ? { country: validCountry } : {}),
       ...(typeof parsed.age === 'number' ? { age: parsed.age } : {}),
       ...(validGender ? { gender: validGender } : {}),
+      ...(validLastNameChangedAt ? { lastNameChangedAt: validLastNameChangedAt } : {}),
       createdAt: typeof parsed.createdAt === 'string' && parsed.createdAt ? parsed.createdAt : new Date().toISOString(),
       signedInAt: typeof parsed.signedInAt === 'string' && parsed.signedInAt ? parsed.signedInAt : new Date().toISOString(),
     };
@@ -295,6 +331,8 @@ export function saveSessionFromUserRecord(
   record: BunaBoltUserRecord,
   storage: StorageLike | null = getDefaultStorage(),
 ): BunaBoltSessionRecord {
+  const validPhone = sanitizeE164Phone(record.phoneNumber) ?? undefined;
+  const validLastNameChangedAt = sanitizeLastNameChangedAt(record.lastNameChangedAt);
   return saveLocalSession(
     {
       uid: record.uid,
@@ -304,9 +342,11 @@ export function saveSessionFromUserRecord(
       username: record.username ?? null,
       telegramId: record.telegramId,
       photoUrl: record.photoUrl ?? null,
+      ...(validPhone ? { phoneNumber: validPhone } : {}),
       ...(record.country ? { country: record.country } : {}),
       ...(record.age !== undefined ? { age: record.age } : {}),
       ...(record.gender ? { gender: record.gender } : {}),
+      ...(validLastNameChangedAt ? { lastNameChangedAt: validLastNameChangedAt } : {}),
       createdAt: record.createdAt,
       signedInAt: new Date().toISOString(),
     },
@@ -334,6 +374,7 @@ export function updateLocalUserProfileAndSession(
     country: string;
   },
   storage: StorageLike | null = getDefaultStorage(),
+  nowMs: number = Date.now(),
 ): { account: BunaBoltUserRecord; session: BunaBoltSessionRecord } {
   const cleanName = sanitizeAccountDisplayName(input.name);
   if (!cleanName) {
@@ -359,7 +400,28 @@ export function updateLocalUserProfileAndSession(
 
   const existingRecord = getLocalUserByTelegramId(cleanTelegramId, storage);
   const currentSession = getLocalSession(storage);
-  const nowIso = new Date().toISOString();
+  const nowIso = new Date(nowMs).toISOString();
+
+  const previousName = sanitizeAccountDisplayName(
+    existingRecord?.name ||
+      existingRecord?.displayName ||
+      currentSession?.name ||
+      currentSession?.displayName ||
+      '',
+  );
+  const previousLastNameChangedAt =
+    sanitizeLastNameChangedAt(existingRecord?.lastNameChangedAt) ??
+    sanitizeLastNameChangedAt(currentSession?.lastNameChangedAt);
+  const nameChanged = previousName.length > 0 && cleanName !== previousName;
+
+  if (nameChanged) {
+    const cooldown = getNameChangeCooldownStatus(previousLastNameChangedAt, nowMs);
+    if (cooldown.locked && cooldown.message) {
+      throw new Error(cooldown.message);
+    }
+  }
+
+  const nextLastNameChangedAt = nameChanged ? nowIso : previousLastNameChangedAt;
 
   const updatedAccount = saveLocalUserRecord(
     {
@@ -372,9 +434,15 @@ export function updateLocalUserProfileAndSession(
           ? input.username
           : existingRecord?.username ?? currentSession?.username ?? null,
       photoUrl: sanitizeAvatarOrPresetUrl(input.photoUrl),
+      ...(existingRecord?.phoneNumber
+        ? { phoneNumber: existingRecord.phoneNumber }
+        : currentSession?.phoneNumber
+          ? { phoneNumber: currentSession.phoneNumber }
+          : {}),
       age: ageCheck.age,
       gender: validGender,
       country: validCountry,
+      ...(nextLastNameChangedAt ? { lastNameChangedAt: nextLastNameChangedAt } : {}),
       authMethod: 'telegram',
       createdAt: existingRecord?.createdAt || currentSession?.createdAt || nowIso,
     },
@@ -390,9 +458,13 @@ export function updateLocalUserProfileAndSession(
       username: updatedAccount.username,
       telegramId: updatedAccount.telegramId,
       photoUrl: updatedAccount.photoUrl,
+      ...(updatedAccount.phoneNumber ? { phoneNumber: updatedAccount.phoneNumber } : {}),
       country: updatedAccount.country,
       age: updatedAccount.age,
       gender: updatedAccount.gender,
+      ...(updatedAccount.lastNameChangedAt
+        ? { lastNameChangedAt: updatedAccount.lastNameChangedAt }
+        : {}),
       createdAt: updatedAccount.createdAt,
       signedInAt: currentSession?.signedInAt || nowIso,
     },

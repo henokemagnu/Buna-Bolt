@@ -15,12 +15,13 @@ import {
   deletePendingRegistration,
   deleteSessionUser,
   getExpectedOrigin,
-  getPendingRegistrationUser,
+  getPendingRegistrationEntry,
   getRedirectUri,
   getSessionUser,
   getSignupCodeCooldownStatus,
   isAllowedRequestOrigin,
   issuePendingSignupCode,
+  markPendingRegistrationCodeVerified,
   renderOAuthCallbackHtml,
   saveSessionUser,
   verifyPendingSignupCode,
@@ -29,13 +30,18 @@ import {
   createServerUserAccount,
   createShopOrder,
   deleteServerAccountCompletely,
+  findServerUserByPhoneNumber,
   findServerUserByTelegramId,
   fulfillShopOrder,
   getOrInitServerProfile,
+  getPhoneToChatMapping,
   getShopOrder,
+  linkPhoneToTelegramChat,
   listServerLeaderboard,
   markShopOrderFailed,
   mergeLeaderboardEntries,
+  NameChangeCooldownError,
+  recordBotChatStart,
   resetServerProfileAndScore,
   saveServerProfile,
   setShopOrderInvoiceUrl,
@@ -45,22 +51,28 @@ import {
 import { getShopPackageById, SHOP_PACKAGES } from './src/game/shop.ts';
 import type { LeaderboardEntry, RunnerId } from './src/game/types.ts';
 import {
+  BOT_NOT_STARTED_MESSAGE,
   getUtcWeekStartMs,
   isTimestampInUtcWeek,
   LEADERBOARD_TOP_LIMIT,
+  PHONE_CHAT_MISMATCH_MESSAGE,
   sanitizeAvatarOrPresetUrl,
   SIGNUP_CODE_COOLDOWN_SECONDS,
   SIGNUP_CODE_EXPIRED_MESSAGE,
   SIGNUP_CODE_MISMATCH_MESSAGE,
+  TELEGRAM_BOT_VERIFY_URL,
   validateOnboardingCountry,
 } from './src/services/profileHelpers.ts';
+import { PHONE_AUTH_ERRORS, sanitizeE164Phone } from './src/services/phoneFormat.ts';
 import {
   decodeTgAuthResultBase64,
   generateSignupVerificationCode,
   getPublicTelegramClientId,
+  normalizeTelegramContactPhone,
   parseUnsafeTelegramWebAppInitData,
   resolveTelegramBotToken,
   resolveTelegramConfig,
+  sendTelegramBotMessage,
   sendTelegramBotVerificationCode,
   verifyTelegramBotAuthPayload,
   verifyTelegramIdToken,
@@ -386,24 +398,201 @@ app.post('/api/auth/telegram/verify', async (req, res) => {
   }
 });
 
+function verifyPhoneToBotChatMatch(params: {
+  phoneNumber: unknown;
+  telegramId: string;
+}):
+  | { ok: true; phoneE164: string; chatId: string; telegramId: string }
+  | { ok: false; status: number; code: string; error: string; botUrl?: string } {
+  const cleanPhone = sanitizeE164Phone(params.phoneNumber);
+  if (!cleanPhone) {
+    return {
+      ok: false,
+      status: 400,
+      code: 'INVALID_FORMAT',
+      error: PHONE_AUTH_ERRORS.INVALID_FORMAT,
+    };
+  }
+
+  const mapping = getPhoneToChatMapping(cleanPhone);
+  if (!mapping) {
+    return {
+      ok: false,
+      status: 403,
+      code: 'BOT_NOT_STARTED',
+      error: BOT_NOT_STARTED_MESSAGE,
+      botUrl: TELEGRAM_BOT_VERIFY_URL,
+    };
+  }
+
+  const cleanTgId = String(params.telegramId ?? '').trim();
+  if (!cleanTgId || mapping.telegramId !== cleanTgId) {
+    return {
+      ok: false,
+      status: 403,
+      code: 'PHONE_CHAT_MISMATCH',
+      error: PHONE_CHAT_MISMATCH_MESSAGE,
+      botUrl: TELEGRAM_BOT_VERIFY_URL,
+    };
+  }
+
+  return {
+    ok: true,
+    phoneE164: mapping.phoneE164,
+    chatId: mapping.chatId,
+    telegramId: mapping.telegramId,
+  };
+}
+
+async function deliverStrictSignupCode(params: {
+  pendingRegistrationToken: string;
+  phoneE164: string;
+  telegramId: string;
+  botToken: string;
+}): Promise<
+  | {
+      ok: true;
+      sentAt: number;
+      expiresAt: number;
+      cooldownSeconds: number;
+    }
+  | {
+      ok: false;
+      status: number;
+      code: string;
+      error: string;
+      botUrl?: string;
+    }
+> {
+  const match = verifyPhoneToBotChatMatch({
+    phoneNumber: params.phoneE164,
+    telegramId: params.telegramId,
+  });
+  if (!match.ok) {
+    return match;
+  }
+
+  const code = generateSignupVerificationCode();
+  const delivery = await sendTelegramBotVerificationCode({
+    chatId: match.chatId,
+    code,
+    botToken: params.botToken,
+  });
+
+  if (!delivery.delivered) {
+    if (delivery.botNotStarted) {
+      return {
+        ok: false,
+        status: 403,
+        code: 'BOT_NOT_STARTED',
+        error: BOT_NOT_STARTED_MESSAGE,
+        botUrl: TELEGRAM_BOT_VERIFY_URL,
+      };
+    }
+    return {
+      ok: false,
+      status: 502,
+      code: 'BOT_API_ERROR',
+      error:
+        delivery.botApiError ||
+        'Unable to send verification code via Telegram right now. Please try again.',
+    };
+  }
+
+  // Only start the 60-second cooldown once Telegram confirms the DM was delivered
+  const issued = issuePendingSignupCode(params.pendingRegistrationToken, params.telegramId, code);
+  return {
+    ok: true,
+    sentAt: issued.sentAtMs,
+    expiresAt: issued.expiresAtMs,
+    cooldownSeconds: SIGNUP_CODE_COOLDOWN_SECONDS,
+  };
+}
+
 app.post('/api/telegram/send-signup-code', async (req, res) => {
   if (!isAllowedRequestOrigin(req.headers.origin, req.headers['x-forwarded-host'] || req.headers.host)) {
     res.status(403).json({ error: 'Forbidden origin' });
     return;
   }
 
-  const body = (req.body ?? {}) as { pendingRegistrationToken?: unknown };
+  const botToken = resolveTelegramBotToken();
+  if (!botToken) {
+    res.status(503).json({
+      ok: false,
+      code: 'BOT_NOT_CONFIGURED',
+      botUrl: TELEGRAM_BOT_VERIFY_URL,
+      error:
+        'Telegram bot verification is unavailable because TELEGRAM_BOT_TOKEN is not configured on the server.',
+    });
+    return;
+  }
+
+  const body = (req.body ?? {}) as {
+    pendingRegistrationToken?: unknown;
+    initData?: unknown;
+    phoneNumber?: unknown;
+  };
+  const rawInitData = typeof body.initData === 'string' ? body.initData.trim() : '';
+  if (!rawInitData) {
+    res.status(401).json({
+      ok: false,
+      code: 'INIT_DATA_REQUIRED',
+      error:
+        'Verified Telegram Mini App session is required. Please reopen Buna Bolt from @bunaboltgame.',
+      botUrl: TELEGRAM_BOT_VERIFY_URL,
+    });
+    return;
+  }
+
+  let verifiedUser;
+  try {
+    verifiedUser = verifyTelegramWebAppInitData(rawInitData, botToken);
+  } catch (err) {
+    res.status(401).json({
+      ok: false,
+      code: 'INVALID_INIT_DATA',
+      error:
+        err instanceof Error
+          ? err.message
+          : 'Unable to verify Telegram Mini App session.',
+    });
+    return;
+  }
+
   const token =
     typeof body.pendingRegistrationToken === 'string' ? body.pendingRegistrationToken.trim() : '';
-  const pendingUser = getPendingRegistrationUser(token);
-  if (!pendingUser) {
+  const pendingEntry = getPendingRegistrationEntry(token);
+  if (!pendingEntry) {
     res.status(401).json({
+      ok: false,
+      code: 'REGISTRATION_EXPIRED',
       error: 'Telegram verification expired. Please restart Sign-Up.',
     });
     return;
   }
 
-  const cooldown = getSignupCodeCooldownStatus(pendingUser.telegramId);
+  if (pendingEntry.telegramUser.telegramId !== verifiedUser.telegramId) {
+    res.status(403).json({
+      ok: false,
+      code: 'PHONE_CHAT_MISMATCH',
+      error: PHONE_CHAT_MISMATCH_MESSAGE,
+      botUrl: TELEGRAM_BOT_VERIFY_URL,
+    });
+    return;
+  }
+
+  const resolvedPhone = sanitizeE164Phone(pendingEntry.phoneNumber ?? body.phoneNumber);
+  if (!resolvedPhone) {
+    res.status(403).json({
+      ok: false,
+      code: 'BOT_NOT_STARTED',
+      error: BOT_NOT_STARTED_MESSAGE,
+      botUrl: TELEGRAM_BOT_VERIFY_URL,
+    });
+    return;
+  }
+
+  const cooldown = getSignupCodeCooldownStatus(verifiedUser.telegramId);
   if (cooldown.active) {
     res.status(429).json({
       ok: false,
@@ -416,38 +605,265 @@ app.post('/api/telegram/send-signup-code', async (req, res) => {
     return;
   }
 
-  const code = generateSignupVerificationCode();
-  const issued = issuePendingSignupCode(token, pendingUser.telegramId, code);
-
-  const delivery = await sendTelegramBotVerificationCode({
-    chatId: pendingUser.telegramId,
-    code,
-    botToken: resolveTelegramBotToken(),
+  const sent = await deliverStrictSignupCode({
+    pendingRegistrationToken: token,
+    phoneE164: resolvedPhone,
+    telegramId: verifiedUser.telegramId,
+    botToken,
   });
 
-  if (delivery.delivered) {
-    res.json({
-      ok: true,
-      delivered: true,
-      fallback: false,
-      sentAt: issued.sentAtMs,
-      expiresAt: issued.expiresAtMs,
-      cooldownSeconds: SIGNUP_CODE_COOLDOWN_SECONDS,
+  if (!sent.ok) {
+    res.status(sent.status).json({
+      ok: false,
+      code: sent.code,
+      error: sent.error,
+      ...(sent.botUrl ? { botUrl: sent.botUrl } : {}),
     });
     return;
   }
 
   res.json({
     ok: true,
-    delivered: false,
-    fallback: true,
-    fallbackReason: delivery.botApiError ? 'bot_api_error' : 'missing_token',
-    fallbackCode: code,
-    fallbackMessage: delivery.message,
-    sentAt: issued.sentAtMs,
-    expiresAt: issued.expiresAtMs,
-    cooldownSeconds: SIGNUP_CODE_COOLDOWN_SECONDS,
-    ...(delivery.botApiError ? { botApiError: delivery.botApiError } : {}),
+    delivered: true,
+    fallback: false,
+    sentAt: sent.sentAt,
+    expiresAt: sent.expiresAt,
+    cooldownSeconds: sent.cooldownSeconds,
+  });
+});
+
+app.post('/api/auth/phone/signin', (req, res) => {
+  if (!isAllowedRequestOrigin(req.headers.origin, req.headers['x-forwarded-host'] || req.headers.host)) {
+    res.status(403).json({ error: 'Forbidden origin' });
+    return;
+  }
+
+  const body = (req.body ?? {}) as { phoneNumber?: unknown };
+  const cleanPhone = sanitizeE164Phone(body.phoneNumber);
+  if (!cleanPhone) {
+    res.status(400).json({ ok: false, error: PHONE_AUTH_ERRORS.INVALID_FORMAT });
+    return;
+  }
+
+  const existing = findServerUserByPhoneNumber(cleanPhone);
+  if (!existing) {
+    res.json({
+      ok: true,
+      found: false,
+      error: PHONE_AUTH_ERRORS.NO_ACCOUNT,
+    });
+    return;
+  }
+
+  const sessionUser = {
+    uid: existing.uid,
+    telegramId: existing.telegramId,
+    displayName: existing.displayName,
+    username: existing.username,
+    photoUrl: existing.photoUrl,
+    ...(existing.phoneNumber ? { phoneNumber: existing.phoneNumber } : {}),
+    ...(existing.country ? { country: existing.country } : {}),
+  };
+  const sessionId = crypto.randomBytes(32).toString('hex');
+  saveSessionUser(sessionId, sessionUser);
+  res.cookie(SESSION_COOKIE_NAME, sessionId, {
+    ...BASE_COOKIE_OPTIONS,
+    maxAge: 7 * 24 * 60 * 60 * 1000,
+  });
+  res.json({
+    ok: true,
+    found: true,
+    user: sessionUser,
+    account: existing,
+  });
+});
+
+app.post('/api/auth/phone/start-signup', async (req, res) => {
+  if (!isAllowedRequestOrigin(req.headers.origin, req.headers['x-forwarded-host'] || req.headers.host)) {
+    res.status(403).json({ error: 'Forbidden origin' });
+    return;
+  }
+
+  const body = (req.body ?? {}) as {
+    phoneNumber?: unknown;
+    initData?: unknown;
+    initDataUnsafeUser?: unknown;
+  };
+  const cleanPhone = sanitizeE164Phone(body.phoneNumber);
+  if (!cleanPhone) {
+    res.status(400).json({ ok: false, error: PHONE_AUTH_ERRORS.INVALID_FORMAT });
+    return;
+  }
+
+  const existingPhoneOwner = findServerUserByPhoneNumber(cleanPhone);
+  if (existingPhoneOwner) {
+    res.status(409).json({
+      ok: false,
+      duplicate: true,
+      error: PHONE_AUTH_ERRORS.DUPLICATE_ACCOUNT,
+    });
+    return;
+  }
+
+  const botToken = resolveTelegramBotToken();
+  if (!botToken) {
+    res.status(503).json({
+      ok: false,
+      code: 'BOT_NOT_CONFIGURED',
+      botUrl: TELEGRAM_BOT_VERIFY_URL,
+      error:
+        'Telegram bot verification is unavailable because TELEGRAM_BOT_TOKEN is not configured on the server.',
+    });
+    return;
+  }
+
+  const rawInitData = typeof body.initData === 'string' ? body.initData.trim() : '';
+  if (!rawInitData) {
+    res.status(401).json({
+      ok: false,
+      code: 'INIT_DATA_REQUIRED',
+      error:
+        'Verified Telegram Mini App session is required. Please reopen Buna Bolt from @bunaboltgame.',
+      botUrl: TELEGRAM_BOT_VERIFY_URL,
+    });
+    return;
+  }
+
+  let user;
+  try {
+    user = verifyTelegramWebAppInitData(rawInitData, botToken);
+  } catch (err) {
+    res.status(401).json({
+      ok: false,
+      code: 'INVALID_INIT_DATA',
+      error: err instanceof Error ? err.message : 'Telegram verification failed',
+    });
+    return;
+  }
+
+  const existingTelegramOwner = findServerUserByTelegramId(user.telegramId);
+  if (existingTelegramOwner) {
+    res.status(409).json({
+      ok: false,
+      duplicate: true,
+      error:
+        existingTelegramOwner.phoneNumber === cleanPhone
+          ? PHONE_AUTH_ERRORS.DUPLICATE_ACCOUNT
+          : 'An account already exists with this Telegram account. Please Sign-In.',
+    });
+    return;
+  }
+
+  const phoneMatch = verifyPhoneToBotChatMatch({
+    phoneNumber: cleanPhone,
+    telegramId: user.telegramId,
+  });
+  if (!phoneMatch.ok) {
+    res.status(phoneMatch.status).json({
+      ok: false,
+      code: phoneMatch.code,
+      error: phoneMatch.error,
+      ...(phoneMatch.botUrl ? { botUrl: phoneMatch.botUrl } : {}),
+    });
+    return;
+  }
+
+  const pendingRegistrationToken = createPendingRegistration(user, {
+    phoneNumber: phoneMatch.phoneE164,
+  });
+
+  const cooldown = getSignupCodeCooldownStatus(user.telegramId);
+  if (cooldown.active) {
+    res.json({
+      ok: true,
+      pendingRegistrationToken,
+      phoneNumber: phoneMatch.phoneE164,
+      telegramUser: user,
+      rateLimited: true,
+      retryAfterSeconds: cooldown.remainingSeconds,
+      sentAt: cooldown.sentAtMs,
+      expiresAt: cooldown.expiresAtMs,
+      delivered: false,
+      fallback: false,
+    });
+    return;
+  }
+
+  const sent = await deliverStrictSignupCode({
+    pendingRegistrationToken,
+    phoneE164: phoneMatch.phoneE164,
+    telegramId: user.telegramId,
+    botToken,
+  });
+
+  if (!sent.ok) {
+    deletePendingRegistration(pendingRegistrationToken);
+    res.status(sent.status).json({
+      ok: false,
+      code: sent.code,
+      error: sent.error,
+      ...(sent.botUrl ? { botUrl: sent.botUrl } : {}),
+    });
+    return;
+  }
+
+  res.json({
+    ok: true,
+    pendingRegistrationToken,
+    phoneNumber: phoneMatch.phoneE164,
+    telegramUser: user,
+    delivered: true,
+    fallback: false,
+    sentAt: sent.sentAt,
+    expiresAt: sent.expiresAt,
+    cooldownSeconds: sent.cooldownSeconds,
+  });
+});
+
+app.post('/api/telegram/verify-signup-code', (req, res) => {
+  if (!isAllowedRequestOrigin(req.headers.origin, req.headers['x-forwarded-host'] || req.headers.host)) {
+    res.status(403).json({ error: 'Forbidden origin' });
+    return;
+  }
+
+  const body = (req.body ?? {}) as {
+    pendingRegistrationToken?: unknown;
+    verificationCode?: unknown;
+  };
+  const token =
+    typeof body.pendingRegistrationToken === 'string' ? body.pendingRegistrationToken.trim() : '';
+  const entry = getPendingRegistrationEntry(token);
+  if (!entry) {
+    res.status(401).json({
+      ok: false,
+      error: 'Verification session expired. Please restart Sign-Up.',
+    });
+    return;
+  }
+
+  const submittedCode =
+    typeof body.verificationCode === 'string' ? body.verificationCode.trim() : '';
+  const codeCheck = verifyPendingSignupCode(token, submittedCode);
+  if (!codeCheck.ok) {
+    const reasonMessages = {
+      missing: SIGNUP_CODE_MISMATCH_MESSAGE,
+      expired: SIGNUP_CODE_EXPIRED_MESSAGE,
+      too_many_attempts: 'Too many incorrect attempts. Please tap Resend 6-Digit Code.',
+      mismatch: SIGNUP_CODE_MISMATCH_MESSAGE,
+    } as const;
+    res.status(400).json({
+      ok: false,
+      error: reasonMessages[codeCheck.reason],
+      codeReason: codeCheck.reason,
+    });
+    return;
+  }
+
+  markPendingRegistrationCodeVerified(token);
+  res.json({
+    ok: true,
+    verified: true,
+    ...(entry.phoneNumber ? { phoneNumber: entry.phoneNumber } : {}),
   });
 });
 
@@ -460,6 +876,7 @@ app.post('/api/auth/telegram/register', (req, res) => {
   const body = req.body as {
     pendingRegistrationToken?: unknown;
     verificationCode?: unknown;
+    phoneNumber?: unknown;
     displayName?: unknown;
     name?: unknown;
     photoUrl?: unknown;
@@ -482,37 +899,39 @@ app.post('/api/auth/telegram/register', (req, res) => {
     return;
   }
 
-  const pendingUser = getPendingRegistrationUser(token);
-  if (!pendingUser) {
+  const pendingEntry = getPendingRegistrationEntry(token);
+  if (!pendingEntry) {
     res.status(401).json({
       error: 'Telegram verification expired. Please try again.',
     });
     return;
   }
 
-  const submittedCode =
-    typeof body?.verificationCode === 'string' ? body.verificationCode.trim() : '';
-  if (submittedCode || body?.verificationCode !== undefined) {
-    const codeCheck = verifyPendingSignupCode(token, submittedCode);
-    if (!codeCheck.ok) {
-      const reasonMessages = {
-        missing: SIGNUP_CODE_MISMATCH_MESSAGE,
-        expired: SIGNUP_CODE_EXPIRED_MESSAGE,
-        too_many_attempts: 'Too many incorrect attempts. Please tap Resend 6-Digit Code.',
-        mismatch: SIGNUP_CODE_MISMATCH_MESSAGE,
-      } as const;
+  if (!pendingEntry.codeVerified) {
+    const submittedCode =
+      typeof body?.verificationCode === 'string' ? body.verificationCode.trim() : '';
+    if (submittedCode || body?.verificationCode !== undefined) {
+      const codeCheck = verifyPendingSignupCode(token, submittedCode);
+      if (!codeCheck.ok) {
+        const reasonMessages = {
+          missing: SIGNUP_CODE_MISMATCH_MESSAGE,
+          expired: SIGNUP_CODE_EXPIRED_MESSAGE,
+          too_many_attempts: 'Too many incorrect attempts. Please tap Resend 6-Digit Code.',
+          mismatch: SIGNUP_CODE_MISMATCH_MESSAGE,
+        } as const;
+        res.status(400).json({
+          error: reasonMessages[codeCheck.reason],
+          codeReason: codeCheck.reason,
+        });
+        return;
+      }
+    } else {
       res.status(400).json({
-        error: reasonMessages[codeCheck.reason],
-        codeReason: codeCheck.reason,
+        error: SIGNUP_CODE_MISMATCH_MESSAGE,
+        codeReason: 'missing',
       });
       return;
     }
-  } else {
-    res.status(400).json({
-      error: SIGNUP_CODE_MISMATCH_MESSAGE,
-      codeReason: 'missing',
-    });
-    return;
   }
 
   const verifiedTelegramUser = consumePendingRegistration(token);
@@ -524,6 +943,19 @@ app.post('/api/auth/telegram/register', (req, res) => {
   }
 
   try {
+    const phoneFromBody = body.phoneNumber !== undefined ? sanitizeE164Phone(body.phoneNumber) : null;
+    const resolvedPhone = verifiedTelegramUser.phoneNumber ?? phoneFromBody ?? undefined;
+
+    if (resolvedPhone) {
+      const phoneOwner = findServerUserByPhoneNumber(resolvedPhone);
+      if (phoneOwner) {
+        res.status(409).json({
+          error: PHONE_AUTH_ERRORS.DUPLICATE_ACCOUNT,
+        });
+        return;
+      }
+    }
+
     const existing = findServerUserByTelegramId(verifiedTelegramUser.telegramId);
     if (existing) {
       res.status(409).json({
@@ -542,6 +974,7 @@ app.post('/api/auth/telegram/register', (req, res) => {
           : typeof body.photoUrl === 'string'
             ? body.photoUrl
             : verifiedTelegramUser.photoUrl,
+      ...(resolvedPhone ? { phoneNumber: resolvedPhone } : {}),
       ...(body.age !== undefined ? { age: body.age as number | string } : {}),
       ...(body.gender !== undefined ? { gender: body.gender } : {}),
       ...(body.country !== undefined ? { country: body.country } : {}),
@@ -550,6 +983,7 @@ app.post('/api/auth/telegram/register', (req, res) => {
       ...verifiedTelegramUser,
       displayName: account.displayName,
       photoUrl: account.photoUrl,
+      ...(account.phoneNumber ? { phoneNumber: account.phoneNumber } : {}),
       ...(account.country ? { country: account.country } : {}),
     };
     const sessionId = crypto.randomBytes(32).toString('hex');
@@ -626,6 +1060,15 @@ app.put('/api/auth/telegram/profile', (req, res) => {
     saveSessionUser(sid, updatedSessionUser);
     res.json({ ok: true, user: updatedSessionUser, account });
   } catch (err) {
+    if (err instanceof NameChangeCooldownError) {
+      res.status(429).json({
+        error: err.message,
+        code: 'NAME_CHANGE_COOLDOWN',
+        nextAvailableAtIso: err.nextAvailableAtIso,
+        remainingDays: err.remainingDays,
+      });
+      return;
+    }
     res.status(400).json({
       error: err instanceof Error ? err.message : 'Unable to update Buna Bolt profile.',
     });
@@ -985,6 +1428,14 @@ app.post('/api/telegram/webhook', async (req, res) => {
       invoice_payload?: string;
     };
     message?: {
+      text?: string;
+      date?: number;
+      chat?: { id?: number | string; type?: string };
+      from?: { id?: number | string };
+      contact?: {
+        phone_number?: string;
+        user_id?: number | string;
+      };
       successful_payment?: {
         currency?: string;
         total_amount?: number;
@@ -1019,21 +1470,80 @@ app.post('/api/telegram/webhook', async (req, res) => {
       return;
     }
 
-    const payment = update.message?.successful_payment;
-    if (payment) {
-      const orderId = typeof payment.invoice_payload === 'string' ? payment.invoice_payload : '';
-      const chargeId =
-        typeof payment.telegram_payment_charge_id === 'string'
-          ? payment.telegram_payment_charge_id
-          : '';
-      const result = fulfillShopOrder({
-        orderId,
-        telegramChargeId: chargeId,
-        currency: typeof payment.currency === 'string' ? payment.currency : '',
-        totalAmount: typeof payment.total_amount === 'number' ? payment.total_amount : -1,
-      });
-      if (!result.ok) {
-        console.error('Telegram Stars fulfillment rejected:', result.reason);
+    const msg = update.message;
+    if (msg) {
+      const fromId = msg.from?.id !== undefined ? String(msg.from.id).trim() : '';
+      const chatId = msg.chat?.id !== undefined ? String(msg.chat.id).trim() : '';
+      const msgStartedAt =
+        typeof msg.date === 'number' && Number.isFinite(msg.date) && msg.date > 0
+          ? new Date(msg.date * 1000).toISOString()
+          : new Date().toISOString();
+
+      // 1. /start (including /start verify): save chat session and prompt Share Phone Number button
+      if (typeof msg.text === 'string' && /^\/start(?:@[a-zA-Z0-9_]+)?(?:\s|$)/i.test(msg.text.trim())) {
+        if (fromId && chatId && msg.chat?.type === 'private') {
+          recordBotChatStart({ chatId, telegramId: fromId, startedAt: msgStartedAt });
+          await sendTelegramBotMessage({
+            chatId,
+            text: 'Welcome to Buna Bolt! Tap "Share Phone Number" below so we can link your phone number for secure sign-up verification.',
+            replyMarkup: {
+              keyboard: [[{ text: 'Share Phone Number', request_contact: true }]],
+              resize_keyboard: true,
+              one_time_keyboard: true,
+            },
+          });
+        }
+      }
+
+      // 2. Contact sharing: strictly verify contact belongs to sender (anti-spoofing) before linking
+      if (msg.contact && fromId && chatId && msg.chat?.type === 'private') {
+        const contactOwnerId =
+          msg.contact.user_id !== undefined ? String(msg.contact.user_id).trim() : '';
+        if (!contactOwnerId || contactOwnerId !== fromId) {
+          await sendTelegramBotMessage({
+            chatId,
+            text: 'Please tap the "Share Phone Number" button to share your own Telegram phone number.',
+          });
+        } else {
+          const normalizedPhone = normalizeTelegramContactPhone(msg.contact.phone_number);
+          if (normalizedPhone) {
+            linkPhoneToTelegramChat({
+              phoneNumber: normalizedPhone,
+              chatId,
+              telegramId: fromId,
+              startedAt: msgStartedAt,
+            });
+            await sendTelegramBotMessage({
+              chatId,
+              text: 'Your phone number is now linked to Buna Bolt. Return to the app to receive your 6-digit verification code.',
+              replyMarkup: { remove_keyboard: true },
+            });
+          } else {
+            await sendTelegramBotMessage({
+              chatId,
+              text: 'We could not read a valid international phone number from that contact. Please try again.',
+            });
+          }
+        }
+      }
+
+      // 3. Telegram Stars payment fulfillment
+      const payment = msg.successful_payment;
+      if (payment) {
+        const orderId = typeof payment.invoice_payload === 'string' ? payment.invoice_payload : '';
+        const chargeId =
+          typeof payment.telegram_payment_charge_id === 'string'
+            ? payment.telegram_payment_charge_id
+            : '';
+        const result = fulfillShopOrder({
+          orderId,
+          telegramChargeId: chargeId,
+          currency: typeof payment.currency === 'string' ? payment.currency : '',
+          totalAmount: typeof payment.total_amount === 'number' ? payment.total_amount : -1,
+        });
+        if (!result.ok) {
+          console.error('Telegram Stars fulfillment rejected:', result.reason);
+        }
       }
     }
   } catch (err) {

@@ -63,13 +63,18 @@ import {
 } from './BunaIcons';
 import { processAvatarUploadFile } from '../services/avatarUpload';
 import {
+  isSafeTelegramBotUrl,
   sendTelegramSignupCode,
   TelegramAuthError,
   type PendingTelegramRegistration,
   type SignupVerificationCodeResult,
   type TelegramUser,
 } from '../services/telegramAuth';
-import { sanitizeAccountDisplayName, type BunaBoltSessionRecord } from '../services/userStore';
+import {
+  getLocalUserByTelegramId,
+  sanitizeAccountDisplayName,
+  type BunaBoltSessionRecord,
+} from '../services/userStore';
 import {
   clearSignupCodeCooldown,
   computeRemainingCooldownSeconds,
@@ -79,6 +84,7 @@ import {
   GENDER_OPTIONS,
   generateDeleteAccountCaptchaCode,
   getCountryFlagEmoji,
+  getNameChangeCooldownStatus,
   isValidSignupVerificationCodeFormat,
   LEADERBOARD_TOP_LIMIT,
   loadSignupCodeCooldown,
@@ -90,6 +96,8 @@ import {
   SIGNUP_CODE_COOLDOWN_SECONDS,
   SIGNUP_CODE_EXPIRED_MESSAGE,
   SIGNUP_CODE_MISMATCH_MESSAGE,
+  TELEGRAM_BOT_VERIFY_URL,
+  BOT_NOT_STARTED_MESSAGE,
   validateDeleteAccountCaptchaInput,
   validateOnboardingAge,
   validateOnboardingCountry,
@@ -723,15 +731,11 @@ export function SettingsModal({
   onToggleMute,
   onSfxVolumeChange,
   onMusicVolumeChange,
-  onLoadMusicFile,
-  onLoadMusicUrl,
-  onClearMusic,
   onResetProgress,
   onSignOut,
   onClose,
 }: SettingsModalProps) {
   const { language, languageMeta, t, setLanguage } = useLanguage();
-  const [urlInput, setUrlInput] = useState('');
   const [confirmReset, setConfirmReset] = useState(false);
   const [resetBusy, setResetBusy] = useState(false);
   const [resetMessage, setResetMessage] = useState<'success' | 'error' | null>(null);
@@ -895,70 +899,15 @@ export function SettingsModal({
             />
           </div>
 
-          {/* Official Soundtrack Integration Slot (Section 10.3) */}
-          <div className="bg-[#1a0d05] border border-[#92400e] rounded-2xl p-3.5 space-y-2.5">
+          {/* Game Soundtrack Volume */}
+          <div
+            data-testid="settings-soundtrack-section"
+            className="bg-[#1a0d05] border border-[#92400e] rounded-2xl p-3.5 space-y-2.5"
+          >
             <div className="text-xs font-bold text-[#fde047] flex items-center gap-1.5">
               <Music className="w-3.5 h-3.5" />
               <span>{t.soundtrackSlotTitle}</span>
             </div>
-            <p className="text-[11px] text-[#fde68a]/75">
-              {t.soundtrackSlotHint}{' '}
-              <code dir="ltr">window.BunaBoltAudio.registerSoundtrack(url)</code>.
-            </p>
-
-            {musicStatus.loaded ? (
-              <div className="flex items-center justify-between gap-2 bg-[#261409] rounded-xl px-3 py-2 border border-[#15803d]">
-                <span className="text-xs font-bold text-[#86efac] truncate">{musicStatus.label}</span>
-                <button
-                  type="button"
-                  onClick={onClearMusic}
-                  className="text-xs font-bold text-[#fca5a5] hover:underline cursor-pointer"
-                >
-                  {t.remove}
-                </button>
-              </div>
-            ) : (
-              <>
-                <label className="w-full py-2 px-3 rounded-xl bg-[#381d0e] hover:bg-[#4a2612] border border-[#d97706]/60 text-xs font-bold text-[#fef3c7] flex items-center justify-center gap-2 cursor-pointer">
-                  <Upload className="w-4 h-4" />
-                  <span>{t.selectSoundtrackFile}</span>
-                  <input
-                    type="file"
-                    accept="audio/*"
-                    className="hidden"
-                    onChange={(e) => {
-                      const file = e.target.files?.[0];
-                      if (file) onLoadMusicFile(file);
-                    }}
-                  />
-                </label>
-
-                <form
-                  className="flex gap-1.5"
-                  onSubmit={(e) => {
-                    e.preventDefault();
-                    if (urlInput.trim()) {
-                      onLoadMusicUrl(urlInput.trim());
-                      setUrlInput('');
-                    }
-                  }}
-                >
-                  <input
-                    type="url"
-                    value={urlInput}
-                    onChange={(e) => setUrlInput(e.target.value)}
-                    placeholder={t.pasteSoundtrackUrl}
-                    className="flex-1 px-2.5 py-1.5 rounded-lg bg-[#261409] border border-[#78350f] text-xs text-[#fff8eb]"
-                  />
-                  <button
-                    type="submit"
-                    className="px-3 py-1.5 rounded-lg bg-[#f59e0b] text-[#231208] text-xs font-bold cursor-pointer"
-                  >
-                    {t.load}
-                  </button>
-                </form>
-              </>
-            )}
 
             <div>
               <label htmlFor="music-vol" className="flex justify-between text-xs font-bold text-[#fde68a] mb-1">
@@ -2227,12 +2176,17 @@ export function TelegramAuthNoticeModal({
     useState<SignupVerificationCodeResult | null>(null);
   const [cooldownExpiresAtMs, setCooldownExpiresAtMs] = useState<number | null>(null);
   const [remainingSeconds, setRemainingSeconds] = useState<number>(0);
+  const [botStartWarning, setBotStartWarning] = useState<{
+    message: string;
+    botUrl: string;
+  } | null>(null);
 
   useEffect(() => {
     if (pendingRegistration) {
       setDisplayName(pendingRegistration.suggestedDisplayName || '');
       setValidationError(null);
       setCodeError(null);
+      setBotStartWarning(null);
       setCreating(false);
       setCodeStepActive(false);
       setVerificationCode('');
@@ -2247,6 +2201,7 @@ export function TelegramAuthNoticeModal({
         setRemainingSeconds(0);
       }
     } else {
+      setBotStartWarning(null);
       setCooldownExpiresAtMs(null);
       setRemainingSeconds(0);
     }
@@ -2304,8 +2259,11 @@ export function TelegramAuthNoticeModal({
       setSendingCode(true);
       setCodeError(null);
       setValidationError(null);
+      setBotStartWarning(null);
       try {
-        const result = await sendTelegramSignupCode(pendingRegistration.pendingRegistrationToken);
+        const result = await sendTelegramSignupCode(pendingRegistration.pendingRegistrationToken, {
+          phoneNumber: pendingRegistration.phoneNumber,
+        });
         const nowMs = Date.now();
         const sentAtMs = typeof result.sentAt === 'number' ? result.sentAt : nowMs;
         const expiresAtMs =
@@ -2321,6 +2279,13 @@ export function TelegramAuthNoticeModal({
         setVerificationCode('');
         setCodeStepActive(true);
       } catch (err) {
+        if (err instanceof TelegramAuthError && err.errorCode === 'BOT_NOT_STARTED') {
+          setBotStartWarning({
+            message: err.message || BOT_NOT_STARTED_MESSAGE,
+            botUrl: isSafeTelegramBotUrl(err.botUrl) ? err.botUrl : TELEGRAM_BOT_VERIFY_URL,
+          });
+          return;
+        }
         if (err instanceof TelegramAuthError && err.rateLimited) {
           const nowMs = Date.now();
           const expiresAtMs =
@@ -2575,6 +2540,33 @@ export function TelegramAuthNoticeModal({
               </div>
             )}
 
+            {botStartWarning && (
+              <div
+                role="alert"
+                data-testid="notice-bot-not-started-warning"
+                className="rounded-xl bg-[#2a0e0e] border border-[#f87171]/85 p-2.5 space-y-2"
+              >
+                <div className="flex items-start gap-1.5 text-[11px] font-bold text-[#f87171] leading-snug">
+                  <AlertTriangle className="w-4 h-4 shrink-0 mt-0.5 text-[#f87171]" />
+                  <span>{botStartWarning.message}</span>
+                </div>
+                <a
+                  href={
+                    isSafeTelegramBotUrl(botStartWarning.botUrl)
+                      ? botStartWarning.botUrl
+                      : TELEGRAM_BOT_VERIFY_URL
+                  }
+                  target="_blank"
+                  rel="noopener noreferrer"
+                  data-testid="notice-start-bot-link"
+                  className="w-full py-2 px-3 rounded-lg bg-[#0088cc] hover:bg-[#009be6] text-white text-[11px] font-extrabold border border-[#7dd3fc]/70 flex items-center justify-center gap-1.5 cursor-pointer"
+                >
+                  <TelegramSvgIcon className="w-3.5 h-3.5 shrink-0" />
+                  <span>Start @bunaboltgame</span>
+                </a>
+              </div>
+            )}
+
             {validationError && (
               <p role="alert" className="text-[11px] text-[#f87171] font-semibold">
                 {validationError}
@@ -2716,6 +2708,15 @@ export function ProfileModal({
   const initialGender: OnboardingGender = session?.gender ?? 'Male';
   const initialCountry = session?.country ?? DEFAULT_COUNTRY_NAME;
 
+  const localAccountRecord = session?.telegramId
+    ? getLocalUserByTelegramId(session.telegramId)
+    : telegramUser?.telegramId
+      ? getLocalUserByTelegramId(telegramUser.telegramId)
+      : null;
+  const lastNameChangedAt =
+    session?.lastNameChangedAt ?? localAccountRecord?.lastNameChangedAt ?? null;
+  const nameCooldown = getNameChangeCooldownStatus(lastNameChangedAt);
+
   const [nameInput, setNameInput] = useState(initialName);
   const [photoUrl, setPhotoUrl] = useState<string | null>(initialPhoto);
   const [ageInput, setAgeInput] = useState(initialAge);
@@ -2822,6 +2823,17 @@ export function ProfileModal({
       return;
     }
 
+    const previousCleanName = sanitizeAccountDisplayName(initialName);
+    const liveCooldown = getNameChangeCooldownStatus(lastNameChangedAt);
+    if (liveCooldown.locked && cleanName !== previousCleanName) {
+      setErrorMsg(
+        liveCooldown.message || 'You can change your name once every 7 days.',
+      );
+      setNameInput(previousCleanName);
+      return;
+    }
+    const nameToSave = liveCooldown.locked ? previousCleanName : cleanName;
+
     const ageCheck = validateOnboardingAge(ageInput);
     if (!ageCheck.valid) {
       setErrorMsg(ageCheck.error);
@@ -2843,13 +2855,13 @@ export function ProfileModal({
     setSaving(true);
     try {
       await onSaveProfile({
-        name: cleanName,
+        name: nameToSave,
         photoUrl,
         age: ageCheck.age,
         gender: validGender,
         country: validCountry,
       });
-      setNameInput(cleanName);
+      setNameInput(nameToSave);
       setSavedNotice(true);
     } catch (err) {
       setErrorMsg(err instanceof Error ? err.message : 'Unable to save profile changes.');
@@ -2979,11 +2991,12 @@ export function ProfileModal({
               </div>
             </div>
 
-            <div className="flex items-center gap-2">
+            <div className="flex flex-wrap items-center gap-2 py-0.5">
               {PRESET_AVATARS.map((preset) => (
                 <button
                   key={preset.id}
                   type="button"
+                  title={preset.label}
                   aria-label={`Choose ${preset.label} avatar`}
                   onClick={() => {
                     setPhotoUrl(preset.dataUrl);
@@ -2991,7 +3004,7 @@ export function ProfileModal({
                     setSavedNotice(false);
                     setErrorMsg(null);
                   }}
-                  className={`w-8 h-8 rounded-full overflow-hidden border-2 cursor-pointer transition-transform hover:scale-105 ${
+                  className={`w-8 h-8 shrink-0 rounded-full overflow-hidden border-2 cursor-pointer transition-transform hover:scale-105 ${
                     photoUrl === preset.dataUrl ? 'border-[#fde047] scale-105' : 'border-[#78350f]'
                   }`}
                 >
@@ -3013,13 +3026,16 @@ export function ProfileModal({
             />
           </div>
 
-          {/* Name */}
+          {/* Name (locked for 7 days after post-signup rename) */}
           <div>
             <label
               htmlFor="profile-edit-name"
-              className="block text-[11px] font-bold uppercase tracking-wider text-[#fcd34d] mb-1"
+              className="flex items-center gap-1.5 text-[11px] font-bold uppercase tracking-wider text-[#fcd34d] mb-1"
             >
-              Name
+              <span>Name</span>
+              {nameCooldown.locked && (
+                <Lock className="w-3 h-3 text-[#fde68a]/70" aria-hidden="true" />
+              )}
             </label>
             <input
               id="profile-edit-name"
@@ -3027,14 +3043,31 @@ export function ProfileModal({
               type="text"
               value={nameInput}
               maxLength={40}
+              disabled={nameCooldown.locked || saving}
+              aria-describedby={nameCooldown.locked ? 'profile-name-cooldown-notice' : undefined}
               onChange={(e) => {
+                if (nameCooldown.locked) return;
                 setNameInput(e.target.value);
                 setSavedNotice(false);
                 if (errorMsg) setErrorMsg(null);
               }}
               placeholder="Your runner name"
-              className="w-full rounded-xl bg-[#1a0d05] border border-[#78350f] focus:border-[#f59e0b] focus:outline-none px-3 py-2 text-sm font-semibold text-[#fff8eb]"
+              className={`w-full rounded-xl border px-3 py-2 text-sm font-semibold focus:outline-none ${
+                nameCooldown.locked
+                  ? 'bg-[#140a04] border-[#78350f]/60 text-[#fde68a]/55 cursor-not-allowed'
+                  : 'bg-[#1a0d05] border-[#78350f] focus:border-[#f59e0b] text-[#fff8eb]'
+              }`}
             />
+            {nameCooldown.locked && nameCooldown.message && (
+              <p
+                id="profile-name-cooldown-notice"
+                data-testid="profile-name-cooldown-notice"
+                className="mt-1.5 flex items-start gap-1.5 text-[11px] font-semibold text-[#fbbf24]/90 leading-snug"
+              >
+                <Lock className="w-3.5 h-3.5 shrink-0 mt-0.5 text-[#fbbf24]" />
+                <span>{nameCooldown.message}</span>
+              </p>
+            )}
           </div>
 
           {/* Age & Gender */}

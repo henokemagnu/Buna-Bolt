@@ -7,6 +7,30 @@ export interface MusicSlotStatus {
   volume: number;
 }
 
+const MUSIC_VOLUME_STORAGE_KEY = 'buna_bolt_music_volume';
+
+function loadSavedMusicVolume(): number {
+  try {
+    if (typeof window === 'undefined' || !window.localStorage) return 0.5;
+    const raw = window.localStorage.getItem(MUSIC_VOLUME_STORAGE_KEY);
+    if (raw === null) return 0.5;
+    const parsed = Number(raw);
+    if (!Number.isFinite(parsed)) return 0.5;
+    return Math.max(0, Math.min(1, parsed));
+  } catch {
+    return 0.5;
+  }
+}
+
+function saveMusicVolume(vol: number): void {
+  try {
+    if (typeof window === 'undefined' || !window.localStorage) return;
+    window.localStorage.setItem(MUSIC_VOLUME_STORAGE_KEY, String(vol));
+  } catch {
+    // Ignore storage quota or restricted WebView errors
+  }
+}
+
 class BunaAudioManager {
   private ctx: AudioContext | null = null;
   private masterGain: GainNode | null = null;
@@ -24,7 +48,7 @@ class BunaAudioManager {
   // Does NOT synthesize or invent replacement music.
   private musicAudio: HTMLAudioElement | null = null;
   private musicLabel: string | null = null;
-  private musicVolume = 0.5;
+  private musicVolume = loadSavedMusicVolume();
   private onStatusChange: ((status: MusicSlotStatus) => void) | null = null;
 
   private ensureContext(): AudioContext | null {
@@ -484,6 +508,7 @@ class BunaAudioManager {
 
   public setMusicVolume(vol: number) {
     this.musicVolume = Math.max(0, Math.min(1, vol));
+    saveMusicVolume(this.musicVolume);
     if (this.musicAudio) {
       this.musicAudio.volume = this.musicVolume;
     }

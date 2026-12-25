@@ -9,10 +9,12 @@ import {
   createPendingRegistration,
   deletePendingRegistration,
   deleteSessionUser,
+  getPendingRegistrationEntry,
   getSessionUser,
   getSignupCodeCooldownStatus,
   isAllowedRequestOrigin,
   issuePendingSignupCode,
+  markPendingRegistrationCodeVerified,
   saveSessionUser,
   verifyPendingSignupCode,
 } from './oauthHelpers.ts';
@@ -20,7 +22,10 @@ import {
   decodeAndValidateTelegramIdToken,
   decodeTgAuthResultBase64,
   getPublicTelegramClientId,
+  isTelegramBotNotStartedError,
+  normalizeTelegramContactPhone,
   resolveTelegramConfig,
+  sendTelegramBotVerificationCode,
   verifyTelegramBotAuthPayload,
   verifyTelegramIdToken,
   verifyTelegramWebAppInitData,
@@ -28,12 +33,18 @@ import {
 } from './telegramAuth.ts';
 import {
   createServerUserAccount,
+  deletePhoneToChatByTelegramId,
   deleteServerAccountCompletely,
   deleteServerUserByTelegramId,
+  findServerUserByPhoneNumber,
   findServerUserByTelegramId,
+  getBotChatStart,
   getOrInitServerProfile,
+  getPhoneToChatMapping,
+  linkPhoneToTelegramChat,
   listServerLeaderboard,
   mergeLeaderboardEntries,
+  recordBotChatStart,
   resetServerProfileAndScore,
   submitServerLeaderboardRun,
   updateServerUserAccount,
@@ -703,3 +714,249 @@ test('signup verification code expires after 60s, invalidates old codes on resen
     clearSignupCodeCooldownForTelegramId(tgId);
   }
 });
+
+test('phone number accounts support E.164 lookup, duplicate prevention, and Verify-First code flag', () => {
+  const tgA = '91000111222';
+  const tgB = '91000111333';
+  const phoneA = '+251911223344';
+  const phoneB = '+447911123456';
+  let pendingToken: string | undefined;
+
+  try {
+    // Verify-First pending registration records phoneNumber and flips codeVerified only after code check
+    pendingToken = createPendingRegistration(
+      {
+        uid: `tg_${tgA}`,
+        telegramId: tgA,
+        displayName: 'Phone Tester',
+        username: 'phone_tester',
+        photoUrl: null,
+      },
+      { phoneNumber: phoneA },
+    );
+    assert.equal(getPendingRegistrationEntry(pendingToken)?.codeVerified, false);
+    assert.equal(getPendingRegistrationEntry(pendingToken)?.phoneNumber, phoneA);
+
+    issuePendingSignupCode(pendingToken, tgA, '654321', 1_750_000_000_000);
+    assert.deepEqual(verifyPendingSignupCode(pendingToken, '654321', 1_750_000_010_000), { ok: true });
+    assert.equal(markPendingRegistrationCodeVerified(pendingToken), true);
+    assert.equal(getPendingRegistrationEntry(pendingToken)?.codeVerified, true);
+    // Code is deleted once verified so it cannot be replayed
+    assert.deepEqual(verifyPendingSignupCode(pendingToken, '654321', 1_750_000_011_000), {
+      ok: false,
+      reason: 'missing',
+    });
+
+    const consumed = consumePendingRegistration(pendingToken);
+    pendingToken = undefined;
+    assert.equal(consumed?.phoneNumber, phoneA);
+
+    // Save account A with phoneA and look it up
+    const acctA = createServerUserAccount({
+      telegramId: tgA,
+      displayName: 'Abebe Phone',
+      username: 'phone_tester',
+      photoUrl: null,
+      phoneNumber: phoneA,
+      age: 26,
+      gender: 'Male',
+      country: 'Ethiopia',
+    });
+    assert.equal(acctA.phoneNumber, phoneA);
+    assert.equal(findServerUserByPhoneNumber(phoneA)?.telegramId, tgA);
+    assert.equal(findServerUserByPhoneNumber('+251 911 223 344')?.telegramId, tgA);
+    assert.equal(findServerUserByPhoneNumber('+251999888777'), null);
+
+    // Reject duplicate phone number on second account B
+    assert.throws(() =>
+      createServerUserAccount({
+        telegramId: tgB,
+        displayName: 'Other User',
+        username: null,
+        photoUrl: null,
+        phoneNumber: phoneA,
+      }),
+    );
+
+    // Account B succeeds with distinct phone B
+    createServerUserAccount({
+      telegramId: tgB,
+      displayName: 'Selam UK',
+      username: null,
+      photoUrl: null,
+      phoneNumber: phoneB,
+    });
+
+    // Updating account A profile preserves phoneA
+    const updatedA = updateServerUserAccount({
+      telegramId: tgA,
+      displayName: 'Abebe Updated',
+      photoUrl: null,
+      age: 27,
+      gender: 'Male',
+      country: 'Ethiopia',
+    });
+    assert.equal(updatedA.phoneNumber, phoneA);
+
+    // Updating account B to use A's phone throws duplicate error
+    assert.throws(() =>
+      updateServerUserAccount({
+        telegramId: tgB,
+        displayName: 'Selam UK',
+        photoUrl: null,
+        phoneNumber: phoneA,
+      }),
+    );
+  } finally {
+    deletePendingRegistration(pendingToken);
+    clearSignupCodeCooldownForTelegramId(tgA);
+    deleteServerAccountCompletely(tgA, `tg_${tgA}`);
+    deleteServerAccountCompletely(tgB, `tg_${tgB}`);
+  }
+});
+
+test('normalizeTelegramContactPhone and isTelegramBotNotStartedError strictly validate Telegram contact and DM errors', () => {
+  assert.equal(normalizeTelegramContactPhone('+251911223344'), '+251911223344');
+  assert.equal(normalizeTelegramContactPhone('251911223344'), '+251911223344');
+  assert.equal(normalizeTelegramContactPhone(' +44 7911-123-456 '), '+447911123456');
+  assert.equal(normalizeTelegramContactPhone(''), null);
+  assert.equal(normalizeTelegramContactPhone('invalid-phone'), null);
+  assert.equal(normalizeTelegramContactPhone(null), null);
+
+  assert.equal(isTelegramBotNotStartedError(403, 'Forbidden: bot was blocked by the user'), true);
+  assert.equal(isTelegramBotNotStartedError(403), true);
+  assert.equal(isTelegramBotNotStartedError(400, 'Bad Request: chat not found'), true);
+  assert.equal(isTelegramBotNotStartedError(400, "Forbidden: bot can't initiate conversation with a user"), true);
+  assert.equal(isTelegramBotNotStartedError(400, 'Bad Request: user is deactivated'), true);
+  assert.equal(isTelegramBotNotStartedError(500, 'Internal Server Error'), false);
+  assert.equal(isTelegramBotNotStartedError(429, 'Too Many Requests'), false);
+});
+
+test('sendTelegramBotVerificationCode distinguishes missing token, 403 BOT_NOT_STARTED, generic errors, and delivery success', async () => {
+  const noToken = await sendTelegramBotVerificationCode({
+    chatId: '123456',
+    code: '654321',
+    botToken: '',
+  });
+  assert.equal(noToken.delivered, false);
+  assert.equal(noToken.errorCode, 'BOT_NOT_CONFIGURED');
+
+  const forbiddenFetch: typeof fetch = async () =>
+    new Response(
+      JSON.stringify({ ok: false, description: "Forbidden: bot can't initiate conversation with a user" }),
+      { status: 403, headers: { 'Content-Type': 'application/json' } },
+    );
+  const blocked = await sendTelegramBotVerificationCode({
+    chatId: '123456',
+    code: '654321',
+    botToken: '999:FakeToken',
+    fetchImpl: forbiddenFetch,
+  });
+  assert.equal(blocked.delivered, false);
+  assert.equal(blocked.fallback, false);
+  assert.equal(blocked.botNotStarted, true);
+  assert.equal(blocked.httpStatus, 403);
+  assert.equal(blocked.errorCode, 'BOT_NOT_STARTED');
+
+  const genericErrFetch: typeof fetch = async () =>
+    new Response(
+      JSON.stringify({ ok: false, description: 'Internal Server Error' }),
+      { status: 500, headers: { 'Content-Type': 'application/json' } },
+    );
+  const apiErr = await sendTelegramBotVerificationCode({
+    chatId: '123456',
+    code: '654321',
+    botToken: '999:FakeToken',
+    fetchImpl: genericErrFetch,
+  });
+  assert.equal(apiErr.delivered, false);
+  assert.equal(apiErr.fallback, false);
+  assert.equal(apiErr.botNotStarted, false);
+  assert.equal(apiErr.errorCode, 'BOT_API_ERROR');
+
+  let capturedBody: Record<string, unknown> | null = null;
+  const okFetch: typeof fetch = async (_url, init) => {
+    capturedBody = JSON.parse(String(init?.body ?? '{}')) as Record<string, unknown>;
+    return new Response(JSON.stringify({ ok: true }), {
+      status: 200,
+      headers: { 'Content-Type': 'application/json' },
+    });
+  };
+  const ok = await sendTelegramBotVerificationCode({
+    chatId: '777888',
+    code: '123456',
+    botToken: '999:FakeToken',
+    fetchImpl: okFetch,
+  });
+  assert.equal(ok.delivered, true);
+  assert.equal(ok.fallback, false);
+  assert.equal(capturedBody?.['chat_id'], '777888');
+  assert.ok(String(capturedBody?.['text'] ?? '').includes('123456'));
+});
+
+test('phone_to_chat persistence records /start, cleans stale mappings on phone update, and purges on account delete', () => {
+  const tgA = '92000111001';
+  const tgB = '92000111002';
+  const phone1 = '+251911000001';
+  const phone2 = '+251911000002';
+
+  try {
+    // Reject invalid phone / IDs
+    assert.equal(recordBotChatStart({ chatId: 'bad', telegramId: tgA }), null);
+    assert.equal(linkPhoneToTelegramChat({ phoneNumber: 'not-e164', chatId: tgA, telegramId: tgA }), null);
+
+    const started = recordBotChatStart({
+      chatId: '500001',
+      telegramId: tgA,
+      startedAt: '2026-12-25T00:00:00.000Z',
+    });
+    assert.equal(started?.chatId, '500001');
+    assert.equal(getBotChatStart(tgA)?.startedAt, '2026-12-25T00:00:00.000Z');
+
+    // Link phone1 to tgA; inherits startedAt from /start
+    const linked1 = linkPhoneToTelegramChat({
+      phoneNumber: '+251 911 000 001',
+      chatId: '500001',
+      telegramId: tgA,
+    });
+    assert.equal(linked1?.phoneE164, phone1);
+    assert.equal(linked1?.startedAt, '2026-12-25T00:00:00.000Z');
+    assert.equal(getPhoneToChatMapping(phone1)?.telegramId, tgA);
+    assert.notEqual(getPhoneToChatMapping(phone1)?.telegramId, tgB);
+
+    // Updating tgA to phone2 removes stale phone1 mapping automatically
+    const linked2 = linkPhoneToTelegramChat({
+      phoneNumber: phone2,
+      chatId: '500001',
+      telegramId: tgA,
+    });
+    assert.equal(linked2?.phoneE164, phone2);
+    assert.equal(getPhoneToChatMapping(phone1), null);
+    assert.equal(getPhoneToChatMapping(phone2)?.chatId, '500001');
+
+    // Account deletion cleans phone_to_chat and botChats
+    createServerUserAccount({
+      telegramId: tgA,
+      displayName: 'Bot Link User',
+      username: 'botlink',
+      photoUrl: null,
+      phoneNumber: phone2,
+    });
+    deleteServerAccountCompletely(tgA, `tg_${tgA}`);
+    assert.equal(getPhoneToChatMapping(phone2), null);
+    assert.equal(getBotChatStart(tgA), null);
+
+    // Explicit deletePhoneToChatByTelegramId returns true when removed, false otherwise
+    linkPhoneToTelegramChat({ phoneNumber: phone1, chatId: '500002', telegramId: tgB });
+    assert.equal(deletePhoneToChatByTelegramId(tgB), true);
+    assert.equal(deletePhoneToChatByTelegramId(tgB), false);
+    assert.equal(getPhoneToChatMapping(phone1), null);
+  } finally {
+    deletePhoneToChatByTelegramId(tgA);
+    deletePhoneToChatByTelegramId(tgB);
+    deleteServerAccountCompletely(tgA, `tg_${tgA}`);
+    deleteServerAccountCompletely(tgB, `tg_${tgB}`);
+  }
+});
+
+
