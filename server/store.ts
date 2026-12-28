@@ -1,21 +1,33 @@
+import crypto from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
 import { isValidMissionId } from '../src/game/missions.ts';
-import { calculateFinalScore } from '../src/game/rules.ts';
+import {
+  calculateFinalScore,
+  clampUpgradeTier,
+  DEFAULT_PLAYER_UPGRADES,
+} from '../src/game/rules.ts';
 import type { LeaderboardEntry, PlayerProfile, RunnerId } from '../src/game/types.ts';
 import {
   getNameChangeCooldownStatus,
   getUtcWeekStartMs,
   isTimestampInUtcWeek,
   LEADERBOARD_TOP_LIMIT,
+  normalizeAuthUsername,
+  normalizeAuthUsernameKey,
   sanitizeAvatarOrPresetUrl,
   sanitizeLastNameChangedAt,
   validateOnboardingAge,
   validateOnboardingCountry,
   validateOnboardingGender,
+  validateStrictAuthUsername,
   type OnboardingGender,
 } from '../src/services/profileHelpers.ts';
-import { sanitizeE164Phone } from '../src/services/phoneFormat.ts';
+import {
+  normalizePhoneToE164,
+  PHONE_AUTH_ERRORS,
+  sanitizeE164Phone,
+} from '../src/services/phoneFormat.ts';
 
 const VALID_RUNNERS: RunnerId[] = ['abebe', 'selam', 'dawit'];
 const STORE_PATH = path.resolve('.data/buna-bolt-store.json');
@@ -41,14 +53,76 @@ export interface BunaBoltUserRecord {
   displayName: string;
   name?: string;
   username: string | null;
+  passwordHash?: string;
   photoUrl: string | null;
   phoneNumber?: string;
   age?: number;
   gender?: OnboardingGender;
   country?: string;
+  language?: string;
   lastNameChangedAt?: string;
   authMethod?: 'telegram';
   createdAt: string;
+}
+
+export type PublicServerUserRecord = Omit<BunaBoltUserRecord, 'passwordHash'> & {
+  hasPassword?: boolean;
+};
+
+export function toPublicServerUserRecord(record: BunaBoltUserRecord): PublicServerUserRecord {
+  const { passwordHash, ...rest } = record;
+  return {
+    ...rest,
+    hasPassword: Boolean(passwordHash),
+  };
+}
+
+export class UsernameRequiredError extends Error {
+  readonly code = 'USERNAME_REQUIRED';
+  constructor(message = 'Please enter a username.') {
+    super(message);
+    this.name = 'UsernameRequiredError';
+  }
+}
+
+export class UsernameInvalidError extends Error {
+  readonly code = 'USERNAME_INVALID';
+  constructor(message: string) {
+    super(message);
+    this.name = 'UsernameInvalidError';
+  }
+}
+
+export class UsernameConflictError extends Error {
+  readonly code = 'USERNAME_TAKEN';
+  constructor(message = 'This username is already taken. Please choose another one.') {
+    super(message);
+    this.name = 'UsernameConflictError';
+  }
+}
+
+export class PhoneRequiredError extends Error {
+  readonly code = 'PHONE_REQUIRED';
+  constructor(message: string = PHONE_AUTH_ERRORS.REQUIRED) {
+    super(message);
+    this.name = 'PhoneRequiredError';
+  }
+}
+
+export class PhoneInvalidError extends Error {
+  readonly code = 'PHONE_INVALID';
+  constructor(message = 'Please enter a valid international phone number.') {
+    super(message);
+    this.name = 'PhoneInvalidError';
+  }
+}
+
+export class PhoneConflictError extends Error {
+  readonly code = 'PHONE_TAKEN';
+  constructor(message: string = PHONE_AUTH_ERRORS.DUPLICATE_ACCOUNT) {
+    super(message);
+    this.name = 'PhoneConflictError';
+  }
 }
 
 export class NameChangeCooldownError extends Error {
@@ -60,6 +134,42 @@ export class NameChangeCooldownError extends Error {
     this.name = 'NameChangeCooldownError';
     this.nextAvailableAtIso = nextAvailableAtIso;
     this.remainingDays = remainingDays;
+  }
+}
+
+const SCRYPT_KEYLEN = 64;
+
+export async function hashPasswordScrypt(password: string): Promise<string> {
+  const salt = crypto.randomBytes(16).toString('hex');
+  const derivedKey = await new Promise<Buffer>((resolve, reject) => {
+    crypto.scrypt(password, salt, SCRYPT_KEYLEN, { N: 16384, r: 8, p: 1 }, (err, key) => {
+      if (err) reject(err);
+      else resolve(key);
+    });
+  });
+  return `${salt}:${derivedKey.toString('hex')}`;
+}
+
+export async function verifyPasswordScrypt(password: string, storedHash: string): Promise<boolean> {
+  if (typeof password !== 'string' || !password || typeof storedHash !== 'string' || !storedHash) {
+    return false;
+  }
+  const parts = storedHash.split(':');
+  if (parts.length !== 2) return false;
+  const [salt, keyHex] = parts;
+  if (!salt || !keyHex || !/^[0-9a-f]+$/i.test(keyHex)) return false;
+
+  try {
+    const expectedBuf = Buffer.from(keyHex, 'hex');
+    const derivedKey = await new Promise<Buffer>((resolve, reject) => {
+      crypto.scrypt(password, salt, expectedBuf.length, { N: 16384, r: 8, p: 1 }, (err, key) => {
+        if (err) reject(err);
+        else resolve(key);
+      });
+    });
+    return expectedBuf.length === derivedKey.length && crypto.timingSafeEqual(expectedBuf, derivedKey);
+  } catch {
+    return false;
   }
 }
 
@@ -95,26 +205,15 @@ export interface TelegramPhoneVerificationRecord {
   updatedAt: string;
 }
 
-export interface OtpCodeRecord {
-  telegramUserId: string;
-  codeHash: string;
-  phoneE164: string;
-  expiresAt: number;
-  lastSentAt: number;
-  attempts: number;
-  consumedAt: number | null;
-}
-
 interface StoreData {
   users?: Record<string, BunaBoltUserRecord>;
   profiles: Record<string, PlayerProfile>;
-  leaderboard: Record<string, LeaderboardEntry & { updatedAtMs: number }>;
+  leaderboard: Record<string, LeaderboardEntry & { updatedAtMs: number; lastRunId?: string }>;
   shopOrders?: Record<string, ShopOrder>;
   processedChargeIds?: Record<string, string>;
   phoneToChat?: Record<string, PhoneToChatRecord>;
   botChats?: Record<string, BotChatRecord>;
   telegramPhoneVerifications?: Record<string, TelegramPhoneVerificationRecord>;
-  otpCodes?: Record<string, OtpCodeRecord>;
   processedWebhookUpdates?: number[];
 }
 
@@ -151,6 +250,8 @@ export function createServerDefaultProfile(uid: string, displayName: string): Pl
       jebena_boost: 0,
       teff_shield: 0,
     },
+    upgrades: { ...DEFAULT_PLAYER_UPGRADES },
+    freeSurpriseBoxes: 0,
     missionStats: {
       totalDistance: 0,
       totalSini: 0,
@@ -204,6 +305,11 @@ export function sanitizeServerProfile(
       jebena_boost: Math.max(0, Math.min(5, toInt(input.powerUpLevels?.jebena_boost, 0))),
       teff_shield: Math.max(0, Math.min(5, toInt(input.powerUpLevels?.teff_shield, 0))),
     },
+    upgrades: {
+      multiplierSiniTier: clampUpgradeTier(input.upgrades?.multiplierSiniTier),
+      surpriseBoxCadenceTier: clampUpgradeTier(input.upgrades?.surpriseBoxCadenceTier),
+    },
+    freeSurpriseBoxes: toInt(input.freeSurpriseBoxes, 0),
     missionStats: {
       totalDistance: toInt(ms.totalDistance, 0),
       totalSini: toInt(ms.totalSini, 0),
@@ -242,8 +348,6 @@ function getStore(): StoreData {
             parsed.telegramPhoneVerifications && typeof parsed.telegramPhoneVerifications === 'object'
               ? parsed.telegramPhoneVerifications
               : {},
-          otpCodes:
-            parsed.otpCodes && typeof parsed.otpCodes === 'object' ? parsed.otpCodes : {},
           processedWebhookUpdates: Array.isArray(parsed.processedWebhookUpdates)
             ? parsed.processedWebhookUpdates.filter((id): id is number => typeof id === 'number' && Number.isFinite(id)).slice(-500)
             : [],
@@ -258,7 +362,6 @@ function getStore(): StoreData {
           phoneToChat: {},
           botChats: {},
           telegramPhoneVerifications: {},
-          otpCodes: {},
           processedWebhookUpdates: [],
         };
       }
@@ -272,7 +375,6 @@ function getStore(): StoreData {
         phoneToChat: {},
         botChats: {},
         telegramPhoneVerifications: {},
-        otpCodes: {},
         processedWebhookUpdates: [],
       };
     }
@@ -286,7 +388,6 @@ function getStore(): StoreData {
     phoneToChat: {},
     botChats: {},
     telegramPhoneVerifications: {},
-    otpCodes: {},
     processedWebhookUpdates: [],
   });
   store.users ??= {};
@@ -295,19 +396,26 @@ function getStore(): StoreData {
   store.phoneToChat ??= {};
   store.botChats ??= {};
   store.telegramPhoneVerifications ??= {};
-  store.otpCodes ??= {};
   store.processedWebhookUpdates ??= [];
   return store;
 }
 
-function persistStore(): void {
+function persistStore(throwOnError = false): void {
   const store = getStore();
+  const tmp = `${STORE_PATH}.tmp`;
   try {
     fs.mkdirSync(path.dirname(STORE_PATH), { recursive: true });
-    const tmp = `${STORE_PATH}.tmp`;
     fs.writeFileSync(tmp, JSON.stringify(store), { encoding: 'utf8', mode: 0o600 });
     fs.renameSync(tmp, STORE_PATH);
-  } catch {
+  } catch (err) {
+    try {
+      if (fs.existsSync(tmp)) fs.unlinkSync(tmp);
+    } catch {
+      // Ignore cleanup failure
+    }
+    if (throwOnError) {
+      throw err;
+    }
     // Non-fatal in read-only or ephemeral test environments
   }
 }
@@ -321,12 +429,25 @@ export function findServerUserByTelegramId(telegramId: string): BunaBoltUserReco
 }
 
 export function findServerUserByPhoneNumber(phoneNumber: string): BunaBoltUserRecord | null {
-  const normalized = sanitizeE164Phone(phoneNumber);
+  const normalized = normalizePhoneToE164(phoneNumber) ?? sanitizeE164Phone(phoneNumber);
   if (!normalized) return null;
   const store = getStore();
   const users = store.users ?? {};
   for (const record of Object.values(users)) {
     if (record?.phoneNumber && sanitizeE164Phone(record.phoneNumber) === normalized) {
+      return { ...record };
+    }
+  }
+  return null;
+}
+
+export function findServerUserByUsername(username: string): BunaBoltUserRecord | null {
+  const key = normalizeAuthUsernameKey(username);
+  if (!key) return null;
+  const store = getStore();
+  const users = store.users ?? {};
+  for (const record of Object.values(users)) {
+    if (record?.username && normalizeAuthUsernameKey(record.username) === key) {
       return { ...record };
     }
   }
@@ -455,10 +576,6 @@ export function deletePhoneToChatByTelegramId(telegramId: string): boolean {
   }
   if (store.telegramPhoneVerifications?.[cleanId]) {
     delete store.telegramPhoneVerifications[cleanId];
-    mutated = true;
-  }
-  if (store.otpCodes?.[cleanId]) {
-    delete store.otpCodes[cleanId];
     mutated = true;
   }
   if (mutated) {
@@ -622,31 +739,6 @@ export function deleteTelegramPhoneVerification(telegramUserId: string | number)
   return true;
 }
 
-export function saveOtpCodeRecord(record: OtpCodeRecord): OtpCodeRecord {
-  const store = getStore();
-  store.otpCodes ??= {};
-  store.otpCodes[record.telegramUserId] = { ...record };
-  persistStore();
-  return { ...record };
-}
-
-export function getOtpCodeRecord(telegramUserId: string | number): OtpCodeRecord | null {
-  const cleanId = String(telegramUserId ?? '').trim();
-  if (!cleanId) return null;
-  const rec = getStore().otpCodes?.[cleanId];
-  return rec ? { ...rec } : null;
-}
-
-export function deleteOtpCodeRecord(telegramUserId: string | number): boolean {
-  const cleanId = String(telegramUserId ?? '').trim();
-  if (!cleanId) return false;
-  const store = getStore();
-  if (!store.otpCodes?.[cleanId]) return false;
-  delete store.otpCodes[cleanId];
-  persistStore();
-  return true;
-}
-
 export function hasProcessedWebhookUpdate(updateId: number): boolean {
   if (!Number.isFinite(updateId)) return false;
   const list = getStore().processedWebhookUpdates ?? [];
@@ -671,12 +763,14 @@ export function markWebhookUpdateProcessed(updateId: number): void {
 export function createServerUserAccount(input: {
   telegramId: string;
   displayName: string;
-  username: string | null;
+  username: string | null | undefined;
+  passwordHash?: string;
   photoUrl: string | null;
-  phoneNumber?: string;
+  phoneNumber: string | null | undefined;
   age?: number | string;
   gender?: unknown;
   country?: unknown;
+  language?: unknown;
 }): BunaBoltUserRecord {
   const cleanId = String(input.telegramId).trim();
   if (!/^[a-zA-Z0-9_-]{1,100}$/.test(cleanId)) {
@@ -687,6 +781,38 @@ export function createServerUserAccount(input: {
     : '';
   if (!trimmedName) {
     throw new Error('Display name cannot be empty.');
+  }
+
+  // Enforce NOT NULL + regex + UNIQUE constraint on username
+  const usernameCheck = validateStrictAuthUsername(input.username);
+  if (!usernameCheck.valid) {
+    if (usernameCheck.code === 'USERNAME_REQUIRED') {
+      throw new UsernameRequiredError(usernameCheck.error);
+    }
+    throw new UsernameInvalidError(usernameCheck.error);
+  }
+  const usernameOwner = findServerUserByUsername(usernameCheck.username);
+  if (usernameOwner && usernameOwner.telegramId !== cleanId) {
+    throw new UsernameConflictError();
+  }
+  const validatedUsername = usernameCheck.username;
+
+  // Enforce NOT NULL + E.164 + UNIQUE constraint on phoneNumber
+  if (
+    input.phoneNumber === undefined ||
+    input.phoneNumber === null ||
+    String(input.phoneNumber).trim() === ''
+  ) {
+    throw new PhoneRequiredError();
+  }
+  const validatedPhone =
+    normalizePhoneToE164(input.phoneNumber) ?? sanitizeE164Phone(input.phoneNumber);
+  if (!validatedPhone) {
+    throw new PhoneInvalidError();
+  }
+  const phoneOwner = findServerUserByPhoneNumber(validatedPhone);
+  if (phoneOwner && phoneOwner.telegramId !== cleanId) {
+    throw new PhoneConflictError();
   }
 
   let validatedAge: number | undefined;
@@ -716,18 +842,10 @@ export function createServerUserAccount(input: {
     validatedCountry = parsedCountry;
   }
 
-  let validatedPhone: string | undefined;
-  if (input.phoneNumber !== undefined && input.phoneNumber !== null && String(input.phoneNumber).trim() !== '') {
-    const cleanPhone = sanitizeE164Phone(input.phoneNumber);
-    if (!cleanPhone) {
-      throw new Error('Please enter a valid international phone number.');
-    }
-    const phoneOwner = findServerUserByPhoneNumber(cleanPhone);
-    if (phoneOwner && phoneOwner.telegramId !== cleanId) {
-      throw new Error('An account already exists with this phone number.');
-    }
-    validatedPhone = cleanPhone;
-  }
+  const cleanLanguage =
+    typeof input.language === 'string' && /^[a-z]{2,8}$/i.test(input.language.trim())
+      ? input.language.trim().toLowerCase()
+      : undefined;
 
   const store = getStore();
   store.users ??= {};
@@ -742,21 +860,37 @@ export function createServerUserAccount(input: {
     telegramId: cleanId,
     displayName: trimmedName,
     name: trimmedName,
-    username: input.username ?? null,
+    username: validatedUsername,
+    ...(typeof input.passwordHash === 'string' && input.passwordHash
+      ? { passwordHash: input.passwordHash }
+      : {}),
     photoUrl: sanitizeAvatarOrPresetUrl(input.photoUrl),
-    ...(validatedPhone ? { phoneNumber: validatedPhone } : {}),
+    phoneNumber: validatedPhone,
     ...(validatedAge !== undefined ? { age: validatedAge } : {}),
     ...(validatedGender ? { gender: validatedGender } : {}),
     ...(validatedCountry ? { country: validatedCountry } : {}),
+    ...(cleanLanguage ? { language: cleanLanguage } : {}),
     authMethod: 'telegram',
     createdAt: new Date().toISOString(),
   };
+  const hadProfile = Object.prototype.hasOwnProperty.call(store.profiles, uid);
+  const prevProfile = hadProfile ? store.profiles[uid] : undefined;
   store.users[cleanId] = record;
 
-  if (!store.profiles[uid]) {
+  if (!hadProfile) {
     store.profiles[uid] = createServerDefaultProfile(uid, trimmedName);
   }
-  persistStore();
+  try {
+    persistStore(true);
+  } catch (err) {
+    delete store.users[cleanId];
+    if (!hadProfile) {
+      delete store.profiles[uid];
+    } else if (prevProfile) {
+      store.profiles[uid] = prevProfile;
+    }
+    throw err;
+  }
   return { ...record };
 }
 
@@ -765,11 +899,13 @@ export function updateServerUserAccount(
     telegramId: string;
     displayName: string;
     username?: string | null;
+    passwordHash?: string;
     photoUrl: string | null;
-    phoneNumber?: string;
+    phoneNumber?: string | null;
     age?: number | string;
     gender?: unknown;
     country?: unknown;
+    language?: unknown;
   },
   nowMs: number = Date.now(),
 ): BunaBoltUserRecord {
@@ -782,6 +918,33 @@ export function updateServerUserAccount(
     : '';
   if (!trimmedName) {
     throw new Error('Display name cannot be empty.');
+  }
+
+  const store = getStore();
+  store.users ??= {};
+  const existing = store.users[cleanId];
+  const uid = existing?.uid || `tg_${cleanId}`;
+
+  let validatedUsername: string | undefined;
+  if (input.username !== undefined) {
+    const check = validateStrictAuthUsername(input.username);
+    if (!check.valid) {
+      if (check.code === 'USERNAME_REQUIRED') {
+        throw new UsernameRequiredError(check.error);
+      }
+      throw new UsernameInvalidError(check.error);
+    }
+    const owner = findServerUserByUsername(check.username);
+    if (owner && owner.telegramId !== cleanId) {
+      throw new UsernameConflictError();
+    }
+    validatedUsername = check.username;
+  } else {
+    const existingUsernameCheck = validateStrictAuthUsername(existing?.username);
+    if (!existingUsernameCheck.valid) {
+      throw new UsernameRequiredError('Username is required and cannot be empty.');
+    }
+    validatedUsername = existingUsernameCheck.username;
   }
 
   let validatedAge: number | undefined;
@@ -812,22 +975,32 @@ export function updateServerUserAccount(
   }
 
   let validatedPhone: string | undefined;
-  if (input.phoneNumber !== undefined && input.phoneNumber !== null && String(input.phoneNumber).trim() !== '') {
-    const cleanPhone = sanitizeE164Phone(input.phoneNumber);
+  if (input.phoneNumber !== undefined) {
+    if (input.phoneNumber === null || String(input.phoneNumber).trim() === '') {
+      throw new PhoneRequiredError('Phone number is required and cannot be empty.');
+    }
+    const cleanPhone =
+      normalizePhoneToE164(input.phoneNumber) ?? sanitizeE164Phone(input.phoneNumber);
     if (!cleanPhone) {
-      throw new Error('Please enter a valid international phone number.');
+      throw new PhoneInvalidError();
     }
     const phoneOwner = findServerUserByPhoneNumber(cleanPhone);
     if (phoneOwner && phoneOwner.telegramId !== cleanId) {
-      throw new Error('An account already exists with this phone number.');
+      throw new PhoneConflictError();
     }
     validatedPhone = cleanPhone;
+  } else {
+    const existingPhone = existing?.phoneNumber ? sanitizeE164Phone(existing.phoneNumber) : null;
+    if (!existingPhone) {
+      throw new PhoneRequiredError('Phone number is required and cannot be empty.');
+    }
+    validatedPhone = existingPhone;
   }
 
-  const store = getStore();
-  store.users ??= {};
-  const existing = store.users[cleanId];
-  const uid = existing?.uid || `tg_${cleanId}`;
+  const cleanLanguage =
+    typeof input.language === 'string' && /^[a-z]{2,8}$/i.test(input.language.trim())
+      ? input.language.trim().toLowerCase()
+      : undefined;
 
   const existingName = existing
     ? (existing.name || existing.displayName || '').trim().replace(/\s+/g, ' ').slice(0, 40)
@@ -850,19 +1023,21 @@ export function updateServerUserAccount(
     ? new Date(nowMs).toISOString()
     : previousLastNameChangedAt;
 
-  const resolvedPhone = validatedPhone ?? existing?.phoneNumber;
+  const resolvedPasswordHash =
+    typeof input.passwordHash === 'string' && input.passwordHash
+      ? input.passwordHash
+      : existing?.passwordHash;
+  const resolvedLanguage = cleanLanguage ?? existing?.language;
 
   const updated: BunaBoltUserRecord = {
     uid,
     telegramId: cleanId,
     displayName: trimmedName,
     name: trimmedName,
-    username:
-      input.username !== undefined
-        ? input.username
-        : existing?.username ?? null,
+    username: validatedUsername,
+    ...(resolvedPasswordHash ? { passwordHash: resolvedPasswordHash } : {}),
     photoUrl: sanitizeAvatarOrPresetUrl(input.photoUrl),
-    ...(resolvedPhone ? { phoneNumber: resolvedPhone } : {}),
+    phoneNumber: validatedPhone,
     ...(validatedAge !== undefined
       ? { age: validatedAge }
       : existing?.age !== undefined
@@ -878,10 +1053,18 @@ export function updateServerUserAccount(
       : existing?.country
         ? { country: existing.country }
         : {}),
+    ...(resolvedLanguage ? { language: resolvedLanguage } : {}),
     ...(nextLastNameChangedAt ? { lastNameChangedAt: nextLastNameChangedAt } : {}),
     authMethod: 'telegram',
     createdAt: existing?.createdAt || new Date(nowMs).toISOString(),
   };
+  const hadUser = Object.prototype.hasOwnProperty.call(store.users, cleanId);
+  const prevUser = hadUser ? store.users[cleanId] : undefined;
+  const hadProfile = Object.prototype.hasOwnProperty.call(store.profiles, uid);
+  const prevProfile = hadProfile ? store.profiles[uid] : undefined;
+  const hadLeaderboard = Object.prototype.hasOwnProperty.call(store.leaderboard, uid);
+  const prevLeaderboard = hadLeaderboard ? store.leaderboard[uid] : undefined;
+
   store.users[cleanId] = updated;
 
   if (store.profiles[uid]) {
@@ -899,7 +1082,26 @@ export function updateServerUserAccount(
     };
   }
 
-  persistStore();
+  try {
+    persistStore(true);
+  } catch (err) {
+    if (hadUser && prevUser) {
+      store.users[cleanId] = prevUser;
+    } else {
+      delete store.users[cleanId];
+    }
+    if (hadProfile && prevProfile) {
+      store.profiles[uid] = prevProfile;
+    } else {
+      delete store.profiles[uid];
+    }
+    if (hadLeaderboard && prevLeaderboard) {
+      store.leaderboard[uid] = prevLeaderboard;
+    } else {
+      delete store.leaderboard[uid];
+    }
+    throw err;
+  }
   return { ...updated };
 }
 
@@ -964,11 +1166,6 @@ export function deleteServerAccountCompletely(telegramId: string, uid?: string):
     mutated = true;
   }
 
-  if (cleanTgId && store.otpCodes?.[cleanTgId]) {
-    delete store.otpCodes[cleanTgId];
-    mutated = true;
-  }
-
   if (mutated) {
     persistStore();
   }
@@ -1001,10 +1198,32 @@ export function saveServerProfile(
 
 export function resetServerProfileAndScore(uid: string, displayName: string): PlayerProfile {
   const store = getStore();
+  const hadProfile = Object.prototype.hasOwnProperty.call(store.profiles, uid);
+  const prevProfile = store.profiles[uid];
+  const hadLeaderboard = Object.prototype.hasOwnProperty.call(store.leaderboard, uid);
+  const prevLeaderboard = store.leaderboard[uid];
+
+  // Reset only gameplay progress & leaderboard entry; preserve store.users identity untouched.
   const fresh = createServerDefaultProfile(uid, displayName);
   store.profiles[uid] = fresh;
   delete store.leaderboard[uid];
-  persistStore();
+
+  try {
+    persistStore(true);
+  } catch (err) {
+    if (hadProfile) {
+      store.profiles[uid] = prevProfile;
+    } else {
+      delete store.profiles[uid];
+    }
+    if (hadLeaderboard) {
+      store.leaderboard[uid] = prevLeaderboard;
+    } else {
+      delete store.leaderboard[uid];
+    }
+    throw err;
+  }
+
   return fresh;
 }
 
@@ -1028,6 +1247,7 @@ export function submitServerLeaderboardRun(
   uid: string,
   runnerName: string,
   payload: {
+    runId?: unknown;
     distance?: unknown;
     multiplier?: unknown;
     sini?: unknown;
@@ -1039,8 +1259,10 @@ export function submitServerLeaderboardRun(
     country?: unknown;
   },
   nowMs: number = Date.now(),
-): { submitted: boolean; isNewBest: boolean; entry: LeaderboardEntry } {
+): { submitted: boolean; isNewBest: boolean; duplicate?: boolean; entry: LeaderboardEntry } {
   const store = getStore();
+  const rawRunId = typeof payload.runId === 'string' ? payload.runId.trim() : '';
+  const cleanRunId = /^[a-zA-Z0-9_-]{6,80}$/.test(rawRunId) ? rawRunId : undefined;
   const distance = toInt(payload.distance, 0);
   const multiplier = Math.max(1, Math.min(10000, toInt(payload.multiplier, 1)));
   const sini = toInt(payload.sini, 0);
@@ -1058,7 +1280,12 @@ export function submitServerLeaderboardRun(
   const existing = store.leaderboard[uid];
   const existingInCurrentWeek = existing ? isTimestampInUtcWeek(existing.updatedAtMs, weekStartMs) : false;
 
-  if (existing && existingInCurrentWeek && score < existing.score) {
+  if (existing && cleanRunId && existing.lastRunId === cleanRunId) {
+    return { submitted: false, isNewBest: false, duplicate: true, entry: existing };
+  }
+
+  // Only overwrite when the new score is strictly higher than the current weekly record.
+  if (existing && existingInCurrentWeek && score <= existing.score) {
     return { submitted: false, isNewBest: false, entry: existing };
   }
 
@@ -1072,7 +1299,7 @@ export function submitServerLeaderboardRun(
       ? validateOnboardingCountry(payload.country) ?? publicMeta.country
       : publicMeta.country;
 
-  const nextEntry: LeaderboardEntry & { updatedAtMs: number } = {
+  const nextEntry: LeaderboardEntry & { updatedAtMs: number; lastRunId?: string } = {
     userId: uid,
     runnerName: cleanName,
     photoUrl,
@@ -1085,6 +1312,7 @@ export function submitServerLeaderboardRun(
     rekebots,
     characterId,
     updatedAtMs: nowMs,
+    ...(cleanRunId ? { lastRunId: cleanRunId } : {}),
   };
   store.leaderboard[uid] = nextEntry;
   persistStore();

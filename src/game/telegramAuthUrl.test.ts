@@ -4,10 +4,12 @@ import {
   appendOriginToTelegramAuthUrl,
   collectPayloadKeys,
   decodeJwtPayloadClient,
+  getTelegramInitData,
   getTelegramMiniAppUser,
   getValidatedTelegramOrigin,
   hasMiniAppSignedOutThisSession,
   initTelegramMiniApp,
+  isActiveTelegramMiniApp,
   isInsideTelegramMiniApp,
   isSafeTelegramBotUrl,
   isTrustedTelegramOAuthOrigin,
@@ -20,13 +22,8 @@ import {
   saveCachedLeaderboard,
 } from '../services/progression.ts';
 import {
-  clearSignupCodeCooldown,
-  computeRemainingCooldownSeconds,
   COUNTRY_OPTIONS,
   getCountryFlagEmoji,
-  loadSignupCodeCooldown,
-  saveSignupCodeCooldown,
-  SIGNUP_CODE_COOLDOWN_MS,
 } from '../services/profileHelpers.ts';
 import {
   DEFAULT_PHONE_COUNTRY_ISO,
@@ -203,23 +200,54 @@ test('userStore manages buna_bolt_users localStorage records and validates non-e
   assert.equal(getLocalUserByTelegramId('11223344', storage), null);
 });
 
-test('Telegram Mini App detection checks initDataUnsafe.user and tracks per-session sign-out state', () => {
-  // Regular browser where telegram-web-app.js loaded but no user is present
-  const browserWin = { Telegram: { WebApp: { initData: '', initDataUnsafe: {} } } };
+test('Telegram Mini App detection checks active platform + non-empty initData and tracks per-session sign-out state', () => {
+  // Regular browser where telegram-web-app.js loaded with empty initData and platform="unknown"
+  const browserWin = {
+    Telegram: { WebApp: { initData: '', platform: 'unknown', initDataUnsafe: {} } },
+  };
+  assert.equal(getTelegramInitData(browserWin), '');
+  assert.equal(isActiveTelegramMiniApp(browserWin), false);
   assert.equal(getTelegramMiniAppUser(browserWin), null);
   assert.equal(isInsideTelegramMiniApp(browserWin), false);
 
-  // Inside Telegram Mini App with user object
+  // Spoofed/browser window with initData but unknown or missing platform must fail gate
+  const unknownPlatformWin = {
+    Telegram: {
+      WebApp: {
+        initData: 'auth_date=1750000000&hash=abc',
+        platform: 'unknown',
+        initDataUnsafe: { user: { id: 445566, first_name: 'Dawit' } },
+      },
+    },
+  };
+  assert.equal(isActiveTelegramMiniApp(unknownPlatformWin), false);
+  assert.equal(isInsideTelegramMiniApp(unknownPlatformWin), false);
+
+  const emptyPlatformWin = {
+    Telegram: {
+      WebApp: {
+        initData: 'auth_date=1750000000&hash=abc',
+        platform: '',
+        initDataUnsafe: { user: { id: 445566, first_name: 'Dawit' } },
+      },
+    },
+  };
+  assert.equal(isActiveTelegramMiniApp(emptyPlatformWin), false);
+
+  // Inside active Telegram Mini App with valid platform + initData + user object
   const miniAppWin = {
     Telegram: {
       WebApp: {
         initData: 'auth_date=1750000000&hash=abc',
+        platform: 'android',
         initDataUnsafe: {
           user: { id: 445566, first_name: 'Dawit', username: 'dawit_run' },
         },
       },
     },
   };
+  assert.equal(getTelegramInitData(miniAppWin), 'auth_date=1750000000&hash=abc');
+  assert.equal(isActiveTelegramMiniApp(miniAppWin), true);
   assert.equal(isInsideTelegramMiniApp(miniAppWin), true);
   assert.equal(getTelegramMiniAppUser(miniAppWin)?.username, 'dawit_run');
 
@@ -298,30 +326,6 @@ test('leaderboard cache expires on weekly rollover and caps stored rows to Top 1
   }
 });
 
-test('signup verification cooldown persists across reloads, counts down from 60s, and expires cleanly', () => {
-  const mem = createMemoryStorage();
-  const tgId = '5544332211';
-  const sentAt = 1_750_000_000_000;
-  const expiresAt = sentAt + SIGNUP_CODE_COOLDOWN_MS;
-
-  saveSignupCodeCooldown(tgId, sentAt, expiresAt, mem);
-
-  const initial = loadSignupCodeCooldown(tgId, sentAt + 500, mem);
-  assert.equal(initial?.remainingSeconds, 60);
-
-  const mid = loadSignupCodeCooldown(tgId, sentAt + 25_000, mem);
-  assert.equal(mid?.remainingSeconds, 35);
-  assert.equal(computeRemainingCooldownSeconds(expiresAt, sentAt + 59_100), 1);
-
-  const expired = loadSignupCodeCooldown(tgId, expiresAt, mem);
-  assert.equal(expired, null);
-
-  // Explicit clear removes active cooldown
-  saveSignupCodeCooldown(tgId, sentAt, expiresAt, mem);
-  assert.ok(loadSignupCodeCooldown(tgId, sentAt + 1000, mem));
-  clearSignupCodeCooldown(tgId, mem);
-  assert.equal(loadSignupCodeCooldown(tgId, sentAt + 1000, mem), null);
-});
 
 test('phoneFormat supports Ethiopia pinned first, 200+ countries sorted A–Z, and E.164 normalization', () => {
   assert.equal(DEFAULT_PHONE_COUNTRY_ISO, 'ET');

@@ -1,6 +1,4 @@
 import crypto from 'node:crypto';
-import { formatSignupBotVerificationMessage } from '../src/services/profileHelpers.ts';
-import { sanitizeE164Phone } from '../src/services/phoneFormat.ts';
 import type { TelegramSessionUser } from './oauthHelpers.ts';
 
 const TELEGRAM_ISSUER = 'https://oauth.telegram.org';
@@ -191,6 +189,19 @@ export function verifyTelegramBotAuthPayload(
   };
 }
 
+export function resolveInitDataMaxAgeSeconds(
+  env: NodeJS.ProcessEnv = process.env,
+): number {
+  const raw = env['TELEGRAM_INITDATA_MAX_AGE_SECONDS'];
+  if (typeof raw === 'string' && raw.trim().length > 0) {
+    const parsed = Number(raw.trim());
+    if (Number.isFinite(parsed) && parsed >= 60) {
+      return Math.floor(parsed);
+    }
+  }
+  return MAX_AUTH_AGE_SECONDS;
+}
+
 /**
  * Verifies Telegram Mini App `window.Telegram.WebApp.initData` query string using
  * secret_key = HMAC-SHA256("WebAppData", bot_token) and HMAC-SHA256(data_check_string, secret_key).
@@ -199,6 +210,7 @@ export function verifyTelegramWebAppInitData(
   initDataRaw: string,
   botToken: string,
   nowSec: number = Math.floor(Date.now() / 1000),
+  maxAgeSeconds: number = resolveInitDataMaxAgeSeconds(),
 ): TelegramSessionUser {
   if (!botToken || !botToken.includes(':')) {
     throw new Error('Telegram bot token is missing or malformed');
@@ -220,7 +232,7 @@ export function verifyTelegramWebAppInitData(
     throw new Error('Missing or invalid Telegram Mini App auth_date');
   }
   const age = nowSec - authDateNum;
-  if (age > MAX_AUTH_AGE_SECONDS || age < -MAX_FUTURE_SKEW_SECONDS) {
+  if (age > maxAgeSeconds || age < -MAX_FUTURE_SKEW_SECONDS) {
     throw new Error('Telegram Mini App initData expired');
   }
 
@@ -263,6 +275,59 @@ export function verifyTelegramWebAppInitData(
   }
 
   return sanitizeTelegramMiniAppUser(parsedUser);
+}
+
+export type TelegramMiniAppCheckResult =
+  | { ok: true; telegramUser: TelegramSessionUser }
+  | { ok: false; status: 403; error: 'TELEGRAM_BOT_REQUIRED'; reason: string };
+
+/**
+ * Fail-closed gate check used by protected API endpoints.
+ * Requires a valid bot token and cryptographically verified Telegram Mini App initData.
+ */
+export function verifyTelegramMiniAppRequest(params: {
+  rawInitData: unknown;
+  botToken?: string | null;
+  nowSec?: number;
+  maxAgeSeconds?: number;
+}): TelegramMiniAppCheckResult {
+  const botToken =
+    (params.botToken === undefined ? resolveTelegramBotToken() : params.botToken)?.trim() || '';
+  if (!botToken || !botToken.includes(':')) {
+    return {
+      ok: false,
+      status: 403,
+      error: 'TELEGRAM_BOT_REQUIRED',
+      reason: 'TELEGRAM_BOT_TOKEN is not configured on the server.',
+    };
+  }
+
+  const rawInitData = typeof params.rawInitData === 'string' ? params.rawInitData.trim() : '';
+  if (!rawInitData) {
+    return {
+      ok: false,
+      status: 403,
+      error: 'TELEGRAM_BOT_REQUIRED',
+      reason: 'Missing Telegram Mini App initData.',
+    };
+  }
+
+  try {
+    const telegramUser = verifyTelegramWebAppInitData(
+      rawInitData,
+      botToken,
+      params.nowSec ?? Math.floor(Date.now() / 1000),
+      params.maxAgeSeconds ?? resolveInitDataMaxAgeSeconds(),
+    );
+    return { ok: true, telegramUser };
+  } catch (err) {
+    return {
+      ok: false,
+      status: 403,
+      error: 'TELEGRAM_BOT_REQUIRED',
+      reason: err instanceof Error ? err.message : 'Invalid Telegram Mini App initData.',
+    };
+  }
 }
 
 /**
@@ -506,20 +571,6 @@ export function resolveTelegramBotToken(env: NodeJS.ProcessEnv = process.env): s
   return token && token.includes(':') ? token : null;
 }
 
-export function generateSignupVerificationCode(): string {
-  return crypto.randomInt(0, 1_000_000).toString().padStart(6, '0');
-}
-
-export function normalizeTelegramContactPhone(raw: unknown): string | null {
-  if (typeof raw !== 'string') return null;
-  const trimmed = raw.trim();
-  if (!trimmed) return null;
-  const candidate = trimmed.startsWith('+')
-    ? trimmed
-    : `+${trimmed.replace(/[^\d]/g, '')}`;
-  return sanitizeE164Phone(candidate);
-}
-
 export function isTelegramBotNotStartedError(status: number, description?: string): boolean {
   if (status === 403) return true;
   if (typeof description !== 'string') return false;
@@ -582,58 +633,5 @@ export async function sendTelegramBotMessage(params: {
       botApiError: err instanceof Error ? err.message : 'Unable to reach Telegram Bot API',
     };
   }
-}
-
-export async function sendTelegramBotVerificationCode(params: {
-  chatId: string;
-  code: string;
-  botToken?: string | null;
-  fetchImpl?: typeof fetch;
-}): Promise<{
-  delivered: boolean;
-  fallback: boolean;
-  message: string;
-  botApiError?: string;
-  httpStatus?: number;
-  botNotStarted?: boolean;
-  errorCode?: 'BOT_NOT_CONFIGURED' | 'BOT_NOT_STARTED' | 'BOT_API_ERROR';
-}> {
-  const message = formatSignupBotVerificationMessage(params.code);
-  const botToken = (params.botToken ?? resolveTelegramBotToken())?.trim() || null;
-
-  if (!botToken) {
-    return {
-      delivered: false,
-      fallback: true,
-      message,
-      errorCode: 'BOT_NOT_CONFIGURED',
-    };
-  }
-
-  const sent = await sendTelegramBotMessage({
-    chatId: params.chatId,
-    text: message,
-    botToken,
-    fetchImpl: params.fetchImpl,
-  });
-
-  if (!sent.ok) {
-    return {
-      delivered: false,
-      fallback: false,
-      message,
-      httpStatus: sent.httpStatus,
-      botApiError: sent.botApiError,
-      botNotStarted: Boolean(sent.botNotStarted),
-      errorCode: sent.botNotStarted ? 'BOT_NOT_STARTED' : 'BOT_API_ERROR',
-    };
-  }
-
-  return {
-    delivered: true,
-    fallback: false,
-    message,
-    httpStatus: sent.httpStatus,
-  };
 }
 

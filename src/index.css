@@ -306,3 +306,42 @@
   animation: powerupSlotPop 180ms cubic-bezier(0.16, 1, 0.3, 1) both;
 }
 
+@keyframes forgotPasswordAlertGlow {
+  0% {
+    border-color: rgba(239, 68, 68, 0.95);
+    box-shadow: 0 0 0 0 rgba(239, 68, 68, 0.55), 0 0 12px rgba(245, 158, 11, 0.55);
+    color: #fecaca;
+  }
+  25% {
+    border-color: rgba(245, 158, 11, 1);
+    box-shadow: 0 0 0 3px rgba(245, 158, 11, 0.45), 0 0 18px rgba(239, 68, 68, 0.72);
+    color: #fef08a;
+  }
+  50% {
+    border-color: rgba(239, 68, 68, 1);
+    box-shadow: 0 0 0 4px rgba(239, 68, 68, 0.38), 0 0 20px rgba(245, 158, 11, 0.78);
+    color: #fecaca;
+  }
+  75% {
+    border-color: rgba(245, 158, 11, 0.95);
+    box-shadow: 0 0 0 2px rgba(245, 158, 11, 0.3), 0 0 14px rgba(239, 68, 68, 0.5);
+    color: #fef08a;
+  }
+  100% {
+    border-color: transparent;
+    box-shadow: 0 0 0 0 rgba(239, 68, 68, 0), 0 0 0 rgba(245, 158, 11, 0);
+  }
+}
+
+.animate-forgot-password-glow {
+  animation: forgotPasswordAlertGlow 1000ms ease-in-out both;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .animate-forgot-password-glow {
+    animation: none;
+    border-color: rgba(245, 158, 11, 0.95);
+    box-shadow: 0 0 0 2px rgba(239, 68, 68, 0.5), 0 0 12px rgba(245, 158, 11, 0.55);
+    color: #fef08a;
+  }
+}

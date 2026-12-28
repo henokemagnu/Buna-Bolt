@@ -1,11 +1,12 @@
 import React, { useEffect, useRef, useState } from 'react';
 import {
-  AlertCircle,
   AlertTriangle,
   Award,
   CheckCircle2,
   ChevronLeft,
   ChevronRight,
+  Eye,
+  EyeOff,
   Gift,
   Globe,
   Home,
@@ -36,13 +37,19 @@ import {
 import { formatText, LANGUAGE_OPTIONS } from '../game/i18n';
 import { audioManager, type MusicSlotStatus } from '../game/audio';
 import {
+  clampUpgradeTier,
+  getMultiplierSiniRule,
   getPowerUpDuration,
   getPowerUpUpgradeCost,
+  getSurpriseBoxIntervalMeters,
+  getUpgradeCost,
   POWERUP_MAX_LEVEL,
   POWERUP_STEP_BONUS,
   SURPRISE_BOX_COST_SINI,
+  UPGRADE_MAX_TIER,
 } from '../game/rules';
 import type { ShopCurrencyKind } from '../game/shop';
+import { ResetProgressError, type UpgradeTrackKey } from '../services/progression';
 import {
   RUNNER_CHARACTERS,
   type LeaderboardEntry,
@@ -56,18 +63,18 @@ import {
 } from '../game/types';
 import {
   MissionSetSvgIcon,
+  MultiplierSiniSvgIcon,
   PowerUpSvgIcon,
   RekebotSvgIcon,
   SiniSvgIcon,
+  SurpriseBoxCadenceSvgIcon,
   TelegramSvgIcon,
+  UpgradesTabSvgIcon,
 } from './BunaIcons';
+import { PasswordRuleChecklist } from './PasswordRuleChecklist';
 import { processAvatarUploadFile } from '../services/avatarUpload';
 import {
-  isSafeTelegramBotUrl,
-  sendTelegramSignupCode,
-  TelegramAuthError,
   type PendingTelegramRegistration,
-  type SignupVerificationCodeResult,
   type TelegramUser,
 } from '../services/telegramAuth';
 import {
@@ -76,8 +83,6 @@ import {
   type BunaBoltSessionRecord,
 } from '../services/userStore';
 import {
-  clearSignupCodeCooldown,
-  computeRemainingCooldownSeconds,
   COUNTRY_OPTIONS,
   DEFAULT_COUNTRY_NAME,
   DEFAULT_PROFILE_ICON_URL,
@@ -85,23 +90,16 @@ import {
   generateDeleteAccountCaptchaCode,
   getCountryFlagEmoji,
   getNameChangeCooldownStatus,
-  isValidSignupVerificationCodeFormat,
   LEADERBOARD_TOP_LIMIT,
-  loadSignupCodeCooldown,
   ONBOARDING_MAX_AGE,
   ONBOARDING_MIN_AGE,
   PRESET_AVATARS,
-  saveSignupCodeCooldown,
-  SIGNUP_CODE_COOLDOWN_MS,
-  SIGNUP_CODE_COOLDOWN_SECONDS,
-  SIGNUP_CODE_EXPIRED_MESSAGE,
-  SIGNUP_CODE_MISMATCH_MESSAGE,
-  TELEGRAM_BOT_VERIFY_URL,
-  BOT_NOT_STARTED_MESSAGE,
   validateDeleteAccountCaptchaInput,
   validateOnboardingAge,
   validateOnboardingCountry,
   validateOnboardingGender,
+  validateOptionalAuthPassword,
+  validateStrictAuthUsername,
   type OnboardingGender,
 } from '../services/profileHelpers';
 import { useLanguage } from './LanguageContext';
@@ -212,7 +210,8 @@ interface GameOverModalProps {
   newlyCompleted: MissionDefinition[];
   bonusRekebots: number;
   isSignedIn: boolean;
-  leaderboardSyncStatus: 'idle' | 'saving' | 'saved' | 'guest' | 'error';
+  leaderboardSyncStatus: 'idle' | 'saving' | 'saved' | 'queued' | 'guest' | 'error';
+  onOpenFreeSurpriseBox?: () => SurpriseBoxReward | null;
   onRestart: () => void;
   onMainMenu: () => void;
   onSignInAndSubmit: () => void;
@@ -225,11 +224,33 @@ export function GameOverModal({
   bonusRekebots,
   isSignedIn,
   leaderboardSyncStatus,
+  onOpenFreeSurpriseBox,
   onRestart,
   onMainMenu,
   onSignInAndSubmit,
 }: GameOverModalProps) {
   const { t, languageMeta } = useLanguage();
+  const [freeBoxState, setFreeBoxState] = useState<'idle' | 'opening' | 'reward'>('idle');
+  const [freeBoxReward, setFreeBoxReward] = useState<SurpriseBoxReward | null>(null);
+  const freeBoxesAvailable = profile.freeSurpriseBoxes ?? 0;
+  const collectedBoxesThisRun = finalStats.surpriseBoxesCollected ?? 0;
+
+  const handleOpenGameOverFreeBox = () => {
+    if (!onOpenFreeSurpriseBox || freeBoxesAvailable <= 0 || freeBoxState === 'opening') return;
+    audioManager.playMenuClick();
+    setFreeBoxState('opening');
+    setFreeBoxReward(null);
+    window.setTimeout(() => {
+      const reward = onOpenFreeSurpriseBox();
+      if (reward) {
+        setFreeBoxReward(reward);
+        setFreeBoxState('reward');
+        audioManager.playIntroCelebrate();
+      } else {
+        setFreeBoxState('idle');
+      }
+    }, 500);
+  };
   return (
     <div className="absolute inset-0 z-30 flex items-center justify-center bg-black/60 p-3.5 overflow-y-auto">
       <div
@@ -307,17 +328,96 @@ export function GameOverModal({
           </div>
         )}
 
+        {/* Free Surprise Box Earned / Banked */}
+        {(collectedBoxesThisRun > 0 || freeBoxesAvailable > 0 || freeBoxReward !== null) && (
+          <div
+            data-testid="gameover-free-box-card"
+            className="rounded-2xl bg-[#331807] border border-[#f59e0b]/80 p-3 mb-4 space-y-2 text-center"
+          >
+            <div className="flex items-center justify-between gap-2 text-xs font-bold text-[#fde047]">
+              <span className="inline-flex items-center gap-1.5">
+                <Gift className="w-4 h-4 text-[#facc15] shrink-0" />
+                <span>
+                  {freeBoxesAvailable > 0
+                    ? formatText(t.freeSurpriseBoxesAvailable, { count: freeBoxesAvailable })
+                    : t.tabSurpriseBox}
+                </span>
+              </span>
+              {collectedBoxesThisRun > 0 && (
+                <span className="px-2 py-0.5 rounded-md bg-[#1a0d05] border border-[#f59e0b]/50 text-[10px] text-[#fde68a] tabular-nums">
+                  {formatText(t.freeSurpriseBoxEarned, { count: collectedBoxesThisRun })}
+                </span>
+              )}
+            </div>
+
+            {freeBoxState === 'opening' && (
+              <div className="py-2 flex items-center justify-center gap-2 text-xs font-bold text-[#fde047]">
+                <Sparkles className="w-4 h-4 animate-spin" />
+                <span>{t.opening}</span>
+              </div>
+            )}
+
+            {freeBoxState === 'reward' && freeBoxReward && (() => {
+              const rarityMeta = getRarityStyle(freeBoxReward.rarity);
+              return (
+                <div
+                  data-testid="gameover-free-box-reward"
+                  className={`rounded-xl bg-[#1a0d05] p-2.5 flex items-center justify-center gap-3 ${rarityMeta.cardBorder}`}
+                >
+                  {freeBoxReward.type === 'sini' ? (
+                    <SiniSvgIcon className="w-7 h-7 shrink-0" />
+                  ) : (
+                    <RekebotSvgIcon className="w-7 h-7 shrink-0" />
+                  )}
+                  <div className="text-left">
+                    <div className="text-[10px] font-extrabold uppercase tracking-wider text-[#fde68a]/80">
+                      {rarityMeta.label}
+                    </div>
+                    <div className={`font-laser text-base leading-none tabular-nums ${rarityMeta.glowText}`}>
+                      {freeBoxReward.type === 'sini'
+                        ? `+${freeBoxReward.amount} ${t.sini.toUpperCase()}`
+                        : `+${freeBoxReward.amount} ${freeBoxReward.amount > 1 ? t.rekebots.toUpperCase() : t.rekebot.toUpperCase()}`}
+                    </div>
+                  </div>
+                </div>
+              );
+            })()}
+
+            {freeBoxesAvailable > 0 && onOpenFreeSurpriseBox && (
+              <button
+                type="button"
+                data-testid="gameover-open-free-box-btn"
+                disabled={freeBoxState === 'opening'}
+                onClick={handleOpenGameOverFreeBox}
+                className="w-full py-2 px-3 rounded-xl bg-gradient-to-r from-[#d97706] via-[#f59e0b] to-[#fbbf24] hover:from-[#b45309] hover:to-[#f59e0b] disabled:opacity-60 text-[#231208] font-extrabold text-xs flex items-center justify-center gap-1.5 shadow-md cursor-pointer"
+              >
+                <Gift className="w-3.5 h-3.5 shrink-0" />
+                <span>
+                  {freeBoxState === 'opening'
+                    ? t.opening
+                    : formatText(t.openFreeSurpriseBox, { count: freeBoxesAvailable })}
+                </span>
+              </button>
+            )}
+          </div>
+        )}
+
         {/* Competitive Status */}
         <div className="text-center text-xs mb-4">
           {isSignedIn ? (
-            <span className="text-[#86efac] font-semibold">
+            <span
+              data-testid="gameover-sync-status"
+              className="text-[#86efac] font-semibold"
+            >
               {leaderboardSyncStatus === 'saving'
                 ? t.syncSaving
                 : leaderboardSyncStatus === 'saved'
-                  ? t.syncSaved
-                  : leaderboardSyncStatus === 'error'
-                    ? t.syncError
-                    : `${t.personalBest}: ${profile.bestScore}`}
+                  ? t.newHighScoreSynced
+                  : leaderboardSyncStatus === 'queued'
+                    ? t.syncQueued
+                    : leaderboardSyncStatus === 'error'
+                      ? t.syncError
+                      : `${t.personalBest}: ${profile.bestScore}`}
             </span>
           ) : (
             <button
@@ -597,7 +697,10 @@ export function LeaderboardModal({
               </button>
             </div>
           ) : topEntries.length === 0 ? (
-            <div className="py-10 text-center text-sm text-[#fde68a]/80">
+            <div
+              data-testid="leaderboard-empty-state"
+              className="py-10 text-center text-sm text-[#fde68a]/80 px-3"
+            >
               {t.noOnlineRuns}
             </div>
           ) : (
@@ -739,6 +842,7 @@ export function SettingsModal({
   const [confirmReset, setConfirmReset] = useState(false);
   const [resetBusy, setResetBusy] = useState(false);
   const [resetMessage, setResetMessage] = useState<'success' | 'error' | null>(null);
+  const [resetErrorDetail, setResetErrorDetail] = useState<string | null>(null);
   const [confirmSignOut, setConfirmSignOut] = useState(false);
   const [signOutBusy, setSignOutBusy] = useState(false);
 
@@ -785,13 +889,27 @@ export function SettingsModal({
   }, [confirmReset, resetBusy, confirmSignOut, signOutBusy]);
 
   const handleConfirmReset = async () => {
+    if (resetBusy) return;
     setResetBusy(true);
     setResetMessage(null);
+    setResetErrorDetail(null);
     try {
       await onResetProgress();
       setConfirmReset(false);
       setResetMessage('success');
-    } catch {
+    } catch (err) {
+      console.error('[settings] Reset progress failed:', err);
+      let detail: string | null = null;
+      if (err instanceof ResetProgressError) {
+        const parts = [
+          err.status ? `HTTP ${err.status}` : null,
+          err.code && err.code !== `HTTP ${err.status}` ? err.code : null,
+        ].filter(Boolean);
+        detail = parts.length > 0 ? parts.join(' · ') : err.message || null;
+      } else if (err instanceof Error && err.message.trim()) {
+        detail = err.message.trim();
+      }
+      setResetErrorDetail(detail);
       setResetMessage('error');
     } finally {
       setResetBusy(false);
@@ -951,6 +1069,7 @@ export function SettingsModal({
               onClick={() => {
                 audioManager.playMenuClick();
                 setResetMessage(null);
+                setResetErrorDetail(null);
                 setConfirmReset(true);
               }}
               className="w-full py-2 px-3 rounded-xl bg-[#7f1d1d]/80 hover:bg-[#991b1b] border border-[#ef4444]/60 text-xs font-bold text-[#fee2e2] flex items-center justify-center gap-1.5 cursor-pointer"
@@ -1035,8 +1154,12 @@ export function SettingsModal({
                 {t.resetWarningBody}
               </p>
               {resetMessage === 'error' && (
-                <p className="text-[11px] font-bold text-[#f87171] pt-1">
+                <p
+                  data-testid="reset-progress-error-detail"
+                  className="text-[11px] font-bold text-[#f87171] pt-1"
+                >
                   {t.resetFailed}
+                  {resetErrorDetail ? ` (${resetErrorDetail})` : ''}
                 </p>
               )}
             </div>
@@ -1058,7 +1181,11 @@ export function SettingsModal({
                 onClick={handleConfirmReset}
                 className="flex-1 py-2.5 px-3 rounded-xl bg-[#dc2626] hover:bg-[#ef4444] disabled:opacity-60 border border-[#fca5a5]/50 text-xs font-extrabold text-white flex items-center justify-center gap-1.5 cursor-pointer shadow-md"
               >
-                <Trash2 className="w-3.5 h-3.5 shrink-0" />
+                {resetBusy ? (
+                  <Loader2 className="w-3.5 h-3.5 shrink-0 animate-spin" />
+                ) : (
+                  <Trash2 className="w-3.5 h-3.5 shrink-0" />
+                )}
                 <span>{resetBusy ? t.resetting : t.confirmReset}</span>
               </button>
             </div>
@@ -1140,12 +1267,14 @@ interface MeModalProps {
   onSelectRunner: (id: RunnerId) => void;
   onPreviewRunner: (id: RunnerId) => void;
   onUpgradePowerUp: (type: PowerUpType) => void;
+  onPurchaseUpgrade: (key: UpgradeTrackKey) => void;
   onPurchaseSurpriseBox: () => SurpriseBoxReward | null;
+  onOpenFreeSurpriseBox: () => SurpriseBoxReward | null;
   onOpenShop: (currency: ShopCurrencyKind) => void;
   onClose: () => void;
 }
 
-type MeTab = 'characters' | 'powerups' | 'surprise_box';
+type MeTab = 'characters' | 'powerups' | 'upgrades' | 'surprise_box';
 
 type PurchasePromptTarget =
   | {
@@ -1165,6 +1294,13 @@ type PurchasePromptTarget =
       nextLevel: number;
       currentDuration: number;
       nextDuration: number;
+    }
+  | {
+      kind: 'upgrade';
+      key: UpgradeTrackKey;
+      name: string;
+      nextTier: number;
+      ruleLabel: string;
     }
   | {
       kind: 'surprise_box';
@@ -1262,7 +1398,9 @@ export function MeModal({
   onSelectRunner,
   onPreviewRunner,
   onUpgradePowerUp,
+  onPurchaseUpgrade,
   onPurchaseSurpriseBox,
+  onOpenFreeSurpriseBox,
   onOpenShop,
   onClose,
 }: MeModalProps) {
@@ -1366,9 +1504,12 @@ export function MeModal({
     return () => window.removeEventListener('keydown', onKeyDown, true);
   }, [activeTab, purchasePrompt, promptClosing]);
 
+  const freeSurpriseBoxes = profile.freeSurpriseBoxes ?? 0;
+
   const handleOpenBox = () => {
     if (boxState === 'opening') return;
-    if (profile.totalSini < SURPRISE_BOX_COST_SINI) {
+    const isFreeOpen = freeSurpriseBoxes > 0;
+    if (!isFreeOpen && profile.totalSini < SURPRISE_BOX_COST_SINI) {
       audioManager.playMenuClick();
       openPrompt({
         mode: 'insufficient',
@@ -1388,7 +1529,7 @@ export function MeModal({
     setLastReward(null);
 
     window.setTimeout(() => {
-      const reward = onPurchaseSurpriseBox();
+      const reward = isFreeOpen ? onOpenFreeSurpriseBox() : onPurchaseSurpriseBox();
       if (reward) {
         setLastReward(reward);
         setBoxState('reward');
@@ -1463,7 +1604,7 @@ export function MeModal({
         </div>
 
         {/* Submenu Navigation Tabs */}
-        <div className="grid grid-cols-3 gap-1 p-1 rounded-xl bg-[#1a0d05]/90 border border-[#78350f]/80">
+        <div className="grid grid-cols-4 gap-1 p-1 rounded-xl bg-[#1a0d05]/90 border border-[#78350f]/80">
           <button
             type="button"
             data-testid="me-tab-characters"
@@ -1471,14 +1612,14 @@ export function MeModal({
               audioManager.playMenuClick();
               setActiveTab('characters');
             }}
-            className={`py-1.5 px-1 rounded-lg text-[10.5px] leading-tight font-bold flex flex-col items-center justify-center gap-0.5 text-center transition-all cursor-pointer ${
+            className={`py-1.5 px-0.5 rounded-lg text-[10px] leading-tight font-bold flex flex-col items-center justify-center gap-0.5 text-center transition-all cursor-pointer ${
               activeTab === 'characters'
                 ? 'bg-[#f59e0b] text-[#231208] shadow-md'
                 : 'text-[#fde68a]/75 hover:text-[#fde68a] hover:bg-[#2c1507]'
             }`}
           >
             <User className="w-3.5 h-3.5 shrink-0" />
-            <span className="whitespace-normal break-words">{t.tabCharacters}</span>
+            <span className="whitespace-nowrap truncate max-w-full">{t.tabCharacters}</span>
           </button>
 
           <button
@@ -1488,14 +1629,31 @@ export function MeModal({
               audioManager.playMenuClick();
               setActiveTab('powerups');
             }}
-            className={`py-1.5 px-1 rounded-lg text-[10.5px] leading-tight font-bold flex flex-col items-center justify-center gap-0.5 text-center transition-all cursor-pointer ${
+            className={`py-1.5 px-0.5 rounded-lg text-[10px] leading-tight font-bold flex flex-col items-center justify-center gap-0.5 text-center transition-all cursor-pointer ${
               activeTab === 'powerups'
                 ? 'bg-[#f59e0b] text-[#231208] shadow-md'
                 : 'text-[#fde68a]/75 hover:text-[#fde68a] hover:bg-[#2c1507]'
             }`}
           >
             <Zap className="w-3.5 h-3.5 shrink-0" />
-            <span className="whitespace-normal break-words">{t.tabPowerUps}</span>
+            <span className="whitespace-nowrap truncate max-w-full">{t.tabPowerUps}</span>
+          </button>
+
+          <button
+            type="button"
+            data-testid="me-tab-upgrades"
+            onClick={() => {
+              audioManager.playMenuClick();
+              setActiveTab('upgrades');
+            }}
+            className={`py-1.5 px-0.5 rounded-lg text-[10px] leading-tight font-bold flex flex-col items-center justify-center gap-0.5 text-center transition-all cursor-pointer ${
+              activeTab === 'upgrades'
+                ? 'bg-[#f59e0b] text-[#231208] shadow-md'
+                : 'text-[#fde68a]/75 hover:text-[#fde68a] hover:bg-[#2c1507]'
+            }`}
+          >
+            <UpgradesTabSvgIcon className="w-3.5 h-3.5 shrink-0" />
+            <span className="whitespace-nowrap truncate max-w-full">{t.tabUpgrades}</span>
           </button>
 
           <button
@@ -1508,14 +1666,14 @@ export function MeModal({
               }
               setActiveTab('surprise_box');
             }}
-            className={`py-1.5 px-1 rounded-lg text-[10.5px] leading-tight font-bold flex flex-col items-center justify-center gap-0.5 text-center transition-all cursor-pointer ${
+            className={`py-1.5 px-0.5 rounded-lg text-[10px] leading-tight font-bold flex flex-col items-center justify-center gap-0.5 text-center transition-all cursor-pointer ${
               activeTab === 'surprise_box'
                 ? 'bg-[#f59e0b] text-[#231208] shadow-md'
                 : 'text-[#fde68a]/75 hover:text-[#fde68a] hover:bg-[#2c1507]'
             }`}
           >
             <Gift className="w-3.5 h-3.5 shrink-0" />
-            <span className="whitespace-normal break-words">{t.tabSurpriseBox}</span>
+            <span className="whitespace-nowrap truncate max-w-full">{t.tabSurpriseBox}</span>
           </button>
         </div>
       </div>
@@ -1801,7 +1959,288 @@ export function MeModal({
         </div>
       )}
 
-      {/* SUBMENU 3: SURPRISE BOX (300 SINI) */}
+      {/* SUBMENU 3: PERMANENT UPGRADES */}
+      {activeTab === 'upgrades' && (() => {
+        const multTier = clampUpgradeTier(profile.upgrades?.multiplierSiniTier ?? 0);
+        const multNextRule = multTier < UPGRADE_MAX_TIER ? getMultiplierSiniRule(multTier + 1) : null;
+        const multCost = getUpgradeCost(multTier);
+        const multMaxed = multTier >= UPGRADE_MAX_TIER || multCost === null;
+        const multCanAfford = multCost !== null && profile.totalSini >= multCost;
+
+        const formatMultiplierRule = (tierVal: number): string => {
+          const r = getMultiplierSiniRule(tierVal);
+          if (r.maxMultiplier === 1 || r.primaryThresholdMeters === null) return '';
+          if (r.maxMultiplier === 2) return `2x Red after ${r.primaryThresholdMeters}m`;
+          if (
+            r.redThresholdMeters !== null &&
+            r.blueThresholdMeters !== null &&
+            r.blueThresholdMeters > r.redThresholdMeters
+          ) {
+            return `3x Blue after ${r.blueThresholdMeters}m (2x Red @ ${r.redThresholdMeters}m)`;
+          }
+          return `3x Blue after ${r.primaryThresholdMeters}m`;
+        };
+        const multCurrentLabel = multTier > 0 ? formatMultiplierRule(multTier) : null;
+
+        const boxTier = clampUpgradeTier(profile.upgrades?.surpriseBoxCadenceTier ?? 0);
+        const boxInterval = getSurpriseBoxIntervalMeters(boxTier);
+        const boxNextInterval =
+          boxTier < UPGRADE_MAX_TIER ? getSurpriseBoxIntervalMeters(boxTier + 1) : null;
+        const boxCost = getUpgradeCost(boxTier);
+        const boxMaxed = boxTier >= UPGRADE_MAX_TIER || boxCost === null;
+        const boxCanAfford = boxCost !== null && profile.totalSini >= boxCost;
+        const boxCurrentLabel = boxTier > 0 ? `Every ${boxInterval}m` : null;
+
+        return (
+          <div
+            dir={languageMeta.dir}
+            className="flex-1 my-2 overflow-y-auto rounded-2xl bg-[#261409]/95 border-2 border-[#f59e0b]/85 p-3 shadow-2xl flex flex-col justify-between gap-2.5"
+          >
+            <div className="space-y-1">
+              <h3 className="font-laser uppercase text-base text-[#fde047] leading-none">
+                {t.upgradesTitle}
+              </h3>
+              <p className="text-[11px] text-[#fde68a]/75 leading-tight">
+                {t.upgradesSubtitle}
+              </p>
+            </div>
+
+            <div className="space-y-2.5 flex-1 overflow-y-auto pr-0.5">
+              {/* Upgrade #1: Multiplier Sini */}
+              <div
+                data-testid="upgrade-card-multiplierSiniTier"
+                className="rounded-xl bg-[#1a0d05] border border-[#78350f] p-3 space-y-2"
+              >
+                <div className="flex items-start justify-between gap-2">
+                  <div className="flex items-center gap-2.5 min-w-0">
+                    <div className="w-11 h-11 rounded-xl bg-[#261409] border border-[#d97706]/70 flex items-center justify-center shrink-0">
+                      <MultiplierSiniSvgIcon className="w-9 h-9" />
+                    </div>
+                    <div className="min-w-0">
+                      <div className="flex items-center gap-1.5 flex-wrap">
+                        <span className="font-laser text-sm text-[#fff8eb]">
+                          {t.upgradeMultiplierTitle}
+                        </span>
+                        <span className="text-[10px] font-bold text-[#fde047] tabular-nums">
+                          {multTier}/{UPGRADE_MAX_TIER}
+                        </span>
+                      </div>
+                      <p className="text-[10px] text-[#fde68a]/70 leading-snug">
+                        {t.upgradeMultiplierTagline}
+                      </p>
+                    </div>
+                  </div>
+                </div>
+
+                {/* 3-Rim Color Legend */}
+                <div className="flex items-center gap-1.5 flex-wrap text-[10px] font-bold">
+                  <span className="px-1.5 py-0.5 rounded-md bg-[#451a03] border border-[#facc15] text-[#fef08a]">
+                    1x Yellow
+                  </span>
+                  <span className="px-1.5 py-0.5 rounded-md bg-[#450a0a] border border-[#ef4444] text-[#fecaca]">
+                    2x Red
+                  </span>
+                  <span className="px-1.5 py-0.5 rounded-md bg-[#172554] border border-[#3b82f6] text-[#bfdbfe]">
+                    3x Blue
+                  </span>
+                </div>
+
+                {/* 5-Segment Progress Bar */}
+                <div className="space-y-1">
+                  <div className="flex items-center gap-1" aria-label={`Tier ${multTier} of ${UPGRADE_MAX_TIER}`}>
+                    {Array.from({ length: UPGRADE_MAX_TIER }, (_, i) => (
+                      <div
+                        key={i}
+                        className={`h-2 rounded-full flex-1 transition-all ${
+                          i < multTier
+                            ? 'bg-[#facc15] shadow-[0_0_6px_rgba(250,204,21,0.6)]'
+                            : 'bg-[#3b1c0b] border border-[#78350f]/60'
+                        }`}
+                      />
+                    ))}
+                  </div>
+
+                  <div
+                    className={`flex items-center gap-2 text-[11px] tabular-nums ${
+                      multCurrentLabel && multNextRule ? 'justify-between' : multNextRule ? 'justify-end' : 'justify-start'
+                    }`}
+                  >
+                    {multCurrentLabel && (
+                      <span className="font-semibold text-[#fde047]">
+                        {multCurrentLabel}
+                      </span>
+                    )}
+                    {multNextRule && (
+                      <span className="text-[#4ade80] font-semibold text-right">
+                        → {formatMultiplierRule(multTier + 1)}
+                      </span>
+                    )}
+                  </div>
+                </div>
+
+                {/* Upgrade Action */}
+                <div className="pt-0.5 flex flex-col items-end gap-1">
+                  {multMaxed ? (
+                    <span
+                      data-testid="upgrade-maxed-multiplierSiniTier"
+                      className="px-3.5 py-1.5 rounded-xl bg-[#292524] border border-[#57534e]/50 text-xs font-extrabold text-[#fde047]"
+                    >
+                      {t.upgradeMaxedBadge}
+                    </span>
+                  ) : (
+                    <button
+                      type="button"
+                      data-testid="upgrade-btn-multiplierSiniTier"
+                      disabled={!multCanAfford}
+                      onClick={() => {
+                        if (!multCanAfford || multCost === null) return;
+                        audioManager.playMenuClick();
+                        openPrompt({
+                          mode: 'confirm',
+                          currency: 'sini',
+                          cost: multCost,
+                          currentBalance: profile.totalSini,
+                          missing: 0,
+                          target: {
+                            kind: 'upgrade',
+                            key: 'multiplierSiniTier',
+                            name: t.upgradeMultiplierTitle,
+                            nextTier: multTier + 1,
+                            ruleLabel: formatMultiplierRule(multTier + 1),
+                          },
+                        });
+                      }}
+                      className={`px-3.5 py-1.5 rounded-xl text-xs font-bold flex items-center gap-1.5 transition-all ${
+                        multCanAfford
+                          ? 'bg-[#15803d] hover:bg-[#16a34a] border border-[#4ade80]/60 text-white shadow-md cursor-pointer'
+                          : 'bg-[#292524] border border-[#78350f]/60 text-[#fde68a]/50 opacity-70 cursor-not-allowed'
+                      }`}
+                    >
+                      <UpgradesTabSvgIcon className="w-3.5 h-3.5 text-[#fde047]" />
+                      <span>{t.upgrade}</span>
+                      <span className="inline-flex items-center gap-1 font-extrabold text-[#fde047] tabular-nums">
+                        <SiniSvgIcon className="w-3.5 h-3.5" />
+                        <span>{multCost}</span>
+                      </span>
+                    </button>
+                  )}
+                </div>
+              </div>
+
+              {/* Upgrade #2: Surprise Box Cadence */}
+              <div
+                data-testid="upgrade-card-surpriseBoxCadenceTier"
+                className="rounded-xl bg-[#1a0d05] border border-[#78350f] p-3 space-y-2"
+              >
+                <div className="flex items-start justify-between gap-2">
+                  <div className="flex items-center gap-2.5 min-w-0">
+                    <div className="w-11 h-11 rounded-xl bg-[#261409] border border-[#d97706]/70 flex items-center justify-center shrink-0">
+                      <SurpriseBoxCadenceSvgIcon className="w-9 h-9" />
+                    </div>
+                    <div className="min-w-0">
+                      <div className="flex items-center gap-1.5 flex-wrap">
+                        <span className="font-laser text-sm text-[#fff8eb]">
+                          {t.upgradeSurpriseTitle}
+                        </span>
+                        <span className="text-[10px] font-bold text-[#fde047] tabular-nums">
+                          {boxTier}/{UPGRADE_MAX_TIER}
+                        </span>
+                      </div>
+                      <p className="text-[10px] text-[#fde68a]/70 leading-snug">
+                        {t.upgradeSurpriseTagline}
+                      </p>
+                    </div>
+                  </div>
+                </div>
+
+                {/* 5-Segment Progress Bar */}
+                <div className="space-y-1">
+                  <div className="flex items-center gap-1" aria-label={`Tier ${boxTier} of ${UPGRADE_MAX_TIER}`}>
+                    {Array.from({ length: UPGRADE_MAX_TIER }, (_, i) => (
+                      <div
+                        key={i}
+                        className={`h-2 rounded-full flex-1 transition-all ${
+                          i < boxTier
+                            ? 'bg-[#facc15] shadow-[0_0_6px_rgba(250,204,21,0.6)]'
+                            : 'bg-[#3b1c0b] border border-[#78350f]/60'
+                        }`}
+                      />
+                    ))}
+                  </div>
+
+                  <div
+                    className={`flex items-center gap-2 text-[11px] tabular-nums ${
+                      boxCurrentLabel && boxNextInterval !== null ? 'justify-between' : boxNextInterval !== null ? 'justify-end' : 'justify-start'
+                    }`}
+                  >
+                    {boxCurrentLabel && (
+                      <span className="font-semibold text-[#fde047]">
+                        {boxCurrentLabel}
+                      </span>
+                    )}
+                    {boxNextInterval !== null && (
+                      <span className="text-[#4ade80] font-semibold text-right">
+                        → Every {boxNextInterval}m
+                      </span>
+                    )}
+                  </div>
+                </div>
+
+                {/* Upgrade Action */}
+                <div className="pt-0.5 flex flex-col items-end gap-1">
+                  {boxMaxed ? (
+                    <span
+                      data-testid="upgrade-maxed-surpriseBoxCadenceTier"
+                      className="px-3.5 py-1.5 rounded-xl bg-[#292524] border border-[#57534e]/50 text-xs font-extrabold text-[#fde047]"
+                    >
+                      {t.upgradeMaxedBadge}
+                    </span>
+                  ) : (
+                    <button
+                      type="button"
+                      data-testid="upgrade-btn-surpriseBoxCadenceTier"
+                      disabled={!boxCanAfford}
+                      onClick={() => {
+                        if (!boxCanAfford || boxCost === null) return;
+                        audioManager.playMenuClick();
+                        const nextInt = getSurpriseBoxIntervalMeters(boxTier + 1);
+                        openPrompt({
+                          mode: 'confirm',
+                          currency: 'sini',
+                          cost: boxCost,
+                          currentBalance: profile.totalSini,
+                          missing: 0,
+                          target: {
+                            kind: 'upgrade',
+                            key: 'surpriseBoxCadenceTier',
+                            name: t.upgradeSurpriseTitle,
+                            nextTier: boxTier + 1,
+                            ruleLabel: `Every ${nextInt}m`,
+                          },
+                        });
+                      }}
+                      className={`px-3.5 py-1.5 rounded-xl text-xs font-bold flex items-center gap-1.5 transition-all ${
+                        boxCanAfford
+                          ? 'bg-[#15803d] hover:bg-[#16a34a] border border-[#4ade80]/60 text-white shadow-md cursor-pointer'
+                          : 'bg-[#292524] border border-[#78350f]/60 text-[#fde68a]/50 opacity-70 cursor-not-allowed'
+                      }`}
+                    >
+                      <UpgradesTabSvgIcon className="w-3.5 h-3.5 text-[#fde047]" />
+                      <span>{t.upgrade}</span>
+                      <span className="inline-flex items-center gap-1 font-extrabold text-[#fde047] tabular-nums">
+                        <SiniSvgIcon className="w-3.5 h-3.5" />
+                        <span>{boxCost}</span>
+                      </span>
+                    </button>
+                  )}
+                </div>
+              </div>
+            </div>
+          </div>
+        );
+      })()}
+
+      {/* SUBMENU 4: SURPRISE BOX (FREE TOKENS OR 300 SINI) */}
       {activeTab === 'surprise_box' && (
         <div
           dir={languageMeta.dir}
@@ -1816,6 +2255,12 @@ export function MeModal({
               </h3>
             </div>
             <p className="text-xs text-[#fde68a]/90 font-medium">{t.surpriseBoxHint}</p>
+            {freeSurpriseBoxes > 0 && (
+              <div className="inline-flex items-center gap-1.5 px-3 py-1 rounded-lg bg-[#14532d]/70 border border-[#4ade80]/60 text-xs font-extrabold text-[#86efac] tabular-nums">
+                <Gift className="w-3.5 h-3.5 shrink-0" />
+                <span>{formatText(t.freeSurpriseBoxesAvailable, { count: freeSurpriseBoxes })}</span>
+              </div>
+            )}
             <div
               data-testid="surprise-box-teaser"
               className="inline-flex items-center justify-center font-baltime text-[14px] leading-snug text-[#fde68a] px-3 py-1.5 rounded-lg bg-[#1a0d05] border border-[#78350f]"
@@ -1838,7 +2283,15 @@ export function MeModal({
                 </div>
 
                 <div className="text-[11px] text-[#fde68a]/85 font-semibold">
-                  Costs <span className="font-bold text-[#facc15] tabular-nums">300 {t.sini}</span>
+                  {freeSurpriseBoxes > 0 ? (
+                    <span className="font-bold text-[#4ade80] tabular-nums">
+                      {formatText(t.freeSurpriseBoxesAvailable, { count: freeSurpriseBoxes })}
+                    </span>
+                  ) : (
+                    <>
+                      Costs <span className="font-bold text-[#facc15] tabular-nums">300 {t.sini}</span>
+                    </>
+                  )}
                 </div>
               </div>
             )}
@@ -1896,13 +2349,17 @@ export function MeModal({
                   data-testid="open-another-box-btn"
                   onClick={handleOpenBox}
                   className={`w-full py-3 px-4 rounded-xl text-sm font-extrabold flex items-center justify-center gap-2 cursor-pointer transition-colors ${
-                    profile.totalSini >= SURPRISE_BOX_COST_SINI
+                    freeSurpriseBoxes > 0 || profile.totalSini >= SURPRISE_BOX_COST_SINI
                       ? 'bg-[#15803d] hover:bg-[#16a34a] border border-[#4ade80]/60 text-white shadow-md'
                       : 'bg-[#292524] hover:bg-[#3a3432] border border-[#78350f]/80 text-[#fde68a]/85'
                   }`}
                 >
                   <Gift className="w-4 h-4 shrink-0" />
-                  <span>{t.openAnother}</span>
+                  <span>
+                    {freeSurpriseBoxes > 0
+                      ? formatText(t.openFreeSurpriseBox, { count: freeSurpriseBoxes })
+                      : t.openAnother}
+                  </span>
                 </button>
               </div>
             ) : (
@@ -1914,13 +2371,19 @@ export function MeModal({
                 className={`w-full py-3 px-4 rounded-xl text-sm font-extrabold flex items-center justify-center gap-2 transition-all ${
                   boxState === 'opening'
                     ? 'bg-[#292524] border border-[#57534e]/60 text-[#a8a29e] opacity-80 cursor-not-allowed'
-                    : profile.totalSini >= SURPRISE_BOX_COST_SINI
+                    : freeSurpriseBoxes > 0 || profile.totalSini >= SURPRISE_BOX_COST_SINI
                       ? 'bg-gradient-to-r from-[#d97706] via-[#f59e0b] to-[#fbbf24] hover:from-[#b45309] hover:to-[#f59e0b] text-[#231208] shadow-[0_0_20px_rgba(245,158,11,0.5)] cursor-pointer'
                       : 'bg-[#292524] hover:bg-[#3a3432] border border-[#78350f]/80 text-[#fde68a]/85 cursor-pointer'
                 }`}
               >
                 <Gift className="w-4 h-4 shrink-0" />
-                <span>{boxState === 'opening' ? t.opening : t.openSurpriseBox}</span>
+                <span>
+                  {boxState === 'opening'
+                    ? t.opening
+                    : freeSurpriseBoxes > 0
+                      ? formatText(t.openFreeSurpriseBox, { count: freeSurpriseBoxes })
+                      : t.openSurpriseBox}
+                </span>
               </button>
             )}
           </div>
@@ -1952,6 +2415,8 @@ export function MeModal({
             onSelectRunner(purchasePrompt.target.runnerId);
           } else if (purchasePrompt.target.kind === 'powerup') {
             onUpgradePowerUp(purchasePrompt.target.type);
+          } else if (purchasePrompt.target.kind === 'upgrade') {
+            onPurchaseUpgrade(purchasePrompt.target.key);
           }
           closePrompt();
         };
@@ -2017,6 +2482,12 @@ export function MeModal({
                       </svg>
                     ) : purchasePrompt.target.kind === 'powerup' ? (
                       <PowerUpSvgIcon type={purchasePrompt.target.type} className="w-9 h-9" />
+                    ) : purchasePrompt.target.kind === 'upgrade' ? (
+                      purchasePrompt.target.key === 'multiplierSiniTier' ? (
+                        <MultiplierSiniSvgIcon className="w-10 h-10" />
+                      ) : (
+                        <SurpriseBoxCadenceSvgIcon className="w-10 h-10" />
+                      )
                     ) : (
                       <Gift className="w-9 h-9 text-[#fde047]" />
                     )
@@ -2052,7 +2523,18 @@ export function MeModal({
                               cost: purchasePrompt.cost,
                               currency: currencyLabel,
                             })
-                          : purchasePrompt.target.name}
+                          : purchasePrompt.target.kind === 'upgrade'
+                            ? formatText(
+                                purchasePrompt.target.key === 'multiplierSiniTier'
+                                  ? t.upgradeMultiplierPrompt
+                                  : t.upgradeSurprisePrompt,
+                                {
+                                  tier: purchasePrompt.target.nextTier,
+                                  rule: purchasePrompt.target.ruleLabel,
+                                  cost: purchasePrompt.cost,
+                                },
+                              )
+                            : purchasePrompt.target.name}
                     </p>
                     {purchasePrompt.target.kind === 'powerup' && (
                       <div className="flex items-center justify-center gap-1.5 text-[11px] font-bold tabular-nums">
@@ -2147,7 +2629,7 @@ interface TelegramAuthNoticeModalProps {
   callbackUrl?: string;
   originUrl?: string;
   pendingRegistration?: PendingTelegramRegistration;
-  onCreateAccount?: (displayName: string, verificationCode: string) => Promise<void>;
+  onCreateAccount?: (displayName: string) => Promise<void>;
   onRetry: () => void;
   onClose: () => void;
 }
@@ -2167,65 +2649,15 @@ export function TelegramAuthNoticeModal({
     pendingRegistration?.suggestedDisplayName ?? '',
   );
   const [validationError, setValidationError] = useState<string | null>(null);
-  const [codeError, setCodeError] = useState<string | null>(null);
   const [creating, setCreating] = useState(false);
-  const [codeStepActive, setCodeStepActive] = useState(false);
-  const [verificationCode, setVerificationCode] = useState('');
-  const [sendingCode, setSendingCode] = useState(false);
-  const [codeDeliveryInfo, setCodeDeliveryInfo] =
-    useState<SignupVerificationCodeResult | null>(null);
-  const [cooldownExpiresAtMs, setCooldownExpiresAtMs] = useState<number | null>(null);
-  const [remainingSeconds, setRemainingSeconds] = useState<number>(0);
-  const [botStartWarning, setBotStartWarning] = useState<{
-    message: string;
-    botUrl: string;
-  } | null>(null);
 
   useEffect(() => {
     if (pendingRegistration) {
       setDisplayName(pendingRegistration.suggestedDisplayName || '');
       setValidationError(null);
-      setCodeError(null);
-      setBotStartWarning(null);
       setCreating(false);
-      setCodeStepActive(false);
-      setVerificationCode('');
-      setSendingCode(false);
-      setCodeDeliveryInfo(null);
-      const existing = loadSignupCodeCooldown(pendingRegistration.telegramUser.telegramId);
-      if (existing && existing.remainingSeconds > 0) {
-        setCooldownExpiresAtMs(existing.expiresAtMs);
-        setRemainingSeconds(existing.remainingSeconds);
-      } else {
-        setCooldownExpiresAtMs(null);
-        setRemainingSeconds(0);
-      }
-    } else {
-      setBotStartWarning(null);
-      setCooldownExpiresAtMs(null);
-      setRemainingSeconds(0);
     }
   }, [pendingRegistration]);
-
-  useEffect(() => {
-    if (cooldownExpiresAtMs === null) {
-      setRemainingSeconds(0);
-      return;
-    }
-    const initial = computeRemainingCooldownSeconds(cooldownExpiresAtMs);
-    setRemainingSeconds(initial);
-    if (initial <= 0) {
-      return;
-    }
-    const timer = window.setInterval(() => {
-      const next = computeRemainingCooldownSeconds(cooldownExpiresAtMs);
-      setRemainingSeconds(next);
-      if (next <= 0) {
-        window.clearInterval(timer);
-      }
-    }, 250);
-    return () => window.clearInterval(timer);
-  }, [cooldownExpiresAtMs]);
 
   const effectiveOrigin =
     originUrl ||
@@ -2242,121 +2674,21 @@ export function TelegramAuthNoticeModal({
           : 'Telegram Account';
     const initialChar = (previewName.replace(/^@/, '')[0] || 'T').toUpperCase();
 
-    const triggerSendCode = async (isResend = false) => {
-      if (isResend && remainingSeconds > 0) return;
-      const tgId = tgUser.telegramId;
-      const existingCooldown = loadSignupCodeCooldown(tgId);
-      if (existingCooldown && existingCooldown.remainingSeconds > 0) {
-        setCooldownExpiresAtMs(existingCooldown.expiresAtMs);
-        setRemainingSeconds(existingCooldown.remainingSeconds);
-        setVerificationCode('');
-        setCodeError(null);
-        setValidationError(null);
-        setCodeStepActive(true);
-        return;
-      }
-
-      setSendingCode(true);
-      setCodeError(null);
-      setValidationError(null);
-      setBotStartWarning(null);
-      try {
-        const result = await sendTelegramSignupCode(pendingRegistration.pendingRegistrationToken, {
-          phoneNumber: pendingRegistration.phoneNumber,
-        });
-        const nowMs = Date.now();
-        const sentAtMs = typeof result.sentAt === 'number' ? result.sentAt : nowMs;
-        const expiresAtMs =
-          typeof result.expiresAt === 'number'
-            ? result.expiresAt
-            : sentAtMs + SIGNUP_CODE_COOLDOWN_MS;
-        saveSignupCodeCooldown(tgId, sentAtMs, expiresAtMs);
-        setCooldownExpiresAtMs(expiresAtMs);
-        setRemainingSeconds(
-          computeRemainingCooldownSeconds(expiresAtMs, nowMs) || SIGNUP_CODE_COOLDOWN_SECONDS,
-        );
-        setCodeDeliveryInfo(result);
-        setVerificationCode('');
-        setCodeStepActive(true);
-      } catch (err) {
-        if (err instanceof TelegramAuthError && err.errorCode === 'BOT_NOT_STARTED') {
-          setBotStartWarning({
-            message: err.message || BOT_NOT_STARTED_MESSAGE,
-            botUrl: isSafeTelegramBotUrl(err.botUrl) ? err.botUrl : TELEGRAM_BOT_VERIFY_URL,
-          });
-          return;
-        }
-        if (err instanceof TelegramAuthError && err.rateLimited) {
-          const nowMs = Date.now();
-          const expiresAtMs =
-            typeof err.expiresAt === 'number'
-              ? err.expiresAt
-              : nowMs + (err.retryAfterSeconds ?? SIGNUP_CODE_COOLDOWN_SECONDS) * 1000;
-          const sentAtMs =
-            typeof err.sentAt === 'number' ? err.sentAt : expiresAtMs - SIGNUP_CODE_COOLDOWN_MS;
-          saveSignupCodeCooldown(tgId, sentAtMs, expiresAtMs);
-          setCooldownExpiresAtMs(expiresAtMs);
-          setRemainingSeconds(computeRemainingCooldownSeconds(expiresAtMs, nowMs));
-          if (!codeStepActive) {
-            setVerificationCode('');
-            setCodeStepActive(true);
-          } else {
-            setCodeError(err.message);
-          }
-          return;
-        }
-        throw err;
-      } finally {
-        setSendingCode(false);
-      }
-    };
-
     const handleSubmit = async (e: React.FormEvent) => {
       e.preventDefault();
-      if (creating || sendingCode) return;
+      if (creating) return;
       const trimmed = displayName.trim().replace(/\s+/g, ' ');
       if (!trimmed) {
         setValidationError('Please enter a display name to continue.');
         return;
       }
       setValidationError(null);
-      setCodeError(null);
-
-      if (!codeStepActive) {
-        try {
-          await triggerSendCode(false);
-        } catch (err) {
-          setValidationError(
-            err instanceof Error ? err.message : 'Unable to send Telegram verification code.',
-          );
-        }
-        return;
-      }
-
-      const cleanCode = verificationCode.trim();
-      if (!isValidSignupVerificationCodeFormat(cleanCode)) {
-        setCodeError(SIGNUP_CODE_MISMATCH_MESSAGE);
-        return;
-      }
-
-      if (cooldownExpiresAtMs !== null && Date.now() >= cooldownExpiresAtMs) {
-        setRemainingSeconds(0);
-        setCodeError(SIGNUP_CODE_EXPIRED_MESSAGE);
-        return;
-      }
-
-      if (codeDeliveryInfo?.fallbackCode && cleanCode !== codeDeliveryInfo.fallbackCode) {
-        setCodeError(SIGNUP_CODE_MISMATCH_MESSAGE);
-        return;
-      }
-
       setCreating(true);
       try {
-        await onCreateAccount(trimmed, cleanCode);
-        clearSignupCodeCooldown(tgUser.telegramId);
+        await onCreateAccount(trimmed);
       } catch (err) {
-        setCodeError(
-          err instanceof Error ? err.message : SIGNUP_CODE_MISMATCH_MESSAGE,
+        setValidationError(
+          err instanceof Error ? err.message : 'Unable to create Buna Bolt account.',
         );
         setCreating(false);
       }
@@ -2376,13 +2708,13 @@ export function TelegramAuthNoticeModal({
             <div className="flex items-center gap-2">
               <TelegramSvgIcon className="w-6 h-6 shrink-0" />
               <h2 className="font-laser uppercase text-xl text-[#e0f2fe]">
-                {codeStepActive ? 'VERIFY CODE' : 'CREATE ACCOUNT'}
+                CREATE ACCOUNT
               </h2>
             </div>
             <button
               type="button"
               aria-label={t.close}
-              disabled={creating || sendingCode}
+              disabled={creating}
               onClick={onClose}
               className="w-8 h-8 rounded-xl bg-[#1a0d05] border border-[#78350f] flex items-center justify-center text-[#fde68a] cursor-pointer disabled:opacity-60"
             >
@@ -2391,10 +2723,8 @@ export function TelegramAuthNoticeModal({
           </div>
 
           <p className="text-xs text-[#fef3c7] leading-relaxed">
-            {codeStepActive
-              ? 'Enter the 6-digit verification code sent to your Telegram bot inbox to finish creating your account.'
-              : message ||
-                'Welcome! No Buna Bolt account found for your Telegram account. Create one to continue.'}
+            {message ||
+              'Welcome! No Buna Bolt account found for your Telegram account. Create one to continue.'}
           </p>
 
           <div className="rounded-2xl bg-[#1a0d05] border border-[#0284c7]/60 p-3 flex items-center gap-3">
@@ -2418,154 +2748,28 @@ export function TelegramAuthNoticeModal({
           </div>
 
           <form onSubmit={handleSubmit} className="space-y-3">
-            {!codeStepActive ? (
-              <div className="space-y-1">
-                <label
-                  htmlFor="buna-create-display-name"
-                  className="block text-[11px] font-bold uppercase tracking-wider text-[#fcd34d]"
-                >
-                  Display Name
-                </label>
-                <input
-                  id="buna-create-display-name"
-                  data-testid="create-account-display-name"
-                  type="text"
-                  value={displayName}
-                  maxLength={40}
-                  disabled={creating || sendingCode}
-                  onChange={(e) => {
-                    setDisplayName(e.target.value);
-                    if (validationError) setValidationError(null);
-                  }}
-                  placeholder="Enter your runner name"
-                  className="w-full px-3 py-2 rounded-xl bg-[#1a0d05] border border-[#78350f] focus:border-[#38bdf8] focus:outline-none text-sm text-[#fef3c7] font-semibold"
-                />
-              </div>
-            ) : (
-              <div className="space-y-2.5">
-                {codeDeliveryInfo?.fallback && codeDeliveryInfo.fallbackMessage && (
-                  <div
-                    role="status"
-                    data-testid="notice-signup-fallback-banner"
-                    className="rounded-xl bg-[#2c190a] border border-[#f59e0b]/80 p-2.5 text-left space-y-1"
-                  >
-                    <div className="text-[10px] font-extrabold text-[#fcd34d] select-all">
-                      {codeDeliveryInfo.fallbackReason === 'bot_api_error'
-                        ? `Dev preview code: ${codeDeliveryInfo.fallbackCode ?? ''} — Bot DM delivery failed (${codeDeliveryInfo.botApiError || 'check TELEGRAM_BOT_TOKEN'})`
-                        : `Dev preview code: ${codeDeliveryInfo.fallbackCode ?? ''} — add TELEGRAM_BOT_TOKEN in Secrets for live bot DM delivery`}
-                    </div>
-                    <p className="text-[11px] text-[#fef3c7] leading-snug select-all">
-                      {codeDeliveryInfo.fallbackMessage}
-                    </p>
-                  </div>
-                )}
-
-                <div className="space-y-1">
-                  <label
-                    htmlFor="buna-create-verification-code"
-                    className="block text-[11px] font-bold uppercase tracking-wider text-[#fcd34d]"
-                  >
-                    6-Digit Bot Inbox Code
-                  </label>
-                  <input
-                    id="buna-create-verification-code"
-                    data-testid="create-account-verification-code"
-                    type="text"
-                    inputMode="numeric"
-                    maxLength={6}
-                    aria-invalid={Boolean(codeError)}
-                    value={verificationCode}
-                    disabled={creating || sendingCode}
-                    onChange={(e) => {
-                      setVerificationCode(e.target.value.replace(/\D/g, '').slice(0, 6));
-                      if (codeError) setCodeError(null);
-                      if (validationError) setValidationError(null);
-                    }}
-                    placeholder="000000"
-                    className={`w-full px-3 py-2 rounded-xl bg-[#1a0d05] border ${
-                      codeError
-                        ? 'border-[#f87171] focus:border-[#f87171]'
-                        : 'border-[#78350f] focus:border-[#38bdf8]'
-                    } focus:outline-none text-base tracking-[0.3em] text-center text-[#fef3c7] font-extrabold tabular-nums`}
-                  />
-                  {codeError && (
-                    <p
-                      role="alert"
-                      data-testid="notice-code-error"
-                      className="mt-1 flex items-start gap-1.5 text-xs font-bold text-[#f87171] leading-snug"
-                    >
-                      <AlertCircle className="w-3.5 h-3.5 shrink-0 mt-0.5" />
-                      <span>{codeError}</span>
-                    </p>
-                  )}
-                </div>
-
-                <div className="flex items-center justify-between text-[11px]">
-                  <button
-                    type="button"
-                    disabled={creating || sendingCode}
-                    onClick={() => {
-                      setCodeStepActive(false);
-                      setCodeError(null);
-                      setValidationError(null);
-                    }}
-                    className="text-[#fde68a] hover:underline font-semibold cursor-pointer"
-                  >
-                    Back
-                  </button>
-                  <button
-                    type="button"
-                    disabled={creating || sendingCode || remainingSeconds > 0}
-                    data-testid="notice-resend-code-btn"
-                    onClick={() => {
-                      setCodeError(null);
-                      setValidationError(null);
-                      void triggerSendCode(true).catch((err) => {
-                        setCodeError(
-                          err instanceof Error
-                            ? err.message
-                            : 'Unable to resend Telegram verification code.',
-                        );
-                      });
-                    }}
-                    className="text-[#7dd3fc] hover:underline disabled:opacity-50 disabled:no-underline disabled:cursor-not-allowed font-semibold tabular-nums cursor-pointer"
-                  >
-                    {sendingCode
-                      ? 'Sending...'
-                      : remainingSeconds > 0
-                        ? `Resend 6-Digit Code (${remainingSeconds}s)`
-                        : 'Resend 6-Digit Code'}
-                  </button>
-                </div>
-              </div>
-            )}
-
-            {botStartWarning && (
-              <div
-                role="alert"
-                data-testid="notice-bot-not-started-warning"
-                className="rounded-xl bg-[#2a0e0e] border border-[#f87171]/85 p-2.5 space-y-2"
+            <div className="space-y-1">
+              <label
+                htmlFor="buna-create-display-name"
+                className="block text-[11px] font-bold uppercase tracking-wider text-[#fcd34d]"
               >
-                <div className="flex items-start gap-1.5 text-[11px] font-bold text-[#f87171] leading-snug">
-                  <AlertTriangle className="w-4 h-4 shrink-0 mt-0.5 text-[#f87171]" />
-                  <span>{botStartWarning.message}</span>
-                </div>
-                <a
-                  href={
-                    isSafeTelegramBotUrl(botStartWarning.botUrl)
-                      ? botStartWarning.botUrl
-                      : TELEGRAM_BOT_VERIFY_URL
-                  }
-                  target="_blank"
-                  rel="noopener noreferrer"
-                  data-testid="notice-start-bot-link"
-                  className="w-full py-2 px-3 rounded-lg bg-[#0088cc] hover:bg-[#009be6] text-white text-[11px] font-extrabold border border-[#7dd3fc]/70 flex items-center justify-center gap-1.5 cursor-pointer"
-                >
-                  <TelegramSvgIcon className="w-3.5 h-3.5 shrink-0" />
-                  <span>Start @bunaboltgame</span>
-                </a>
-              </div>
-            )}
+                Display Name
+              </label>
+              <input
+                id="buna-create-display-name"
+                data-testid="create-account-display-name"
+                type="text"
+                value={displayName}
+                maxLength={40}
+                disabled={creating}
+                onChange={(e) => {
+                  setDisplayName(e.target.value);
+                  if (validationError) setValidationError(null);
+                }}
+                placeholder="Enter your runner name"
+                className="w-full px-3 py-2 rounded-xl bg-[#1a0d05] border border-[#78350f] focus:border-[#38bdf8] focus:outline-none text-sm text-[#fef3c7] font-semibold"
+              />
+            </div>
 
             {validationError && (
               <p role="alert" className="text-[11px] text-[#f87171] font-semibold">
@@ -2577,21 +2781,15 @@ export function TelegramAuthNoticeModal({
               <button
                 type="submit"
                 data-testid="create-account-submit"
-                disabled={creating || sendingCode}
+                disabled={creating}
                 className="flex-1 py-2.5 px-3 rounded-xl bg-[#229ED9] hover:bg-[#38bdf8] disabled:opacity-60 text-white text-xs font-extrabold cursor-pointer"
               >
-                {creating
-                  ? 'Creating...'
-                  : sendingCode
-                    ? 'Sending Code...'
-                    : codeStepActive
-                      ? 'Verify & Create'
-                      : 'Send Verification Code'}
+                {creating ? 'Creating...' : t.authCreateAccountBtn}
               </button>
               <button
                 type="button"
                 data-testid="create-account-cancel"
-                disabled={creating || sendingCode}
+                disabled={creating}
                 onClick={onClose}
                 className="px-4 py-2.5 rounded-xl bg-[#1a0d05] hover:bg-[#2b1609] border border-[#78350f] text-xs font-bold text-[#fde68a] cursor-pointer disabled:opacity-60"
               >
@@ -2681,6 +2879,8 @@ export interface ProfileUpdatePayload {
   age: number;
   gender: OnboardingGender;
   country: string;
+  username?: string;
+  password?: string;
 }
 
 interface ProfileModalProps {
@@ -2707,6 +2907,7 @@ export function ProfileModal({
   const initialAge = typeof session?.age === 'number' ? String(session.age) : '';
   const initialGender: OnboardingGender = session?.gender ?? 'Male';
   const initialCountry = session?.country ?? DEFAULT_COUNTRY_NAME;
+  const initialUsername = session?.username ?? telegramUser?.username ?? '';
 
   const localAccountRecord = session?.telegramId
     ? getLocalUserByTelegramId(session.telegramId)
@@ -2716,8 +2917,12 @@ export function ProfileModal({
   const lastNameChangedAt =
     session?.lastNameChangedAt ?? localAccountRecord?.lastNameChangedAt ?? null;
   const nameCooldown = getNameChangeCooldownStatus(lastNameChangedAt);
+  const hasPasswordSet = Boolean(session?.hasPassword ?? localAccountRecord?.hasPassword);
 
   const [nameInput, setNameInput] = useState(initialName);
+  const [usernameInput, setUsernameInput] = useState(initialUsername);
+  const [passwordInput, setPasswordInput] = useState('');
+  const [showPassword, setShowPassword] = useState(false);
   const [photoUrl, setPhotoUrl] = useState<string | null>(initialPhoto);
   const [ageInput, setAgeInput] = useState(initialAge);
   const [gender, setGender] = useState<OnboardingGender>(initialGender);
@@ -2852,6 +3057,18 @@ export function ProfileModal({
       return;
     }
 
+    const usernameCheck = validateStrictAuthUsername(usernameInput);
+    if (!usernameCheck.valid) {
+      setErrorMsg(usernameCheck.error);
+      return;
+    }
+
+    const passwordCheck = validateOptionalAuthPassword(passwordInput);
+    if (!passwordCheck.valid) {
+      setErrorMsg(passwordCheck.error);
+      return;
+    }
+
     setSaving(true);
     try {
       await onSaveProfile({
@@ -2860,8 +3077,13 @@ export function ProfileModal({
         age: ageCheck.age,
         gender: validGender,
         country: validCountry,
+        username: usernameCheck.username,
+        ...(passwordCheck.password ? { password: passwordCheck.password } : {}),
       });
       setNameInput(nameToSave);
+      setUsernameInput(usernameCheck.username);
+      setPasswordInput('');
+      setShowPassword(false);
       setSavedNotice(true);
     } catch (err) {
       setErrorMsg(err instanceof Error ? err.message : 'Unable to save profile changes.');
@@ -2921,37 +3143,41 @@ export function ProfileModal({
         {/* Career Stats */}
         <div
           dir={languageMeta.dir}
+          data-testid="profile-stats-row"
           className="grid grid-cols-4 gap-1.5"
         >
-          <div className="rounded-xl bg-[#1a0d05] border border-[#b45309]/60 px-2 py-2 text-center">
-            <div className="text-[8px] uppercase tracking-wider font-bold text-[#fde68a]/80 truncate">
-              {t.highScore}
+          <div className="rounded-xl bg-[#1a0d05] border border-[#b45309]/60 px-1.5 py-2 text-center min-w-0">
+            <div
+              data-testid="profile-hs-label"
+              className="text-[9px] uppercase tracking-wider font-bold text-[#fde68a]/85 whitespace-nowrap leading-none"
+            >
+              {t.highScoreShort}
             </div>
-            <div className="text-xs font-extrabold tabular-nums text-[#facc15] mt-0.5">
+            <div className="text-xs font-extrabold tabular-nums text-[#facc15] mt-1">
               {profile.bestScore}
             </div>
           </div>
-          <div className="rounded-xl bg-[#1a0d05] border border-[#b45309]/60 px-2 py-2 text-center">
-            <div className="text-[8px] uppercase tracking-wider font-bold text-[#fcd34d]/80 truncate">
+          <div className="rounded-xl bg-[#1a0d05] border border-[#b45309]/60 px-1.5 py-2 text-center min-w-0">
+            <div className="text-[9px] uppercase tracking-wider font-bold text-[#fcd34d]/85 whitespace-nowrap leading-none">
               {t.sini}
             </div>
-            <div className="text-xs font-extrabold tabular-nums text-[#fef3c7] mt-0.5">
+            <div className="text-xs font-extrabold tabular-nums text-[#fef3c7] mt-1">
               {profile.totalSini}
             </div>
           </div>
-          <div className="rounded-xl bg-[#1a0d05] border border-[#b45309]/60 px-2 py-2 text-center">
-            <div className="text-[8px] uppercase tracking-wider font-bold text-[#6ee7b7]/80 truncate">
+          <div className="rounded-xl bg-[#1a0d05] border border-[#b45309]/60 px-1.5 py-2 text-center min-w-0">
+            <div className="text-[9px] uppercase tracking-wider font-bold text-[#6ee7b7]/85 whitespace-nowrap leading-none">
               {t.rekebot}
             </div>
-            <div className="text-xs font-extrabold tabular-nums text-[#ecfdf5] mt-0.5">
+            <div className="text-xs font-extrabold tabular-nums text-[#ecfdf5] mt-1">
               {profile.totalRekebots}
             </div>
           </div>
-          <div className="rounded-xl bg-[#1a0d05] border border-[#b45309]/60 px-2 py-2 text-center">
-            <div className="text-[8px] uppercase tracking-wider font-bold text-[#fdba74]/80 truncate">
+          <div className="rounded-xl bg-[#1a0d05] border border-[#b45309]/60 px-1.5 py-2 text-center min-w-0">
+            <div className="text-[9px] uppercase tracking-wider font-bold text-[#fdba74]/85 whitespace-nowrap leading-none">
               Runs
             </div>
-            <div className="text-xs font-extrabold tabular-nums text-[#fff8eb] mt-0.5">
+            <div className="text-xs font-extrabold tabular-nums text-[#fff8eb] mt-1">
               {profile.runsCompleted}
             </div>
           </div>
@@ -2991,30 +3217,42 @@ export function ProfileModal({
               </div>
             </div>
 
-            <div className="flex flex-wrap items-center gap-2 py-0.5">
-              {PRESET_AVATARS.map((preset) => (
-                <button
-                  key={preset.id}
-                  type="button"
-                  title={preset.label}
-                  aria-label={`Choose ${preset.label} avatar`}
-                  onClick={() => {
-                    setPhotoUrl(preset.dataUrl);
-                    setImgError(false);
-                    setSavedNotice(false);
-                    setErrorMsg(null);
-                  }}
-                  className={`w-8 h-8 shrink-0 rounded-full overflow-hidden border-2 cursor-pointer transition-transform hover:scale-105 ${
-                    photoUrl === preset.dataUrl ? 'border-[#fde047] scale-105' : 'border-[#78350f]'
-                  }`}
-                >
-                  <img
-                    src={preset.dataUrl}
-                    alt={preset.label}
-                    className="w-full h-full object-cover object-center"
-                  />
-                </button>
-              ))}
+            <div
+              role="group"
+              aria-label="Ethiopian coffee ceremony avatars"
+              data-testid="profile-avatar-grid"
+              className="grid grid-cols-6 gap-2 py-1"
+            >
+              {PRESET_AVATARS.map((preset) => {
+                const isSelected = photoUrl === preset.dataUrl;
+                return (
+                  <button
+                    key={preset.id}
+                    type="button"
+                    title={preset.label}
+                    aria-label={`Choose ${preset.label} avatar`}
+                    aria-pressed={isSelected}
+                    data-testid={`profile-avatar-${preset.id}`}
+                    onClick={() => {
+                      setPhotoUrl(preset.dataUrl);
+                      setImgError(false);
+                      setSavedNotice(false);
+                      setErrorMsg(null);
+                    }}
+                    className={`aspect-square w-full min-w-[36px] min-h-[36px] rounded-full overflow-hidden border-2 cursor-pointer transition-transform duration-150 hover:scale-105 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#fde047] ${
+                      isSelected
+                        ? 'border-[#fde047] ring-2 ring-[#f59e0b]/60 scale-105'
+                        : 'border-[#78350f] hover:border-[#d97706]'
+                    }`}
+                  >
+                    <img
+                      src={preset.dataUrl}
+                      alt={preset.label}
+                      className="w-full h-full object-cover object-center pointer-events-none"
+                    />
+                  </button>
+                );
+              })}
             </div>
 
             <input
@@ -3068,6 +3306,97 @@ export function ProfileModal({
                 <span>{nameCooldown.message}</span>
               </p>
             )}
+          </div>
+
+          {/* Username (required) & Password */}
+          <div className="space-y-2.5">
+            <div>
+              <label
+                htmlFor="profile-edit-username"
+                className="block text-[11px] font-bold uppercase tracking-wider text-[#fcd34d] mb-1"
+              >
+                {t.authUsernameLabel}{' '}
+                <span aria-hidden="true" className="text-[#fbbf24]">
+                  *
+                </span>
+              </label>
+              <input
+                id="profile-edit-username"
+                data-testid="profile-edit-username"
+                type="text"
+                required
+                autoComplete="username"
+                autoCapitalize="none"
+                autoCorrect="off"
+                spellCheck={false}
+                maxLength={30}
+                disabled={saving}
+                value={usernameInput}
+                onChange={(e) => {
+                  setUsernameInput(e.target.value.toLowerCase());
+                  setSavedNotice(false);
+                  if (errorMsg) setErrorMsg(null);
+                }}
+                placeholder={t.authUsernamePlaceholder}
+                className={`w-full rounded-xl bg-[#1a0d05] border ${
+                  !validateStrictAuthUsername(usernameInput).valid
+                    ? 'border-[#f87171] focus:border-[#f87171]'
+                    : 'border-[#78350f] focus:border-[#f59e0b]'
+                } focus:outline-none px-3 py-2 text-sm font-semibold text-[#fff8eb] placeholder:text-[#fde68a]/35`}
+              />
+              {!validateStrictAuthUsername(usernameInput).valid && (
+                <p
+                  data-testid="profile-edit-username-error"
+                  className="mt-1 text-[11px] font-bold text-[#f87171] leading-snug"
+                >
+                  {(validateStrictAuthUsername(usernameInput) as { valid: false; error: string }).error}
+                </p>
+              )}
+            </div>
+
+            <div>
+              <label
+                htmlFor="profile-edit-password"
+                className="block text-[11px] font-bold uppercase tracking-wider text-[#fcd34d] mb-1"
+              >
+                {t.authPasswordLabel}{' '}
+                <span className="text-[#fde68a]/50 font-medium normal-case">
+                  {hasPasswordSet ? '(set — leave blank to keep)' : t.authOptionalLabel}
+                </span>
+              </label>
+              <div className="relative">
+                <input
+                  id="profile-edit-password"
+                  data-testid="profile-edit-password"
+                  type={showPassword ? 'text' : 'password'}
+                  autoComplete="new-password"
+                  maxLength={128}
+                  disabled={saving}
+                  value={passwordInput}
+                  onChange={(e) => {
+                    setPasswordInput(e.target.value);
+                    setSavedNotice(false);
+                    if (errorMsg) setErrorMsg(null);
+                  }}
+                  placeholder={t.authNewPasswordPlaceholder}
+                  className="w-full rounded-xl bg-[#1a0d05] border border-[#78350f] focus:border-[#f59e0b] focus:outline-none pl-3 pr-10 py-2 text-sm font-semibold text-[#fff8eb] placeholder:text-[#fde68a]/35"
+                />
+                <button
+                  type="button"
+                  onClick={() => setShowPassword((prev) => !prev)}
+                  aria-label={showPassword ? t.authHidePassword : t.authShowPassword}
+                  data-testid="profile-edit-toggle-password-btn"
+                  className="absolute right-0.5 top-1/2 -translate-y-1/2 w-9 h-9 rounded-lg text-[#fde68a]/70 hover:text-[#fde047] flex items-center justify-center cursor-pointer"
+                >
+                  {showPassword ? (
+                    <EyeOff className="w-4 h-4" />
+                  ) : (
+                    <Eye className="w-4 h-4" />
+                  )}
+                </button>
+              </div>
+              <PasswordRuleChecklist password={passwordInput} testIdPrefix="profile-edit-pw-rule" />
+            </div>
           </div>
 
           {/* Age & Gender */}

@@ -82,7 +82,14 @@ export type ObstacleKind =
   | 'stacked_burlap' // Tall sack stack: switch lane
   | 'bajaj_parked'; // Stationary parked blue Bajaj: switch lane
 
-export type CollectibleKind = 'sini' | 'rekebot' | 'powerup';
+export type CollectibleKind = 'sini' | 'rekebot' | 'powerup' | 'surprise_box';
+
+export type SiniMultiplierValue = 1 | 2 | 3;
+
+export interface PlayerUpgrades {
+  multiplierSiniTier: number;
+  surpriseBoxCadenceTier: number;
+}
 
 export type IdleEmoteId =
   | 'eskista_shimmy'
@@ -100,6 +107,7 @@ export interface RunStats {
   coinsCollected: number; // ሲኒ collected in current run
   rekebotsCollected: number; // Rekebots collected in current run
   powerupsCollected: number; // Power-ups collected in current run
+  surpriseBoxesCollected?: number; // Free Surprise Boxes collected in current run
   powerUpScoreBonus?: number; // Bonus score accrued from active power-ups (+5/s per active power-up)
   score: number; // (distance * multiplierLevel) + (coinsCollected * 1) + (rekebotsCollected * 3) + powerUpScoreBonus (+5/s per active power-up)
   jumpsCount: number;
@@ -151,6 +159,8 @@ export interface PlayerProfile {
   completedMissionIds: string[];
   missionStats: MissionStats;
   powerUpLevels: Record<PowerUpType, number>;
+  upgrades?: PlayerUpgrades;
+  freeSurpriseBoxes?: number;
 }
 
 export interface LeaderboardEntry {

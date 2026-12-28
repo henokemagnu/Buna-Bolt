@@ -1,10 +1,12 @@
 import React, { Suspense, useCallback, useEffect, useRef, useState } from 'react';
+import { CheckCircle2 } from 'lucide-react';
 import {
   cancelTelegramRegistration,
   completeTelegramAccountCreation,
   deleteTelegramAccount,
   fetchTelegramAuthStatus,
   initTelegramMiniApp,
+  isActiveTelegramMiniApp,
   isInsideTelegramMiniApp,
   setMiniAppSignedOutThisSession,
   signOutTelegram,
@@ -14,6 +16,7 @@ import {
   type PendingTelegramRegistration,
   type TelegramUser,
 } from './services/telegramAuth';
+import { TELEGRAM_BOT_REQUIRED_EVENT } from './services/network';
 import {
   clearLocalSession,
   getLocalSession,
@@ -34,6 +37,7 @@ import {
   lockPortraitOrientation,
   type PortraitFrame,
 } from './game/portrait';
+import { DEFAULT_PLAYER_UPGRADES } from './game/rules';
 import { mountBunaWorld, type BunaWorldController } from './game/world';
 import {
   RUNNER_CHARACTERS,
@@ -50,24 +54,32 @@ import {
 import {
   applyRunToProfile,
   clearAllLocalProgressAndCaches,
+  clearSubmittedRunIdsCache,
   fetchGlobalLeaderboard,
   flushPendingCloudSync,
+  generateRunId,
+  isStrictlyNewPersonalBest,
   loadCachedLeaderboard,
   loadLocalProfile,
   loadOrCreateCloudProfile,
+  openFreeSurpriseBox,
+  purchaseProfileUpgrade,
   purchaseSurpriseBox,
   resetProgressProfile,
   saveCloudProfileWithQueue,
   saveLocalProfile,
   submitLeaderboardRunWithQueue,
   upgradePowerUp,
+  type UpgradeTrackKey,
 } from './services/progression';
 import { ErrorBoundary } from './components/ErrorBoundary';
 import { HudOverlay, type MissionToastItem } from './components/HudOverlay';
-import { LanguageProvider } from './components/LanguageContext';
+import { LanguageProvider, useLanguage } from './components/LanguageContext';
 import { LoadingScreen } from './components/LoadingScreen';
 import { StudioIntro } from './components/StudioIntro';
 import type { ShopCurrencyKind } from './game/shop';
+import type { ProfileUpdatePayload } from './components/Modals';
+import { TelegramOnlyGate } from './components/TelegramOnlyGate';
 import { TitleOverlay } from './components/TitleOverlay';
 
 const GameOverModal = React.lazy(() =>
@@ -134,6 +146,7 @@ interface MissionRunTrack {
 }
 
 function BunaBoltApp() {
+  const { t } = useLanguage();
   const mountRef = useRef<HTMLDivElement | null>(null);
   const worldRef = useRef<BunaWorldController | null>(null);
 
@@ -184,8 +197,13 @@ function BunaBoltApp() {
   const [leaderboardLoading, setLeaderboardLoading] = useState(false);
   const [leaderboardError, setLeaderboardError] = useState<string | null>(null);
   const [leaderboardSyncStatus, setLeaderboardSyncStatus] = useState<
-    'idle' | 'saving' | 'saved' | 'guest' | 'error'
+    'idle' | 'saving' | 'saved' | 'queued' | 'guest' | 'error'
   >('idle');
+  const lastFinishedRunRef = useRef<{
+    runId: string;
+    stats: RunStats;
+    isNewBest: boolean;
+  } | null>(null);
   const [siniPunchSeq, setSiniPunchSeq] = useState(0);
 
   const gameStateRef = useRef<GameState>(gameState);
@@ -195,6 +213,9 @@ function BunaBoltApp() {
   const [activeSession, setActiveSession] = useState<BunaBoltSessionRecord | null>(() =>
     getLocalSession(),
   );
+  const activeSessionRef = useRef<BunaBoltSessionRecord | null>(activeSession);
+  activeSessionRef.current = activeSession;
+  const [resetSuccessToast, setResetSuccessToast] = useState(false);
   const [skipLoadingToContinue, setSkipLoadingToContinue] = useState(false);
 
   const [worldReady, setWorldReady] = useState(false);
@@ -291,6 +312,8 @@ function BunaBoltApp() {
       );
       const merged = saveLocalProfile(cloudProfile);
       setProfile(merged);
+      worldRef.current?.setPowerUpLevels(merged.powerUpLevels);
+      worldRef.current?.setUpgrades(merged.upgrades ?? DEFAULT_PLAYER_UPGRADES);
       if (gameStateRef.current === 'title') {
         worldRef.current?.setRunnerCharacter(merged.selectedRunner);
         worldRef.current?.setBaseMultiplier(
@@ -496,8 +519,14 @@ function BunaBoltApp() {
 
   const handleRunEnded = useCallback(async (endedStats: RunStats) => {
     const lockedSetNumber = missionRunTrackRef.current?.lockedSetNumber;
+    const previousBest = profileRef.current.bestScore;
+    const isNewBest = isStrictlyNewPersonalBest(endedStats.score, previousBest);
+    const runId = generateRunId();
+
     clearMissionToastState();
     setFinalStats(endedStats);
+    lastFinishedRunRef.current = { runId, stats: endedStats, isNewBest };
+
     const {
       updatedProfile,
       newlyCompletedMissions: completedNow,
@@ -517,6 +546,17 @@ function BunaBoltApp() {
       return;
     }
 
+    // Only submit to the Global Leaderboard when the run strictly beats the all-time personal best.
+    if (!isNewBest) {
+      setLeaderboardSyncStatus('idle');
+      try {
+        await saveCloudProfileWithQueue(savedLocal);
+      } catch (err) {
+        console.error('Cloud profile sync failed:', err);
+      }
+      return;
+    }
+
     setLeaderboardSyncStatus('saving');
     try {
       const [profileRes, scoreRes] = await Promise.all([
@@ -526,16 +566,19 @@ function BunaBoltApp() {
           savedLocal.displayName,
           savedLocal.selectedRunner,
           endedStats,
+          runId,
         ),
       ]);
-      if (profileRes === 'synced' && !scoreRes.queued) {
+      if (scoreRes.queued) {
+        setLeaderboardSyncStatus('queued');
+      } else if (profileRes === 'synced' || scoreRes.submitted || scoreRes.duplicate) {
         setLeaderboardSyncStatus('saved');
       } else {
         setLeaderboardSyncStatus('idle');
       }
     } catch (err) {
       console.error('Cloud sync failed:', err);
-      setLeaderboardSyncStatus('idle');
+      setLeaderboardSyncStatus('queued');
     }
   }, [clearMissionToastState]);
 
@@ -566,6 +609,7 @@ function BunaBoltApp() {
       !isAutostart,
     );
     controller.setPowerUpLevels(profileRef.current.powerUpLevels);
+    controller.setUpgrades(profileRef.current.upgrades ?? DEFAULT_PLAYER_UPGRADES);
     worldRef.current = controller;
     setWorldReady(true);
 
@@ -595,6 +639,7 @@ function BunaBoltApp() {
     setSiniPunchSeq(0);
     audioManager.playMenuClick();
     worldRef.current?.setPowerUpLevels(profileRef.current.powerUpLevels);
+    worldRef.current?.setUpgrades(profileRef.current.upgrades ?? DEFAULT_PLAYER_UPGRADES);
     worldRef.current?.setBaseMultiplier(
       getMultiplierForCompletedMissions(profileRef.current.completedMissionIds),
     );
@@ -665,6 +710,20 @@ function BunaBoltApp() {
     if (res.success) {
       setProfile(res.updatedProfile);
       worldRef.current?.setPowerUpLevels(res.updatedProfile.powerUpLevels);
+      if (telegramUserRef.current) {
+        void saveCloudProfileWithQueue(res.updatedProfile);
+      }
+    }
+  }, []);
+
+  const handlePurchaseUpgrade = useCallback((key: UpgradeTrackKey) => {
+    const res = purchaseProfileUpgrade(profileRef.current, key);
+    if (res.success) {
+      setProfile(res.updatedProfile);
+      worldRef.current?.setUpgrades(res.updatedProfile.upgrades ?? DEFAULT_PLAYER_UPGRADES);
+      if (telegramUserRef.current) {
+        void saveCloudProfileWithQueue(res.updatedProfile);
+      }
     }
   }, []);
 
@@ -672,6 +731,21 @@ function BunaBoltApp() {
     const res = purchaseSurpriseBox(profileRef.current);
     if (res.success && res.reward) {
       setProfile(res.updatedProfile);
+      if (telegramUserRef.current) {
+        void saveCloudProfileWithQueue(res.updatedProfile);
+      }
+      return res.reward;
+    }
+    return null;
+  }, []);
+
+  const handleOpenFreeSurpriseBox = useCallback((): SurpriseBoxReward | null => {
+    const res = openFreeSurpriseBox(profileRef.current);
+    if (res.success && res.reward) {
+      setProfile(res.updatedProfile);
+      if (telegramUserRef.current) {
+        void saveCloudProfileWithQueue(res.updatedProfile);
+      }
       return res.reward;
     }
     return null;
@@ -732,7 +806,16 @@ function BunaBoltApp() {
       setMiniAppSignedOutThisSession(true);
     }
     clearLocalSession();
+    const freshProfile = clearAllLocalProgressAndCaches();
+    clearSubmittedRunIdsCache();
+    lastFinishedRunRef.current = null;
     setActiveSession(null);
+    setProfile(freshProfile);
+    setLeaderboardEntries([]);
+    worldRef.current?.setPowerUpLevels(freshProfile.powerUpLevels);
+    worldRef.current?.setUpgrades(freshProfile.upgrades ?? DEFAULT_PLAYER_UPGRADES);
+    worldRef.current?.setRunnerCharacter(freshProfile.selectedRunner);
+    worldRef.current?.setBaseMultiplier(1);
     try {
       await signOutTelegram();
     } catch {
@@ -746,11 +829,20 @@ function BunaBoltApp() {
     if (isInsideTelegramMiniApp()) {
       setMiniAppSignedOutThisSession(true);
     }
-    // Only clear active session (buna_bolt_session); never remove buna_bolt_users records.
+    // Only clear active session and cached progress; never remove buna_bolt_users, language, or music volume.
     clearLocalSession();
+    const freshProfile = clearAllLocalProgressAndCaches();
+    clearSubmittedRunIdsCache();
+    lastFinishedRunRef.current = null;
     setActiveSession(null);
     setTelegramUser(null);
     setTelegramNotice(null);
+    setProfile(freshProfile);
+    setLeaderboardEntries([]);
+    worldRef.current?.setPowerUpLevels(freshProfile.powerUpLevels);
+    worldRef.current?.setUpgrades(freshProfile.upgrades ?? DEFAULT_PLAYER_UPGRADES);
+    worldRef.current?.setRunnerCharacter(freshProfile.selectedRunner);
+    worldRef.current?.setBaseMultiplier(1);
     try {
       await signOutTelegram();
     } catch {
@@ -764,19 +856,37 @@ function BunaBoltApp() {
   }, []);
 
   const handleOnboardingAuthenticated = useCallback(
-    (session: BunaBoltSessionRecord, user: TelegramUser) => {
+    (
+      session: BunaBoltSessionRecord,
+      user: TelegramUser,
+      hydratedProfile?: PlayerProfile,
+    ) => {
       audioManager.playMenuClick();
       setActiveSession(session);
       setTelegramUser(user);
       const cleanName = session.name || session.displayName;
-      if (cleanName && profileRef.current.displayName !== cleanName) {
-        const updated = saveLocalProfile({
-          ...profileRef.current,
-          displayName: cleanName,
+      if (hydratedProfile) {
+        const synced = saveLocalProfile({
+          ...hydratedProfile,
+          ...(cleanName ? { displayName: cleanName } : {}),
         });
-        setProfile(updated);
+        setProfile(synced);
+        worldRef.current?.setPowerUpLevels(synced.powerUpLevels);
+        worldRef.current?.setUpgrades(synced.upgrades ?? DEFAULT_PLAYER_UPGRADES);
+        worldRef.current?.setRunnerCharacter(synced.selectedRunner);
+        worldRef.current?.setBaseMultiplier(
+          getMultiplierForCompletedMissions(synced.completedMissionIds),
+        );
+      } else {
+        if (cleanName && profileRef.current.displayName !== cleanName) {
+          const updated = saveLocalProfile({
+            ...profileRef.current,
+            displayName: cleanName,
+          });
+          setProfile(updated);
+        }
+        void syncTelegramProfile(user);
       }
-      void syncTelegramProfile(user);
       setSkipLoadingToContinue(false);
       worldRef.current?.setLoadingPreview(false);
       setIntroPhase('done');
@@ -785,13 +895,7 @@ function BunaBoltApp() {
   );
 
   const handleSaveProfile = useCallback(
-    async (updates: {
-      name: string;
-      photoUrl: string | null;
-      age: number;
-      gender: 'Male' | 'Female' | 'Other / Prefer not to say';
-      country: string;
-    }) => {
+    async (updates: ProfileUpdatePayload) => {
       audioManager.playMenuClick();
       const targetTelegramId =
         activeSession?.telegramId || telegramUserRef.current?.telegramId || '';
@@ -804,15 +908,20 @@ function BunaBoltApp() {
         telegramId: targetTelegramId,
         uid: activeSession?.uid || telegramUserRef.current?.uid,
         username:
-          serverResult?.user.username ??
-          activeSession?.username ??
-          telegramUserRef.current?.username ??
-          null,
+          serverResult !== null
+            ? serverResult.user.username
+            : updates.username !== undefined
+              ? updates.username
+              : (activeSession?.username ?? telegramUserRef.current?.username ?? null),
         name: serverResult?.account.name ?? updates.name,
         photoUrl: serverResult ? serverResult.account.photoUrl : updates.photoUrl,
         age: serverResult?.account.age ?? updates.age,
         gender: serverResult?.account.gender ?? updates.gender,
         country: serverResult?.account.country ?? updates.country,
+        hasPassword:
+          serverResult?.account.hasPassword ??
+          (updates.password ? true : activeSession?.hasPassword),
+        language: serverResult?.account.language ?? activeSession?.language,
       });
 
       setActiveSession(nextSession);
@@ -869,6 +978,8 @@ function BunaBoltApp() {
     setOpenModal(null);
     worldRef.current?.setRunnerCharacter('abebe');
     worldRef.current?.setBaseMultiplier(1);
+    worldRef.current?.setPowerUpLevels(freshProfile.powerUpLevels);
+    worldRef.current?.setUpgrades(freshProfile.upgrades ?? DEFAULT_PLAYER_UPGRADES);
     worldRef.current?.returnToTitle();
     setGameState('title');
     setSkipLoadingToContinue(true);
@@ -877,13 +988,21 @@ function BunaBoltApp() {
 
   const submitAuthenticatedGameOverRun = useCallback(
     async (user: TelegramUser) => {
-      const merged = await loadOrCreateCloudProfile(
+      const previousCloud = await loadOrCreateCloudProfile(
         user.uid,
         user.displayName || 'Telegram Runner',
         profileRef.current,
       );
-      const saved = saveLocalProfile(merged);
+      const saved = saveLocalProfile(previousCloud);
       setProfile(saved);
+
+      const finished = lastFinishedRunRef.current;
+      if (!finished || !finished.isNewBest) {
+        await saveCloudProfileWithQueue(saved);
+        setLeaderboardSyncStatus('idle');
+        return;
+      }
+
       setLeaderboardSyncStatus('saving');
       const [profileRes, scoreRes] = await Promise.all([
         saveCloudProfileWithQueue(saved),
@@ -891,13 +1010,20 @@ function BunaBoltApp() {
           user.uid,
           saved.displayName,
           saved.selectedRunner,
-          finalStats,
+          finished.stats,
+          finished.runId,
         ),
       ]);
       void flushPendingCloudSync(user.uid);
-      setLeaderboardSyncStatus(profileRes === 'synced' && !scoreRes.queued ? 'saved' : 'idle');
+      if (scoreRes.queued) {
+        setLeaderboardSyncStatus('queued');
+      } else if (profileRes === 'synced' || scoreRes.submitted || scoreRes.duplicate) {
+        setLeaderboardSyncStatus('saved');
+      } else {
+        setLeaderboardSyncStatus('idle');
+      }
     },
-    [finalStats],
+    [],
   );
 
   const handleSignInAndSubmit = useCallback(async () => {
@@ -948,7 +1074,7 @@ function BunaBoltApp() {
   }, [submitAuthenticatedGameOverRun]);
 
   const handleCreateTelegramAccount = useCallback(
-    async (displayName: string, verificationCode: string) => {
+    async (displayName: string) => {
       const pending = telegramNotice?.pendingRegistration;
       if (!pending) return;
       const shouldSubmitRun = Boolean(telegramNotice?.submitRunAfterCreate);
@@ -956,7 +1082,6 @@ function BunaBoltApp() {
       const { user } = await completeTelegramAccountCreation({
         pendingRegistrationToken: pending.pendingRegistrationToken,
         displayName,
-        verificationCode,
       });
 
       setTelegramUser(user);
@@ -983,21 +1108,41 @@ function BunaBoltApp() {
     setTelegramNotice(null);
   }, [telegramNotice]);
 
+  useEffect(() => {
+    if (!resetSuccessToast) return;
+    const timer = window.setTimeout(() => {
+      setResetSuccessToast(false);
+    }, 3200);
+    return () => window.clearTimeout(timer);
+  }, [resetSuccessToast]);
+
   const handleResetProgress = useCallback(async () => {
     const user = telegramUserRef.current;
-    const fresh = await resetProgressProfile(
-      user?.uid,
-      user?.displayName || profileRef.current.displayName,
-    );
+    const session = activeSessionRef.current;
+    const resolvedUid = user?.uid || session?.uid || profileRef.current.uid;
+    const resolvedDisplayName =
+      user?.displayName || session?.name || session?.displayName || profileRef.current.displayName;
+    const fresh = await resetProgressProfile(resolvedUid, resolvedDisplayName);
     setProfile(fresh);
     clearMissionToastState();
+    clearSubmittedRunIdsCache();
+    lastFinishedRunRef.current = null;
     setNewlyCompletedMissions([]);
+    setLastSetBonusRekebots(0);
+    setRunStats(INITIAL_STATS);
     setFinalStats(INITIAL_STATS);
+    setLeaderboardEntries([]);
+    setLeaderboardError(null);
     setLeaderboardSyncStatus('idle');
     worldRef.current?.setRunnerCharacter('abebe');
     worldRef.current?.setBaseMultiplier(1);
+    worldRef.current?.setPowerUpLevels(fresh.powerUpLevels);
+    worldRef.current?.setUpgrades(fresh.upgrades ?? DEFAULT_PLAYER_UPGRADES);
+    setOpenModal(null);
+    setResetSuccessToast(true);
     audioManager.playMenuClick();
-  }, [clearMissionToastState]);
+    void refreshLeaderboard();
+  }, [clearMissionToastState, refreshLeaderboard]);
 
   // Unified Keyboard Input (Section 3.1 + Title/Pause controls)
   useEffect(() => {
@@ -1290,6 +1435,7 @@ function BunaBoltApp() {
             bonusRekebots={lastSetBonusRekebots}
             isSignedIn={Boolean(telegramUser)}
             leaderboardSyncStatus={leaderboardSyncStatus}
+            onOpenFreeSurpriseBox={handleOpenFreeSurpriseBox}
             onRestart={handleStart}
             onMainMenu={() => worldRef.current?.returnToTitle()}
             onSignInAndSubmit={handleSignInAndSubmit}
@@ -1307,7 +1453,9 @@ function BunaBoltApp() {
               worldRef.current?.setWardrobePreview(true, id);
             }}
             onUpgradePowerUp={handleUpgradePowerUp}
+            onPurchaseUpgrade={handlePurchaseUpgrade}
             onPurchaseSurpriseBox={handlePurchaseSurpriseBox}
+            onOpenFreeSurpriseBox={handleOpenFreeSurpriseBox}
             onOpenShop={(currency) => {
               worldRef.current?.setWardrobePreview(false, profileRef.current.selectedRunner);
               setShopInitialTab(currency);
@@ -1410,17 +1558,52 @@ function BunaBoltApp() {
           />
         )}
       </Suspense>
+
+      {resetSuccessToast && (
+        <div
+          role="status"
+          aria-live="polite"
+          data-testid="reset-progress-toast"
+          className="pointer-events-none absolute top-4 left-1/2 -translate-x-1/2 z-50 w-[calc(100%-2rem)] max-w-xs rounded-2xl bg-[#1f1209]/95 border-2 border-[#4ade80]/80 px-3.5 py-2.5 shadow-[0_12px_30px_rgba(0,0,0,0.65)] flex items-center justify-center gap-2 text-center"
+        >
+          <CheckCircle2 className="w-4 h-4 text-[#4ade80] shrink-0" />
+          <span className="text-xs font-bold text-[#dcfce7] leading-snug">
+            {t.resetSuccess}
+          </span>
+        </div>
+      )}
         </main>
       </div>
     </div>
   );
 }
 
+function BunaBoltRoot() {
+  const [miniAppAllowed, setMiniAppAllowed] = useState<boolean>(() => isActiveTelegramMiniApp());
+
+  useEffect(() => {
+    if (typeof window === 'undefined') return;
+    const handleGateBlocked = () => {
+      setMiniAppAllowed(false);
+    };
+    window.addEventListener(TELEGRAM_BOT_REQUIRED_EVENT, handleGateBlocked);
+    return () => {
+      window.removeEventListener(TELEGRAM_BOT_REQUIRED_EVENT, handleGateBlocked);
+    };
+  }, []);
+
+  if (!miniAppAllowed) {
+    return <TelegramOnlyGate />;
+  }
+
+  return <BunaBoltApp />;
+}
+
 export default function App() {
   return (
     <ErrorBoundary>
       <LanguageProvider>
-        <BunaBoltApp />
+        <BunaBoltRoot />
       </LanguageProvider>
     </ErrorBoundary>
   );

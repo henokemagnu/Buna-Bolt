@@ -5,8 +5,10 @@ import type {
   IdleEmoteId,
   LaneIndex,
   ObstacleKind,
+  PlayerUpgrades,
   PowerUpStackState,
   PowerUpType,
+  SiniMultiplierValue,
   SurpriseBoxReward,
 } from './types';
 
@@ -87,6 +89,97 @@ export function getPowerUpUpgradeCost(currentLevel: number): number | null {
 }
 
 export const SURPRISE_BOX_COST_SINI = 300;
+export const SURPRISE_BOX_AIR_Y = 0.95;
+
+export const UPGRADE_MAX_TIER = 5;
+
+export const UPGRADE_COSTS: readonly number[] = [
+  250,  // Tier 0 -> 1
+  500,  // Tier 1 -> 2
+  1000, // Tier 2 -> 3
+  2000, // Tier 3 -> 4
+  4000, // Tier 4 -> 5
+];
+
+export const DEFAULT_PLAYER_UPGRADES: PlayerUpgrades = {
+  multiplierSiniTier: 0,
+  surpriseBoxCadenceTier: 0,
+};
+
+export function clampUpgradeTier(tier: unknown): number {
+  const num = Number(tier);
+  if (!Number.isFinite(num)) return 0;
+  return Math.max(0, Math.min(UPGRADE_MAX_TIER, Math.floor(num)));
+}
+
+export function getUpgradeCost(currentTier: number): number | null {
+  const safeTier = Math.max(0, Math.floor(currentTier));
+  if (safeTier >= UPGRADE_MAX_TIER) return null;
+  return UPGRADE_COSTS[safeTier] ?? null;
+}
+
+export const MULTIPLIER_SINI_WAVE_PROBABILITY = 0.4;
+
+export interface MultiplierSiniTierSpec {
+  tier: number;
+  maxMultiplier: SiniMultiplierValue;
+  primaryThresholdMeters: number | null;
+  redThresholdMeters: number | null;
+  blueThresholdMeters: number | null;
+}
+
+export const MULTIPLIER_SINI_TIERS: readonly MultiplierSiniTierSpec[] = [
+  { tier: 0, maxMultiplier: 1, primaryThresholdMeters: null, redThresholdMeters: null, blueThresholdMeters: null },
+  { tier: 1, maxMultiplier: 2, primaryThresholdMeters: 2500, redThresholdMeters: 2500, blueThresholdMeters: null },
+  { tier: 2, maxMultiplier: 2, primaryThresholdMeters: 2000, redThresholdMeters: 2000, blueThresholdMeters: null },
+  { tier: 3, maxMultiplier: 3, primaryThresholdMeters: 3000, redThresholdMeters: 2000, blueThresholdMeters: 3000 },
+  { tier: 4, maxMultiplier: 3, primaryThresholdMeters: 2500, redThresholdMeters: 2000, blueThresholdMeters: 2500 },
+  { tier: 5, maxMultiplier: 3, primaryThresholdMeters: 2000, redThresholdMeters: null, blueThresholdMeters: 2000 },
+];
+
+export function getMultiplierSiniRule(tier: number): MultiplierSiniTierSpec {
+  const safeTier = clampUpgradeTier(tier);
+  return MULTIPLIER_SINI_TIERS[safeTier] ?? MULTIPLIER_SINI_TIERS[0];
+}
+
+export function resolveActiveSiniMultiplierForDistance(
+  tier: number,
+  distanceMeters: number,
+): SiniMultiplierValue {
+  const rule = getMultiplierSiniRule(tier);
+  const dist = Math.max(0, distanceMeters);
+  if (rule.blueThresholdMeters !== null && dist >= rule.blueThresholdMeters) {
+    return 3;
+  }
+  if (rule.redThresholdMeters !== null && dist >= rule.redThresholdMeters) {
+    return 2;
+  }
+  return 1;
+}
+
+export function pickSiniCollectibleMultiplier(
+  tier: number,
+  distanceMeters: number,
+  rng: () => number = Math.random,
+): SiniMultiplierValue {
+  const activeMax = resolveActiveSiniMultiplierForDistance(tier, distanceMeters);
+  if (activeMax <= 1) return 1;
+  return rng() < MULTIPLIER_SINI_WAVE_PROBABILITY ? activeMax : 1;
+}
+
+export const SURPRISE_BOX_INTERVALS_METERS: readonly number[] = [
+  5000, // Tier 0 (Baseline)
+  4000, // Tier 1
+  3000, // Tier 2
+  2000, // Tier 3
+  1500, // Tier 4
+  1000, // Tier 5 (Max)
+];
+
+export function getSurpriseBoxIntervalMeters(tier: number): number {
+  const safeTier = clampUpgradeTier(tier);
+  return SURPRISE_BOX_INTERVALS_METERS[safeTier] ?? SURPRISE_BOX_INTERVALS_METERS[0];
+}
 
 export interface SurpriseBoxLootEntry {
   weight: number;
@@ -1046,8 +1139,14 @@ export interface SpawnedCollectibleSpec {
   x?: number;
   kind: CollectibleKind;
   powerUpType?: PowerUpType;
+  siniMultiplier?: SiniMultiplierValue;
   y: number;
   zOffset: number;
+}
+
+export interface TrackGenerationOptions {
+  multiplierSiniTier?: number;
+  spawnSurpriseBox?: boolean;
 }
 
 export interface TrackRowPattern {
@@ -1136,6 +1235,7 @@ export function generateTrackPattern(
   spawnRekebot = false,
   currentBaseSpeed = BASE_SPEED,
   runSeconds = 0,
+  options?: TrackGenerationOptions,
 ): TrackRowPattern {
   const obstacles: SpawnedObstacleSpec[] = [];
   const collectibles: SpawnedCollectibleSpec[] = [];
@@ -1191,11 +1291,13 @@ export function generateTrackPattern(
   const safeExtraLane: LaneIndex = openLane ?? cartObs?.lane ?? archObs?.lane ?? lanes[2];
   let lastStreakLane: LaneIndex = safeExtraLane;
 
+  const multiplierSiniTier = clampUpgradeTier(options?.multiplierSiniTier ?? 0);
   const primarySiniChance = getSiniSpawnChance(SINI_PRIMARY_SPAWN_CHANCE, distanceMeters);
   const bridgeSiniChance = getSiniSpawnChance(SINI_BRIDGE_SPAWN_CHANCE, distanceMeters);
 
   // Base ~36.3% primary streak rate, growing +2% for every 1000m run
   if (rng() < primarySiniChance) {
+    const primaryMult = pickSiniCollectibleMultiplier(multiplierSiniTier, distanceMeters, rng);
     if (cartObs && (openLane === undefined || (obstacles[0]?.kind === 'market_cart' && rng() < 0.45))) {
       const arcCount = SINI_MIN_STREAK + Math.floor(rng() * (SINI_MAX_STREAK - SINI_MIN_STREAK + 1));
       const half = (arcCount - 1) / 2;
@@ -1205,6 +1307,7 @@ export function generateTrackPattern(
         collectibles.push({
           lane: cartObs.lane,
           kind: 'sini',
+          siniMultiplier: primaryMult,
           y: 0.85 + 1.32 * (1 - u * u),
           zOffset: k * SINI_ROW_SPACING,
         });
@@ -1217,6 +1320,7 @@ export function generateTrackPattern(
         collectibles.push({
           lane: archObs.lane,
           kind: 'sini',
+          siniMultiplier: primaryMult,
           y: 0.62,
           zOffset: zStart - i * SINI_ROW_SPACING,
         });
@@ -1229,6 +1333,7 @@ export function generateTrackPattern(
         collectibles.push({
           lane: openLane,
           kind: 'sini',
+          siniMultiplier: primaryMult,
           y: 0.72,
           zOffset: zStart - i * SINI_ROW_SPACING,
         });
@@ -1245,6 +1350,7 @@ export function generateTrackPattern(
   const availableRunway = gapStartZ - gapEndZ;
 
   if (rng() < bridgeSiniChance && availableRunway >= (SINI_MIN_STREAK - 1) * SINI_BRIDGE_MIN_SPACING) {
+    const bridgeMult = pickSiniCollectibleMultiplier(multiplierSiniTier, distanceMeters, rng);
     const maxFit = Math.floor(availableRunway / SINI_BRIDGE_MIN_SPACING) + 1;
     const bridgeCap = Math.min(SINI_MAX_STREAK, Math.max(SINI_MIN_STREAK, maxFit));
     const bridgeCount = Math.min(
@@ -1264,10 +1370,23 @@ export function generateTrackPattern(
       collectibles.push({
         lane: bridgeLane,
         kind: 'sini',
+        siniMultiplier: bridgeMult,
         y: 0.72,
         zOffset: bridgeStartZ - i * stepZ,
       });
     }
+  }
+
+  // Distance-scheduled in-run Surprise Box pickup when lane clearance allows
+  if (options?.spawnSurpriseBox && openLane !== undefined) {
+    const hasPrimaryOnOpen = collectibles.some((c) => c.lane === openLane && c.zOffset <= 2.5);
+    const zPos = hasPrimaryOnOpen ? gapStartZ + 1.6 : 0;
+    collectibles.push({
+      lane: openLane,
+      kind: 'surprise_box',
+      y: SURPRISE_BOX_AIR_Y,
+      zOffset: zPos,
+    });
   }
 
   // Rare distance-scheduled Rekebot or occasional Power-up clear of Sini ground chain

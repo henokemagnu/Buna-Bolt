@@ -5,6 +5,7 @@ import {
   validateOnboardingAge,
   validateOnboardingCountry,
   validateOnboardingGender,
+  validateStrictAuthUsername,
   type OnboardingGender,
 } from './profileHelpers.ts';
 import { sanitizeE164Phone } from './phoneFormat.ts';
@@ -18,11 +19,13 @@ export interface BunaBoltUserRecord {
   displayName: string;
   name?: string;
   username: string | null;
+  hasPassword?: boolean;
   photoUrl: string | null;
   phoneNumber?: string;
   age?: number;
   gender?: OnboardingGender;
   country?: string;
+  language?: string;
   lastNameChangedAt?: string;
   authMethod?: 'telegram';
   createdAt: string;
@@ -34,10 +37,12 @@ export interface BunaBoltSessionRecord {
   displayName: string;
   name: string;
   username?: string | null;
+  hasPassword?: boolean;
   telegramId: string;
   photoUrl: string | null;
   phoneNumber?: string;
   country?: string;
+  language?: string;
   age?: number;
   gender?: OnboardingGender;
   lastNameChangedAt?: string;
@@ -109,6 +114,8 @@ export function listLocalUserRecords(
         ...(validAge && validAge.valid ? { age: validAge.age } : {}),
         ...(validGender ? { gender: validGender } : {}),
         ...(validCountry ? { country: validCountry } : {}),
+        ...(typeof rec.language === 'string' && rec.language ? { language: rec.language } : {}),
+        ...(typeof rec.hasPassword === 'boolean' ? { hasPassword: rec.hasPassword } : {}),
         ...(validLastNameChangedAt ? { lastNameChangedAt: validLastNameChangedAt } : {}),
         authMethod: 'telegram',
         username: typeof rec.username === 'string' && rec.username.trim() ? rec.username.trim() : null,
@@ -171,6 +178,8 @@ export function saveLocalUserRecord(
     ...(record.age !== undefined ? { age: record.age } : {}),
     ...(record.gender ? { gender: record.gender } : {}),
     ...(record.country ? { country: record.country } : {}),
+    ...(typeof record.language === 'string' && record.language ? { language: record.language } : {}),
+    ...(typeof record.hasPassword === 'boolean' ? { hasPassword: record.hasPassword } : {}),
     ...(validLastNameChangedAt ? { lastNameChangedAt: validLastNameChangedAt } : {}),
     authMethod: 'telegram',
     username: record.username ?? null,
@@ -277,10 +286,12 @@ export function getLocalSession(
       displayName: name,
       name,
       ...(parsed.username !== undefined ? { username: parsed.username } : {}),
+      ...(typeof parsed.hasPassword === 'boolean' ? { hasPassword: parsed.hasPassword } : {}),
       telegramId,
       photoUrl: sanitizeAvatarOrPresetUrl(parsed.photoUrl),
       ...(validPhone ? { phoneNumber: validPhone } : {}),
       ...(validCountry ? { country: validCountry } : {}),
+      ...(typeof parsed.language === 'string' && parsed.language ? { language: parsed.language } : {}),
       ...(typeof parsed.age === 'number' ? { age: parsed.age } : {}),
       ...(validGender ? { gender: validGender } : {}),
       ...(validLastNameChangedAt ? { lastNameChangedAt: validLastNameChangedAt } : {}),
@@ -340,10 +351,12 @@ export function saveSessionFromUserRecord(
       displayName: record.displayName,
       name: record.name || record.displayName,
       username: record.username ?? null,
+      ...(typeof record.hasPassword === 'boolean' ? { hasPassword: record.hasPassword } : {}),
       telegramId: record.telegramId,
       photoUrl: record.photoUrl ?? null,
       ...(validPhone ? { phoneNumber: validPhone } : {}),
       ...(record.country ? { country: record.country } : {}),
+      ...(record.language ? { language: record.language } : {}),
       ...(record.age !== undefined ? { age: record.age } : {}),
       ...(record.gender ? { gender: record.gender } : {}),
       ...(validLastNameChangedAt ? { lastNameChangedAt: validLastNameChangedAt } : {}),
@@ -367,11 +380,13 @@ export function updateLocalUserProfileAndSession(
     telegramId: string;
     uid?: string;
     username?: string | null;
+    hasPassword?: boolean;
     name: string;
     photoUrl: string | null;
     age: number;
     gender: OnboardingGender;
     country: string;
+    language?: string;
   },
   storage: StorageLike | null = getDefaultStorage(),
   nowMs: number = Date.now(),
@@ -422,6 +437,23 @@ export function updateLocalUserProfileAndSession(
   }
 
   const nextLastNameChangedAt = nameChanged ? nowIso : previousLastNameChangedAt;
+  const resolvedHasPassword =
+    typeof input.hasPassword === 'boolean'
+      ? input.hasPassword
+      : existingRecord?.hasPassword ?? currentSession?.hasPassword;
+  const resolvedLanguage =
+    typeof input.language === 'string' && input.language
+      ? input.language
+      : existingRecord?.language ?? currentSession?.language;
+
+  let resolvedUsername: string | null = existingRecord?.username ?? currentSession?.username ?? null;
+  if (input.username !== undefined) {
+    const usernameCheck = validateStrictAuthUsername(input.username);
+    if (!usernameCheck.valid) {
+      throw new Error(usernameCheck.error);
+    }
+    resolvedUsername = usernameCheck.username;
+  }
 
   const updatedAccount = saveLocalUserRecord(
     {
@@ -429,10 +461,8 @@ export function updateLocalUserProfileAndSession(
       telegramId: cleanTelegramId,
       displayName: cleanName,
       name: cleanName,
-      username:
-        input.username !== undefined
-          ? input.username
-          : existingRecord?.username ?? currentSession?.username ?? null,
+      username: resolvedUsername,
+      ...(typeof resolvedHasPassword === 'boolean' ? { hasPassword: resolvedHasPassword } : {}),
       photoUrl: sanitizeAvatarOrPresetUrl(input.photoUrl),
       ...(existingRecord?.phoneNumber
         ? { phoneNumber: existingRecord.phoneNumber }
@@ -442,6 +472,7 @@ export function updateLocalUserProfileAndSession(
       age: ageCheck.age,
       gender: validGender,
       country: validCountry,
+      ...(resolvedLanguage ? { language: resolvedLanguage } : {}),
       ...(nextLastNameChangedAt ? { lastNameChangedAt: nextLastNameChangedAt } : {}),
       authMethod: 'telegram',
       createdAt: existingRecord?.createdAt || currentSession?.createdAt || nowIso,
@@ -456,10 +487,14 @@ export function updateLocalUserProfileAndSession(
       displayName: updatedAccount.displayName,
       name: updatedAccount.displayName,
       username: updatedAccount.username,
+      ...(typeof updatedAccount.hasPassword === 'boolean'
+        ? { hasPassword: updatedAccount.hasPassword }
+        : {}),
       telegramId: updatedAccount.telegramId,
       photoUrl: updatedAccount.photoUrl,
       ...(updatedAccount.phoneNumber ? { phoneNumber: updatedAccount.phoneNumber } : {}),
       country: updatedAccount.country,
+      ...(updatedAccount.language ? { language: updatedAccount.language } : {}),
       age: updatedAccount.age,
       gender: updatedAccount.gender,
       ...(updatedAccount.lastNameChangedAt

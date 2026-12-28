@@ -4,6 +4,7 @@ import type {
   ObstacleKind,
   PowerUpType,
   RunnerCharacter,
+  SiniMultiplierValue,
 } from './types';
 import type { AuntieMood, BajajCrashScenario } from './rules';
 import type { WorldTextures } from './textures';
@@ -3212,6 +3213,40 @@ export function createSiniMesh(
   group.add(cupRoot);
   group.userData.cupRoot = cupRoot;
   group.userData.baseCupScale = baseCupScale;
+  group.userData.rimMat = yellowRimMat;
+  group.userData.collarMat = goldRimMat;
+
+  // Optional multiplier aura ring & floating "2x" / "3x" indicator sprite (hidden for 1x default)
+  const multRingMat = new THREE.MeshBasicMaterial({
+    color: 0xef4444,
+    transparent: true,
+    opacity: 0.78,
+    blending: THREE.AdditiveBlending,
+    depthWrite: false,
+  });
+  const multRing = new THREE.Mesh(
+    new THREE.TorusGeometry(0.46 * sizeScale, 0.022 * sizeScale, 8, 28),
+    multRingMat,
+  );
+  multRing.rotation.x = Math.PI / 2;
+  multRing.position.y = 0.08 * sizeScale;
+  multRing.visible = false;
+  group.add(multRing);
+  group.userData.multRing = multRing;
+  group.userData.multRingMat = multRingMat;
+
+  const multSpriteMat = new THREE.SpriteMaterial({
+    transparent: true,
+    depthWrite: false,
+  });
+  const multSprite = new THREE.Sprite(multSpriteMat);
+  multSprite.position.set(0, 0.56 * sizeScale, 0);
+  multSprite.scale.set(0.44 * sizeScale, 0.44 * sizeScale, 1);
+  multSprite.visible = false;
+  group.add(multSprite);
+  group.userData.multSprite = multSprite;
+  group.userData.multSpriteMat = multSpriteMat;
+  group.userData.siniMultiplier = 1;
 
   // 5. Decoupled soft circular drop shadow projected straight onto the road plane below
   if (includeShadow) {
@@ -3228,6 +3263,217 @@ export function createSiniMesh(
     group.userData.shadow = shadow;
   }
 
+  return group;
+}
+
+const multiplierBadgeTexCache = new Map<2 | 3, THREE.CanvasTexture>();
+
+function getSiniMultiplierBadgeTexture(mult: 2 | 3): THREE.CanvasTexture | null {
+  const existing = multiplierBadgeTexCache.get(mult);
+  if (existing) return existing;
+  if (typeof document === 'undefined') return null;
+
+  const canvas = document.createElement('canvas');
+  canvas.width = 128;
+  canvas.height = 128;
+  const ctx = canvas.getContext('2d');
+  if (!ctx) return null;
+
+  const fillBg = mult === 2 ? '#b91c1c' : '#1d4ed8';
+  const strokeRing = mult === 2 ? '#fca5a5' : '#93c5fd';
+
+  ctx.clearRect(0, 0, 128, 128);
+  ctx.beginPath();
+  ctx.arc(64, 64, 48, 0, Math.PI * 2);
+  ctx.fillStyle = fillBg;
+  ctx.fill();
+  ctx.lineWidth = 10;
+  ctx.strokeStyle = strokeRing;
+  ctx.stroke();
+
+  ctx.fillStyle = '#ffffff';
+  ctx.font = '900 50px system-ui, -apple-system, sans-serif';
+  ctx.textAlign = 'center';
+  ctx.textBaseline = 'middle';
+  ctx.fillText(`${mult}x`, 64, 66);
+
+  const tex = new THREE.CanvasTexture(canvas);
+  tex.needsUpdate = true;
+  multiplierBadgeTexCache.set(mult, tex);
+  return tex;
+}
+
+export function applySiniMeshMultiplier(
+  group: THREE.Group,
+  multiplier: SiniMultiplierValue = 1,
+): void {
+  const rimMat = group.userData.rimMat as THREE.MeshPhysicalMaterial | undefined;
+  const collarMat = group.userData.collarMat as THREE.MeshPhysicalMaterial | undefined;
+  const multRing = group.userData.multRing as THREE.Mesh | undefined;
+  const multRingMat = group.userData.multRingMat as THREE.MeshBasicMaterial | undefined;
+  const multSprite = group.userData.multSprite as THREE.Sprite | undefined;
+  const multSpriteMat = group.userData.multSpriteMat as THREE.SpriteMaterial | undefined;
+
+  group.userData.siniMultiplier = multiplier;
+
+  if (multiplier === 2) {
+    if (rimMat) {
+      rimMat.color.setHex(0xef4444);
+      rimMat.emissive.setHex(0xdc2626);
+      rimMat.emissiveIntensity = 0.52;
+    }
+    if (collarMat) {
+      collarMat.color.setHex(0xf87171);
+      collarMat.emissive.setHex(0x991b1b);
+    }
+    if (multRing && multRingMat) {
+      multRingMat.color.setHex(0xef4444);
+      multRing.visible = true;
+    }
+    if (multSprite && multSpriteMat) {
+      const tex = getSiniMultiplierBadgeTexture(2);
+      if (tex && multSpriteMat.map !== tex) {
+        multSpriteMat.map = tex;
+        multSpriteMat.needsUpdate = true;
+      }
+      multSprite.visible = Boolean(tex);
+    }
+    return;
+  }
+
+  if (multiplier === 3) {
+    if (rimMat) {
+      rimMat.color.setHex(0x3b82f6);
+      rimMat.emissive.setHex(0x2563eb);
+      rimMat.emissiveIntensity = 0.54;
+    }
+    if (collarMat) {
+      collarMat.color.setHex(0x60a5fa);
+      collarMat.emissive.setHex(0x1e40af);
+    }
+    if (multRing && multRingMat) {
+      multRingMat.color.setHex(0x3b82f6);
+      multRing.visible = true;
+    }
+    if (multSprite && multSpriteMat) {
+      const tex = getSiniMultiplierBadgeTexture(3);
+      if (tex && multSpriteMat.map !== tex) {
+        multSpriteMat.map = tex;
+        multSpriteMat.needsUpdate = true;
+      }
+      multSprite.visible = Boolean(tex);
+    }
+    return;
+  }
+
+  // Default 1x yellow rim
+  if (rimMat) {
+    rimMat.color.setHex(0xffe600);
+    rimMat.emissive.setHex(0xffd000);
+    rimMat.emissiveIntensity = 0.36;
+  }
+  if (collarMat) {
+    collarMat.color.setHex(0xf6cf65);
+    collarMat.emissive.setHex(0x92400e);
+  }
+  if (multRing) multRing.visible = false;
+  if (multSprite) multSprite.visible = false;
+}
+
+export function createSurpriseBoxMesh(textures: WorldTextures): THREE.Group {
+  const group = new THREE.Group();
+
+  const crateMat = new THREE.MeshStandardMaterial({
+    color: 0x5c280b,
+    emissive: 0x78350f,
+    emissiveIntensity: 0.25,
+    roughness: 0.42,
+    metalness: 0.14,
+  });
+
+  const goldRibbonMat = new THREE.MeshPhysicalMaterial({
+    color: 0xfacc15,
+    emissive: 0xf59e0b,
+    emissiveIntensity: 0.55,
+    roughness: 0.2,
+    metalness: 0.72,
+    clearcoat: 0.7,
+  });
+
+  // Main espresso-chest crate & slightly overhanging lid
+  const body = new THREE.Mesh(new THREE.BoxGeometry(0.68, 0.56, 0.68), crateMat);
+  body.position.y = -0.02;
+  group.add(body);
+
+  const lid = new THREE.Mesh(new THREE.BoxGeometry(0.76, 0.14, 0.76), crateMat);
+  lid.position.y = 0.31;
+  group.add(lid);
+
+  // Criss-crossing golden ribbon bands + lid trim
+  const ribbonX = new THREE.Mesh(new THREE.BoxGeometry(0.78, 0.71, 0.14), goldRibbonMat);
+  ribbonX.position.y = 0.04;
+  group.add(ribbonX);
+
+  const ribbonZ = new THREE.Mesh(new THREE.BoxGeometry(0.14, 0.71, 0.78), goldRibbonMat);
+  ribbonZ.position.y = 0.04;
+  group.add(ribbonZ);
+
+  // Top twin gift bow loops
+  const bowGeo = new THREE.TorusGeometry(0.11, 0.032, 8, 16);
+  const bowL = new THREE.Mesh(bowGeo, goldRibbonMat);
+  bowL.position.set(-0.11, 0.44, 0);
+  bowL.rotation.set(0.2, 0.2, 0.45);
+  group.add(bowL);
+
+  const bowR = new THREE.Mesh(bowGeo, goldRibbonMat);
+  bowR.position.set(0.11, 0.44, 0);
+  bowR.rotation.set(0.2, -0.2, -0.45);
+  group.add(bowR);
+
+  // Glowing golden halo ring + soft aura sprite matching Collectible pickups
+  const rimRing = new THREE.Mesh(
+    new THREE.TorusGeometry(0.62, 0.026, 10, 32),
+    new THREE.MeshBasicMaterial({
+      color: 0xfde047,
+      transparent: true,
+      opacity: 0.75,
+      blending: THREE.AdditiveBlending,
+      depthWrite: false,
+    }),
+  );
+  rimRing.rotation.x = Math.PI / 2.2;
+  rimRing.position.y = 0.02;
+  group.add(rimRing);
+
+  const glowSprite = new THREE.Sprite(
+    new THREE.SpriteMaterial({
+      map: textures.rekebotGlowMap,
+      color: 0xf59e0b,
+      transparent: true,
+      opacity: 0.85,
+      blending: THREE.AdditiveBlending,
+      depthWrite: false,
+    }),
+  );
+  glowSprite.position.y = 0.06;
+  glowSprite.scale.set(2.05, 2.05, 1);
+  group.add(glowSprite);
+
+  const shadowMat = new THREE.MeshBasicMaterial({
+    map: textures.contactShadowMap,
+    transparent: true,
+    depthWrite: false,
+    opacity: 0.34,
+  });
+  const shadow = new THREE.Mesh(new THREE.CircleGeometry(0.54, 18), shadowMat);
+  shadow.rotation.x = -Math.PI / 2;
+  shadow.position.y = 0.025 - 0.95;
+  group.add(shadow);
+
+  group.userData.rimRing = rimRing;
+  group.userData.glowSprite = glowSprite;
+  group.userData.shadow = shadow;
+  group.scale.setScalar(1.06);
   return group;
 }
 

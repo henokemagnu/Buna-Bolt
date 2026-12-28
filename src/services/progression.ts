@@ -6,15 +6,20 @@ import {
   isValidMissionId,
 } from '../game/missions';
 import {
+  clampUpgradeTier,
+  DEFAULT_PLAYER_UPGRADES,
   getPowerUpUpgradeCost,
+  getUpgradeCost,
   POWERUP_MAX_LEVEL,
   rollSurpriseBoxReward,
   SURPRISE_BOX_COST_SINI,
+  UPGRADE_MAX_TIER,
 } from '../game/rules';
 import type {
   LeaderboardEntry,
   MissionDefinition,
   PlayerProfile,
+  PlayerUpgrades,
   PowerUpType,
   RunnerId,
   RunStats,
@@ -35,6 +40,7 @@ const MAX_QUEUED_RUNS = 25;
 const VALID_RUNNERS: RunnerId[] = ['abebe', 'selam', 'dawit'];
 
 export interface PendingLeaderboardRun {
+  runId?: string;
   uid: string;
   runnerName: string;
   distance: number;
@@ -45,6 +51,19 @@ export interface PendingLeaderboardRun {
   powerUpScoreBonus?: number;
   characterId: RunnerId;
   queuedAt: number;
+}
+
+export function isStrictlyNewPersonalBest(runScore: number, currentPersonalBest: number): boolean {
+  const safeRun = Number.isFinite(runScore) ? Math.max(0, Math.floor(runScore)) : 0;
+  const safeBest = Number.isFinite(currentPersonalBest) ? Math.max(0, Math.floor(currentPersonalBest)) : 0;
+  return safeRun > safeBest;
+}
+
+export function generateRunId(): string {
+  if (typeof crypto !== 'undefined' && typeof crypto.randomUUID === 'function') {
+    return `run_${crypto.randomUUID().replace(/-/g, '').slice(0, 20)}`;
+  }
+  return `run_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 10)}`;
 }
 
 function getStorage(): Storage | null {
@@ -117,6 +136,8 @@ export function createDefaultProfile(uid = 'local_runner', displayName = 'Addis 
       jebena_boost: 0,
       teff_shield: 0,
     },
+    upgrades: { ...DEFAULT_PLAYER_UPGRADES },
+    freeSurpriseBoxes: 0,
   };
 }
 
@@ -125,7 +146,7 @@ export function sanitizeDisplayName(raw: string | null | undefined, maxLen: numb
   return (cleaned.length > 0 ? cleaned : 'Addis Runner').slice(0, maxLen);
 }
 
-function sanitizeProfilePayload(profile: PlayerProfile): PlayerProfile {
+export function sanitizeProfilePayload(profile: PlayerProfile): PlayerProfile {
   const runners = Array.from(
     new Set(profile.unlockedRunners.filter((r): r is RunnerId => VALID_RUNNERS.includes(r))),
   );
@@ -144,6 +165,12 @@ function sanitizeProfilePayload(profile: PlayerProfile): PlayerProfile {
     buna_magnet: Math.max(0, Math.min(POWERUP_MAX_LEVEL, Math.floor(rawLevels.buna_magnet ?? 0))),
     jebena_boost: Math.max(0, Math.min(POWERUP_MAX_LEVEL, Math.floor(rawLevels.jebena_boost ?? 0))),
     teff_shield: Math.max(0, Math.min(POWERUP_MAX_LEVEL, Math.floor(rawLevels.teff_shield ?? 0))),
+  };
+
+  const rawUpgrades = profile.upgrades || DEFAULT_PLAYER_UPGRADES;
+  const upgrades: PlayerUpgrades = {
+    multiplierSiniTier: clampUpgradeTier(rawUpgrades.multiplierSiniTier),
+    surpriseBoxCadenceTier: clampUpgradeTier(rawUpgrades.surpriseBoxCadenceTier),
   };
 
   return {
@@ -167,6 +194,8 @@ function sanitizeProfilePayload(profile: PlayerProfile): PlayerProfile {
       bestRunScore: Math.max(0, Math.floor(profile.missionStats.bestRunScore)),
     },
     powerUpLevels,
+    upgrades,
+    freeSurpriseBoxes: Math.max(0, Math.floor(profile.freeSurpriseBoxes ?? 0)),
   };
 }
 
@@ -175,12 +204,17 @@ export function loadLocalProfile(): PlayerProfile {
     const raw = localStorage.getItem(LOCAL_PROFILE_KEY);
     if (!raw) return createDefaultProfile();
     const parsed = JSON.parse(raw) as Partial<PlayerProfile>;
+    const defaults = createDefaultProfile();
     return sanitizeProfilePayload({
-      ...createDefaultProfile(),
+      ...defaults,
       ...parsed,
       missionStats: {
-        ...createDefaultProfile().missionStats,
+        ...defaults.missionStats,
         ...(parsed.missionStats || {}),
+      },
+      upgrades: {
+        ...DEFAULT_PLAYER_UPGRADES,
+        ...(parsed.upgrades || {}),
       },
     });
   } catch {
@@ -218,6 +252,9 @@ export function getQueuedPendingRuns(): PendingLeaderboardRun[] {
 export function queuePendingRunSubmission(item: PendingLeaderboardRun): void {
   if (!item.uid.startsWith('tg_')) return;
   const current = getQueuedPendingRuns();
+  if (item.runId && current.some((entry) => entry.uid === item.uid && entry.runId === item.runId)) {
+    return;
+  }
   current.push(item);
   const trimmed = current.length > MAX_QUEUED_RUNS ? current.slice(-MAX_QUEUED_RUNS) : current;
   safeWriteJson(PENDING_RUNS_SYNC_KEY, trimmed);
@@ -284,9 +321,19 @@ export async function loadOrCreateCloudProfile(
   }
   const { profile: serverProfile } = (await resp.json()) as { profile: PlayerProfile };
   const serverHasProgress =
-    serverProfile.runsCompleted > 0 || serverProfile.totalSini > 0 || serverProfile.bestScore > 0;
+    serverProfile.runsCompleted > 0 ||
+    serverProfile.totalSini > 0 ||
+    serverProfile.bestScore > 0 ||
+    (serverProfile.upgrades?.multiplierSiniTier ?? 0) > 0 ||
+    (serverProfile.upgrades?.surpriseBoxCadenceTier ?? 0) > 0 ||
+    (serverProfile.freeSurpriseBoxes ?? 0) > 0;
   const localHasProgress =
-    localFallback.runsCompleted > 0 || localFallback.totalSini > 0 || localFallback.bestScore > 0;
+    localFallback.runsCompleted > 0 ||
+    localFallback.totalSini > 0 ||
+    localFallback.bestScore > 0 ||
+    (localFallback.upgrades?.multiplierSiniTier ?? 0) > 0 ||
+    (localFallback.upgrades?.surpriseBoxCadenceTier ?? 0) > 0 ||
+    (localFallback.freeSurpriseBoxes ?? 0) > 0;
 
   const pendingProfile = getPendingProfileSync();
   const hasUnsyncedLocalLead =
@@ -361,31 +408,104 @@ export async function saveCloudProfileWithQueue(
   }
 }
 
+export class ResetProgressError extends Error {
+  readonly status?: number;
+  readonly code?: string;
+
+  constructor(message: string, status?: number, code?: string) {
+    super(message);
+    this.name = 'ResetProgressError';
+    this.status = status;
+    this.code = code;
+  }
+}
+
 export async function resetProgressProfile(
   uid?: string,
   displayName?: string,
 ): Promise<PlayerProfile> {
-  const fresh = createDefaultProfile(uid || 'local_runner', displayName || 'Addis Runner');
-  saveLocalProfile(fresh);
-  safeRemoveKey(PENDING_PROFILE_SYNC_KEY);
-  safeRemoveKey(PENDING_RUNS_SYNC_KEY);
+  const resolvedUid = uid || 'local_runner';
+  const resolvedName = displayName || 'Addis Runner';
+  let authoritativeProfile = createDefaultProfile(resolvedUid, resolvedName);
 
   if (uid && uid.startsWith('tg_')) {
-    const resp = await fetchWithTimeout(
-      '/api/profile/reset',
-      {
-        method: 'POST',
-        credentials: 'include',
-      },
-      4500,
-    );
-    if (!resp.ok) {
-      throw new Error('Failed to reset Telegram cloud profile');
+    let resp: Response;
+    try {
+      resp = await fetchWithTimeout(
+        '/api/profile/reset',
+        {
+          method: 'POST',
+          credentials: 'include',
+          headers: {
+            'Content-Type': 'application/json',
+            'X-Requested-With': 'BunaBolt',
+          },
+          body: JSON.stringify({}),
+        },
+        6000,
+      );
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : 'Network error during reset';
+      console.error('[reset-progress] Request failed:', msg);
+      throw new ResetProgressError(msg, undefined, 'NETWORK_ERROR');
     }
-    return fresh;
+
+    const payload = (await resp.json().catch(() => null)) as {
+      ok?: unknown;
+      profile?: unknown;
+      code?: unknown;
+      error?: unknown;
+      message?: unknown;
+    } | null;
+
+    if (!resp.ok) {
+      const code = typeof payload?.code === 'string'
+        ? payload.code
+        : typeof payload?.error === 'string'
+          ? payload.error
+          : undefined;
+      const msg =
+        (typeof payload?.message === 'string' && payload.message.trim()) ||
+        (typeof payload?.error === 'string' && payload.error.trim()) ||
+        `HTTP ${resp.status}`;
+      console.error('[reset-progress] Server rejected reset:', {
+        status: resp.status,
+        code,
+        error: msg,
+      });
+      throw new ResetProgressError(msg, resp.status, code);
+    }
+
+    if (!payload || payload.ok !== true || !payload.profile || typeof payload.profile !== 'object') {
+      console.error('[reset-progress] Unexpected server reset response:', {
+        status: resp.status,
+        payload,
+      });
+      throw new ResetProgressError(
+        'Unexpected response from server while resetting progress.',
+        resp.status,
+        'INVALID_RESPONSE',
+      );
+    }
+
+    authoritativeProfile = sanitizeProfilePayload({
+      ...createDefaultProfile(resolvedUid, resolvedName),
+      ...(payload.profile as Partial<PlayerProfile>),
+      uid: resolvedUid,
+      displayName: sanitizeDisplayName(
+        (payload.profile as Partial<PlayerProfile>).displayName || resolvedName,
+        40,
+      ),
+    });
   }
 
-  return fresh;
+  // Only clear cached progress after server confirmation (preserves auth session & preferences).
+  saveLocalProfile(authoritativeProfile);
+  safeRemoveKey(PENDING_PROFILE_SYNC_KEY);
+  safeRemoveKey(PENDING_RUNS_SYNC_KEY);
+  safeRemoveKey(LEADERBOARD_CACHE_KEY);
+
+  return authoritativeProfile;
 }
 
 export function clearAllLocalProgressAndCaches(): PlayerProfile {
@@ -414,8 +534,10 @@ function buildPendingRunPayload(
   runnerName: string,
   characterId: RunnerId,
   runStats: RunStats,
+  runId?: string,
 ): PendingLeaderboardRun {
   return {
+    ...(runId ? { runId } : {}),
     uid,
     runnerName: sanitizeDisplayName(runnerName, 32),
     distance: Math.max(0, Math.floor(runStats.distance)),
@@ -429,16 +551,36 @@ function buildPendingRunPayload(
   };
 }
 
+const submittedRunIdsMemory = new Set<string>();
+const MAX_SUBMITTED_RUN_IDS = 100;
+
+function rememberSubmittedRunId(runId: string): void {
+  submittedRunIdsMemory.add(runId);
+  while (submittedRunIdsMemory.size > MAX_SUBMITTED_RUN_IDS) {
+    const oldest = submittedRunIdsMemory.values().next().value;
+    if (!oldest) break;
+    submittedRunIdsMemory.delete(oldest);
+  }
+}
+
+export function clearSubmittedRunIdsCache(): void {
+  submittedRunIdsMemory.clear();
+}
+
 async function postLeaderboardPayload(
   payload: PendingLeaderboardRun,
-): Promise<{ submitted: boolean; isNewBest: boolean }> {
+): Promise<{ submitted: boolean; isNewBest: boolean; duplicate?: boolean }> {
   const resp = await fetchWithTimeout(
     '/api/leaderboard',
     {
       method: 'POST',
       credentials: 'include',
-      headers: { 'Content-Type': 'application/json' },
+      headers: {
+        'Content-Type': 'application/json',
+        'X-Requested-With': 'BunaBolt',
+      },
       body: JSON.stringify({
+        ...(payload.runId ? { runId: payload.runId } : {}),
         runnerName: payload.runnerName,
         distance: payload.distance,
         multiplier: payload.multiplier,
@@ -452,9 +594,9 @@ async function postLeaderboardPayload(
     4500,
   );
   if (!resp.ok) {
-    throw new Error('Failed to post run to Telegram leaderboard');
+    throw new Error(`Failed to post run to Telegram leaderboard (HTTP ${resp.status})`);
   }
-  return (await resp.json()) as { submitted: boolean; isNewBest: boolean };
+  return (await resp.json()) as { submitted: boolean; isNewBest: boolean; duplicate?: boolean };
 }
 
 export async function submitLeaderboardRun(
@@ -462,8 +604,9 @@ export async function submitLeaderboardRun(
   runnerName: string,
   characterId: RunnerId,
   runStats: RunStats,
-): Promise<{ submitted: boolean; isNewBest: boolean }> {
-  const payload = buildPendingRunPayload(uid, runnerName, characterId, runStats);
+  runId?: string,
+): Promise<{ submitted: boolean; isNewBest: boolean; duplicate?: boolean }> {
+  const payload = buildPendingRunPayload(uid, runnerName, characterId, runStats, runId);
   if (!uid.startsWith('tg_')) {
     return { submitted: false, isNewBest: false };
   }
@@ -475,17 +618,24 @@ export async function submitLeaderboardRunWithQueue(
   runnerName: string,
   characterId: RunnerId,
   runStats: RunStats,
-): Promise<{ submitted: boolean; isNewBest: boolean; queued: boolean }> {
+  runId?: string,
+): Promise<{ submitted: boolean; isNewBest: boolean; queued: boolean; duplicate?: boolean }> {
   if (!uid.startsWith('tg_')) {
     return { submitted: false, isNewBest: false, queued: false };
   }
-  const payload = buildPendingRunPayload(uid, runnerName, characterId, runStats);
+  if (runId && submittedRunIdsMemory.has(`${uid}:${runId}`)) {
+    return { submitted: false, isNewBest: false, queued: false, duplicate: true };
+  }
+  const payload = buildPendingRunPayload(uid, runnerName, characterId, runStats, runId);
   if (isBrowserOffline()) {
     queuePendingRunSubmission(payload);
     return { submitted: false, isNewBest: false, queued: true };
   }
   try {
     const res = await postLeaderboardPayload(payload);
+    if (runId) {
+      rememberSubmittedRunId(`${uid}:${runId}`);
+    }
     return { ...res, queued: false };
   } catch {
     queuePendingRunSubmission(payload);
@@ -599,6 +749,7 @@ export function applyRunToProfile(
     ? createEmptyMissionStats()
     : nextStats;
 
+  const earnedFreeBoxes = Math.max(0, Math.floor(run.surpriseBoxesCollected ?? 0));
   const updatedProfile = sanitizeProfilePayload({
     ...profile,
     totalSini: profile.totalSini + Math.floor(run.coinsCollected),
@@ -609,6 +760,7 @@ export function applyRunToProfile(
     runsCompleted: profile.runsCompleted + 1,
     completedMissionIds: evalRes.allCompletedIds,
     missionStats: finalMissionStats,
+    freeSurpriseBoxes: Math.max(0, Math.floor(profile.freeSurpriseBoxes ?? 0)) + earnedFreeBoxes,
   });
 
   return {
@@ -700,6 +852,103 @@ export function purchaseSurpriseBox(
     ...profile,
     totalSini: nextSini,
     totalRekebots: nextRekebots,
+  });
+
+  saveLocalProfile(updatedProfile);
+  if (updatedProfile.uid.startsWith('tg_')) {
+    void saveCloudProfileWithQueue(updatedProfile);
+  }
+
+  return {
+    success: true,
+    updatedProfile,
+    reward,
+  };
+}
+
+export type UpgradeTrackKey = keyof PlayerUpgrades;
+
+export function purchaseProfileUpgrade(
+  profile: PlayerProfile,
+  key: UpgradeTrackKey,
+): {
+  success: boolean;
+  updatedProfile: PlayerProfile;
+  cost: number;
+  error?: string;
+} {
+  const currentTier = clampUpgradeTier(profile.upgrades?.[key] ?? 0);
+  if (currentTier >= UPGRADE_MAX_TIER) {
+    return {
+      success: false,
+      updatedProfile: profile,
+      cost: 0,
+      error: 'Max tier reached',
+    };
+  }
+
+  const cost = getUpgradeCost(currentTier);
+  if (cost === null || profile.totalSini < cost) {
+    return {
+      success: false,
+      updatedProfile: profile,
+      cost: cost ?? 0,
+      error: 'Not enough Sini',
+    };
+  }
+
+  const nextUpgrades: PlayerUpgrades = {
+    multiplierSiniTier: clampUpgradeTier(profile.upgrades?.multiplierSiniTier ?? 0),
+    surpriseBoxCadenceTier: clampUpgradeTier(profile.upgrades?.surpriseBoxCadenceTier ?? 0),
+    [key]: currentTier + 1,
+  };
+
+  const updatedProfile = sanitizeProfilePayload({
+    ...profile,
+    totalSini: profile.totalSini - cost,
+    upgrades: nextUpgrades,
+  });
+
+  saveLocalProfile(updatedProfile);
+  if (updatedProfile.uid.startsWith('tg_')) {
+    void saveCloudProfileWithQueue(updatedProfile);
+  }
+
+  return {
+    success: true,
+    updatedProfile,
+    cost,
+  };
+}
+
+export function openFreeSurpriseBox(
+  profile: PlayerProfile,
+  rng: () => number = Math.random,
+): {
+  success: boolean;
+  updatedProfile: PlayerProfile;
+  reward?: SurpriseBoxReward;
+  error?: string;
+} {
+  const available = Math.max(0, Math.floor(profile.freeSurpriseBoxes ?? 0));
+  if (available <= 0) {
+    return {
+      success: false,
+      updatedProfile: profile,
+      error: 'No free Surprise Box available',
+    };
+  }
+
+  const reward = rollSurpriseBoxReward(rng);
+  const nextSini = profile.totalSini + (reward.type === 'sini' ? reward.amount : 0);
+  const nextRekebots =
+    profile.totalRekebots + (reward.type === 'rekebot' ? reward.amount : 0);
+
+  const updatedProfile = sanitizeProfilePayload({
+    ...profile,
+    totalSini: nextSini,
+    totalRekebots: nextRekebots,
+    freeSurpriseBoxes: available - 1,
   });
 
   saveLocalProfile(updatedProfile);

@@ -252,4 +252,136 @@ export function TelegramSvgIcon({ className = 'w-4 h-4' }: { className?: string 
   );
 }
 
+export function UpgradesTabSvgIcon({ className = 'w-4 h-4' }: { className?: string }) {
+  return (
+    <svg viewBox="0 0 24 24" className={className} aria-hidden="true">
+      {/* Sini-inspired ring framing an upward gauge chevron */}
+      <circle
+        cx="12"
+        cy="12"
+        r="9"
+        fill="none"
+        stroke="currentColor"
+        strokeWidth="1.9"
+        strokeDasharray="44 8"
+        strokeLinecap="round"
+      />
+      <path
+        d="M12 16.5V8.2M8.4 11.4L12 7.6l3.6 3.8"
+        fill="none"
+        stroke="currentColor"
+        strokeWidth="2.1"
+        strokeLinecap="round"
+        strokeLinejoin="round"
+      />
+      <path
+        d="M8.8 16.8h6.4"
+        fill="none"
+        stroke="currentColor"
+        strokeWidth="1.6"
+        strokeLinecap="round"
+      />
+    </svg>
+  );
+}
+
+export function MultiplierSiniSvgIcon({ className = 'w-8 h-8' }: { className?: string }) {
+  return (
+    <svg viewBox="0 0 36 36" className={className} aria-hidden="true">
+      {/* Background espresso plate */}
+      <circle cx="18" cy="18" r="16" fill="#1a0d05" stroke="#78350f" strokeWidth="1.3" />
+      {/* 3x Blue outer ring badge */}
+      <circle cx="24" cy="13.5" r="7.2" fill="#1e3a8a" stroke="#3b82f6" strokeWidth="2.1" />
+      <text
+        x="24"
+        y="15.8"
+        textAnchor="middle"
+        fontSize="6.6"
+        fontWeight="800"
+        fill="#dbeafe"
+      >
+        3x
+      </text>
+      {/* 2x Red mid ring badge */}
+      <circle cx="12" cy="13.5" r="7.2" fill="#7f1d1d" stroke="#ef4444" strokeWidth="2.1" />
+      <text
+        x="12"
+        y="15.8"
+        textAnchor="middle"
+        fontSize="6.6"
+        fontWeight="800"
+        fill="#fee2e2"
+      >
+        2x
+      </text>
+      {/* 1x Yellow foreground Sini ring badge */}
+      <circle cx="18" cy="22.8" r="7.6" fill="#451a03" stroke="#facc15" strokeWidth="2.2" />
+      <ellipse cx="18" cy="21" rx="4.6" ry="1.6" fill="#261913" stroke="#f4f0e6" strokeWidth="0.9" />
+      <text
+        x="18"
+        y="27.2"
+        textAnchor="middle"
+        fontSize="6.2"
+        fontWeight="900"
+        fill="#fef08a"
+      >
+        1x
+      </text>
+    </svg>
+  );
+}
+
+export function SurpriseBoxCadenceSvgIcon({ className = 'w-8 h-8' }: { className?: string }) {
+  return (
+    <svg viewBox="0 0 36 36" className={className} aria-hidden="true">
+      {/* Distance radar arcs */}
+      <path
+        d="M8 10.5a13.5 13.5 0 0 1 20 0"
+        fill="none"
+        stroke="#fbbf24"
+        strokeWidth="1.6"
+        strokeLinecap="round"
+        opacity="0.7"
+      />
+      <path
+        d="M11.5 13.2a8.5 8.5 0 0 1 13 0"
+        fill="none"
+        stroke="#fde047"
+        strokeWidth="1.6"
+        strokeLinecap="round"
+      />
+      {/* Espresso wood Surprise Crate */}
+      <rect
+        x="8.5"
+        y="15"
+        width="19"
+        height="14.5"
+        rx="2.6"
+        fill="#5c280b"
+        stroke="#f59e0b"
+        strokeWidth="1.6"
+      />
+      <rect
+        x="7.2"
+        y="13.8"
+        width="21.6"
+        height="4"
+        rx="1.4"
+        fill="#78350f"
+        stroke="#facc15"
+        strokeWidth="1.3"
+      />
+      {/* Golden ribbon & bow */}
+      <rect x="16.4" y="13.8" width="3.2" height="15.7" fill="#facc15" />
+      <rect x="8.5" y="21" width="19" height="2.6" fill="#facc15" />
+      <path
+        d="M18 13.8c-2-2.2-4.4-1.8-4.2 0 .2 1.2 2.4 1 4.2 0zm0 0c2-2.2 4.4-1.8 4.2 0-.2 1.2-2.4 1-4.2 0z"
+        fill="#fde047"
+        stroke="#b45309"
+        strokeWidth="0.7"
+      />
+    </svg>
+  );
+}
+
 

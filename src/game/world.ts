@@ -4,6 +4,7 @@ import { audioManager } from './audio';
 import {
   animateChasingAuntieRig,
   animateRunnerRig,
+  applySiniMeshMultiplier,
   createAcaciaTree,
   createAddisBuilding,
   createAddisCityBus,
@@ -21,6 +22,7 @@ import {
   createRekebotMesh,
   createRunnerRig,
   createSiniMesh,
+  createSurpriseBoxMesh,
   type ChasingAuntieRig,
   type RunnerRig,
 } from './models';
@@ -39,6 +41,7 @@ import {
   createInitialAuntiePursuit,
   createInitialPowerUpStack,
   createInitialRunnerPhysics,
+  DEFAULT_PLAYER_UPGRADES,
   DODGE_DURATION,
   DODGE_SETTLE_DURATION,
   doesRunnerCollideWithObstacle,
@@ -50,6 +53,7 @@ import {
   getPrimaryActivePowerUp,
   getRekebotSpawnIntervalMeters,
   getSpeedForRunTime,
+  getSurpriseBoxIntervalMeters,
   hasActivePowerUp,
   IDLE_EMOTE_THRESHOLD_SEC,
   LAND_RECOVERY_DURATION,
@@ -91,9 +95,11 @@ import {
   type IdleEmoteId,
   type LaneIndex,
   type ObstacleKind,
+  type PlayerUpgrades,
   type PowerUpType,
   type RunnerId,
   type RunStats,
+  type SiniMultiplierValue,
 } from './types';
 
 const SEGMENT_LENGTH = 28;
@@ -112,6 +118,7 @@ interface ActiveCollectible {
   lane: LaneIndex;
   kind: CollectibleKind;
   powerUpType?: PowerUpType;
+  siniMultiplier?: SiniMultiplierValue;
   baseY: number;
   z: number;
   collected: boolean;
@@ -175,6 +182,7 @@ interface SiniFlightItem {
   p2y: number;
   startScale: number;
   spinY: number;
+  siniMultiplier: SiniMultiplierValue;
 }
 
 export interface WorldCallbacks {
@@ -193,6 +201,7 @@ export interface BunaWorldController {
   setRunnerCharacter: (id: RunnerId, celebrate?: boolean) => void;
   setWardrobePreview: (active: boolean, id?: RunnerId) => void;
   setPowerUpLevels: (levels: Record<PowerUpType, number>) => void;
+  setUpgrades: (upgrades: PlayerUpgrades) => void;
   triggerFlirtReaction: () => void;
   setBaseMultiplier: (mult: number) => void;
   setHudSiniTarget: (x: number, y: number) => void;
@@ -911,6 +920,7 @@ export function mountBunaWorld(
       p2y: 68,
       startScale: 48,
       spinY: 0,
+      siniMultiplier: 1,
     });
   }
   let hudTargetX = 42;
@@ -925,6 +935,7 @@ export function mountBunaWorld(
   const obstaclePools = new Map<ObstacleKind, THREE.Group[]>();
   const siniMeshPool: THREE.Group[] = [];
   const rekebotMeshPool: THREE.Group[] = [];
+  const surpriseBoxMeshPool: THREE.Group[] = [];
   const powerUpPools = new Map<PowerUpType, THREE.Group[]>();
 
   let wovenArchVariantCursor = 0;
@@ -975,8 +986,10 @@ export function mountBunaWorld(
   function acquireCollectibleMesh(
     kind: CollectibleKind,
     powerUpType?: PowerUpType,
+    siniMultiplier?: SiniMultiplierValue,
   ): THREE.Group {
     if (kind === 'sini') {
+      const mult = siniMultiplier ?? 1;
       const reused = siniMeshPool.pop();
       if (reused) {
         reused.visible = true;
@@ -989,9 +1002,11 @@ export function mountBunaWorld(
           shadow.scale.setScalar(1);
           (shadow.material as THREE.MeshBasicMaterial).opacity = 0.25;
         }
+        applySiniMeshMultiplier(reused, mult);
         return reused;
       }
       const created = createSiniMesh(textures);
+      applySiniMeshMultiplier(created, mult);
       scene.add(created);
       return created;
     }
@@ -1003,6 +1018,17 @@ export function mountBunaWorld(
         return reused;
       }
       const created = createRekebotMesh(textures);
+      scene.add(created);
+      return created;
+    }
+    if (kind === 'surprise_box') {
+      const reused = surpriseBoxMeshPool.pop();
+      if (reused) {
+        reused.visible = true;
+        reused.rotation.set(0, 0, 0);
+        return reused;
+      }
+      const created = createSurpriseBoxMesh(textures);
       scene.add(created);
       return created;
     }
@@ -1037,6 +1063,14 @@ export function mountBunaWorld(
       }
       return;
     }
+    if (col.kind === 'surprise_box') {
+      if (surpriseBoxMeshPool.length < 6) {
+        surpriseBoxMeshPool.push(col.mesh);
+      } else {
+        scene.remove(col.mesh);
+      }
+      return;
+    }
     const pType = col.powerUpType ?? 'buna_magnet';
     let pool = powerUpPools.get(pType);
     if (!pool) {
@@ -1057,6 +1091,7 @@ export function mountBunaWorld(
   let distanceMeters = 0;
   let coinsCollected = 0;
   let rekebotsCollected = 0;
+  let surpriseBoxesCollected = 0;
   let powerupsCollected = 0;
   let powerUpScoreBonus = 0;
   let jumpsCount = 0;
@@ -1066,10 +1101,12 @@ export function mountBunaWorld(
     jebena_boost: 0,
     teff_shield: 0,
   };
+  let upgradeState: PlayerUpgrades = { ...DEFAULT_PLAYER_UPGRADES };
   let powerUpStack = createInitialPowerUpStack();
 
   let nextSpawnZ = -42; // Safe distance ahead of start!
   let nextRekebotDistanceMeters = getRekebotSpawnIntervalMeters(baseMultiplier);
+  let lastSurpriseBoxDistanceMeters = 0;
   let elapsedTime = 0;
   let runElapsedSeconds = 0;
   let runCycle = 0;
@@ -1139,6 +1176,8 @@ export function mountBunaWorld(
         nextRekebotDistanceMeters += interval;
       }
     }
+    const surpriseInterval = getSurpriseBoxIntervalMeters(upgradeState.surpriseBoxCadenceTier);
+    const shouldSpawnSurpriseBox = spawnTrackDist - lastSurpriseBoxDistanceMeters >= surpriseInterval;
     const currentBaseSpeed = getSpeedForRunTime(runElapsedSeconds);
     const pattern = generateTrackPattern(
       distanceMeters,
@@ -1146,7 +1185,14 @@ export function mountBunaWorld(
       shouldSpawnRekebot,
       currentBaseSpeed,
       runElapsedSeconds,
+      {
+        multiplierSiniTier: upgradeState.multiplierSiniTier,
+        spawnSurpriseBox: shouldSpawnSurpriseBox,
+      },
     );
+    if (pattern.collectibles.some((c) => c.kind === 'surprise_box')) {
+      lastSurpriseBoxDistanceMeters = spawnTrackDist;
+    }
     for (const obsSpec of pattern.obstacles) {
       const mesh = acquireObstacleMesh(obsSpec.kind);
       const z = nextSpawnZ + obsSpec.zOffset;
@@ -1160,7 +1206,11 @@ export function mountBunaWorld(
       });
     }
     for (const colSpec of pattern.collectibles) {
-      const mesh = acquireCollectibleMesh(colSpec.kind, colSpec.powerUpType);
+      const mesh = acquireCollectibleMesh(
+        colSpec.kind,
+        colSpec.powerUpType,
+        colSpec.siniMultiplier,
+      );
       const z = nextSpawnZ + colSpec.zOffset;
       const spawnX = colSpec.x ?? LANE_POSITIONS[colSpec.lane];
       mesh.position.set(spawnX, colSpec.y, z);
@@ -1175,6 +1225,7 @@ export function mountBunaWorld(
         lane: colSpec.lane,
         kind: colSpec.kind,
         powerUpType: colSpec.powerUpType,
+        siniMultiplier: colSpec.siniMultiplier,
         baseY: colSpec.y,
         z,
         collected: false,
@@ -1211,7 +1262,13 @@ export function mountBunaWorld(
     pendingHudSiniCount = 0;
   }
 
-  function launchSiniHudFlight(worldX: number, worldY: number, worldZ: number, initialSpinY: number) {
+  function launchSiniHudFlight(
+    worldX: number,
+    worldY: number,
+    worldZ: number,
+    initialSpinY: number,
+    siniMultiplier: SiniMultiplierValue = 1,
+  ) {
     _projVec.set(worldX, worldY, worldZ).project(camera);
     const screenX = THREE.MathUtils.clamp((_projVec.x * 0.5 + 0.5) * viewportW, 24, viewportW - 24);
     const screenY = THREE.MathUtils.clamp((-_projVec.y * 0.5 + 0.5) * viewportH, 24, viewportH - 24);
@@ -1227,8 +1284,9 @@ export function mountBunaWorld(
     if (!slot) {
       // Bank oldest active proxy cleanly if pool is saturated so zero pickups are ever dropped
       slot = hudFlightPool[0];
-      coinsCollected += 1;
-      pendingHudSiniCount = Math.max(0, pendingHudSiniCount - 1);
+      const bankAmt = slot.siniMultiplier ?? 1;
+      coinsCollected += bankAmt;
+      pendingHudSiniCount = Math.max(0, pendingHudSiniCount - bankAmt);
       callbacks.onSiniArrived?.();
     } else {
       activeHudFlightCount += 1;
@@ -1243,6 +1301,8 @@ export function mountBunaWorld(
     slot.p2y = hudTargetY;
     slot.startScale = THREE.MathUtils.clamp(worldToPx, 28, 72);
     slot.spinY = initialSpinY;
+    slot.siniMultiplier = siniMultiplier;
+    applySiniMeshMultiplier(slot.mesh, siniMultiplier);
     slot.mesh.position.set(screenX, viewportH - screenY, 10);
     slot.mesh.scale.setScalar(slot.startScale);
     slot.mesh.rotation.set(0, 0, 0);
@@ -1263,14 +1323,14 @@ export function mountBunaWorld(
           magnetTrailPool[col.trailIdx].attached = false;
           col.trailIdx = -1;
         }
-        flushed += 1;
+        flushed += col.siniMultiplier ?? 1;
       }
     }
     for (const f of hudFlightPool) {
       if (f.active) {
         f.active = false;
         f.mesh.visible = false;
-        flushed += 1;
+        flushed += f.siniMultiplier ?? 1;
       }
     }
     activeHudFlightCount = 0;
@@ -1292,6 +1352,7 @@ export function mountBunaWorld(
       multiplierLevel: baseMultiplier,
       coinsCollected,
       rekebotsCollected,
+      surpriseBoxesCollected,
       powerupsCollected,
       powerUpScoreBonus: Math.floor(powerUpScoreBonus + 1e-6),
       score: calculateFinalScore(
@@ -1331,6 +1392,7 @@ export function mountBunaWorld(
     distanceMeters = 0;
     coinsCollected = 0;
     rekebotsCollected = 0;
+    surpriseBoxesCollected = 0;
     powerupsCollected = 0;
     powerUpScoreBonus = 0;
     jumpsCount = 0;
@@ -1338,6 +1400,7 @@ export function mountBunaWorld(
     powerUpStack = createInitialPowerUpStack();
     nextSpawnZ = -26;
     nextRekebotDistanceMeters = getRekebotSpawnIntervalMeters(baseMultiplier);
+    lastSurpriseBoxDistanceMeters = 0;
     idleElapsed = 0;
     currentEmote = null;
     emoteTimer = 0;
@@ -1395,10 +1458,12 @@ export function mountBunaWorld(
     distanceMeters = 0;
     coinsCollected = 0;
     rekebotsCollected = 0;
+    surpriseBoxesCollected = 0;
     powerupsCollected = 0;
     powerUpScoreBonus = 0;
     powerUpStack = createInitialPowerUpStack();
     nextRekebotDistanceMeters = getRekebotSpawnIntervalMeters(baseMultiplier);
+    lastSurpriseBoxDistanceMeters = 0;
     idleElapsed = 0;
     currentEmote = null;
     emoteTimer = 0;
@@ -1504,6 +1569,16 @@ export function mountBunaWorld(
       buna_magnet: Math.max(0, Math.floor(levels?.buna_magnet ?? 0)),
       jebena_boost: Math.max(0, Math.floor(levels?.jebena_boost ?? 0)),
       teff_shield: Math.max(0, Math.floor(levels?.teff_shield ?? 0)),
+    };
+  }
+
+  function setUpgrades(upgrades: PlayerUpgrades) {
+    upgradeState = {
+      multiplierSiniTier: Math.max(0, Math.min(5, Math.floor(upgrades?.multiplierSiniTier ?? 0))),
+      surpriseBoxCadenceTier: Math.max(
+        0,
+        Math.min(5, Math.floor(upgrades?.surpriseBoxCadenceTier ?? 0)),
+      ),
     };
   }
 
@@ -1694,7 +1769,7 @@ export function mountBunaWorld(
           flight.active = false;
           flight.mesh.visible = false;
           activeHudFlightCount = Math.max(0, activeHudFlightCount - 1);
-          arrivedCount += 1;
+          arrivedCount += flight.siniMultiplier ?? 1;
         }
       }
       if (arrivedCount > 0) {
@@ -2156,6 +2231,7 @@ export function mountBunaWorld(
                   col.mesh.position.y,
                   col.z,
                   cupRoot.rotation.y,
+                  col.siniMultiplier ?? 1,
                 );
                 releaseCollectibleMesh(col);
                 activeCollectibles.splice(i, 1);
@@ -2228,7 +2304,7 @@ export function mountBunaWorld(
               if (pullStep.arrived) {
                 col.siniState = 'popping';
                 col.popElapsed = 0;
-                pendingHudSiniCount += 1;
+                pendingHudSiniCount += col.siniMultiplier ?? 1;
                 if (col.trailIdx >= 0) {
                   magnetTrailPool[col.trailIdx].attached = false;
                   col.trailIdx = -1;
@@ -2259,7 +2335,7 @@ export function mountBunaWorld(
               if (canCollectItem('sini', physics.y, physics.isJumping, col.mesh.position.y, dx, dz)) {
                 col.siniState = 'popping';
                 col.popElapsed = 0;
-                pendingHudSiniCount += 1;
+                pendingHudSiniCount += col.siniMultiplier ?? 1;
                 audioManager.playSiniPickup(col.lane);
                 emitSiniGlints(col.mesh.position.x, col.mesh.position.y, col.z);
                 triggerGlowRing(col.mesh.position.x, col.mesh.position.y, col.z);
@@ -2295,12 +2371,13 @@ export function mountBunaWorld(
           }
 
           col.mesh.position.z = col.z;
-          col.mesh.rotation.y += dt * (col.kind === 'rekebot' ? 1.8 : 2.6);
-          if (col.kind === 'rekebot') {
+          col.mesh.rotation.y += dt * (col.kind === 'rekebot' ? 1.8 : col.kind === 'surprise_box' ? 1.9 : 2.6);
+          if (col.kind === 'rekebot' || col.kind === 'surprise_box') {
             const pulse = 1 + Math.sin(elapsedTime * 4.5 + i) * 0.08;
             const glowSprite = col.mesh.userData.glowSprite as THREE.Sprite | undefined;
             if (glowSprite) {
-              glowSprite.scale.set(1.95 * pulse, 1.95 * pulse, 1);
+              const baseScale = col.kind === 'surprise_box' ? 2.05 : 1.95;
+              glowSprite.scale.set(baseScale * pulse, baseScale * pulse, 1);
             }
             const rimRing = col.mesh.userData.rimRing as THREE.Mesh | undefined;
             if (rimRing) {
@@ -2311,19 +2388,20 @@ export function mountBunaWorld(
           if (
             !magnetActive ||
             col.kind === 'powerup' ||
+            col.kind === 'surprise_box' ||
             (col.kind === 'rekebot' && !physics.isJumping && physics.y <= 0.3)
           ) {
             col.mesh.position.y = col.baseY + Math.sin(elapsedTime * 3.5 + i) * 0.08;
           }
-          if (col.kind === 'powerup') {
+          if (col.kind === 'powerup' || col.kind === 'surprise_box') {
             const haloRing = col.mesh.userData.haloRing as THREE.Mesh | undefined;
             if (haloRing) {
               haloRing.rotation.z += dt * 1.6;
               haloRing.scale.setScalar(0.95 + Math.sin(elapsedTime * 4.5 + i) * 0.07);
             }
-            const powerShadow = col.mesh.userData.shadow as THREE.Mesh | undefined;
-            if (powerShadow) {
-              powerShadow.position.y = 0.025 - col.mesh.position.y;
+            const colShadow = col.mesh.userData.shadow as THREE.Mesh | undefined;
+            if (colShadow) {
+              colShadow.position.y = 0.025 - col.mesh.position.y;
             }
           }
 
@@ -2348,6 +2426,11 @@ export function mountBunaWorld(
                 rekebotsCollected += 1;
                 audioManager.playRekebotPickup(col.lane);
                 emitParticles(col.mesh.position.x, col.mesh.position.y, col.z, 0xfbbf24, 14);
+              } else if (col.kind === 'surprise_box') {
+                surpriseBoxesCollected += 1;
+                audioManager.playRekebotPickup(col.lane);
+                emitParticles(col.mesh.position.x, col.mesh.position.y, col.z, 0xfde047, 18);
+                triggerGlowRing(col.mesh.position.x, col.mesh.position.y, col.z);
               } else if (col.kind === 'powerup') {
                 powerupsCollected += 1;
                 const pType = col.powerUpType ?? 'buna_magnet';
@@ -2674,6 +2757,7 @@ export function mountBunaWorld(
     setRunnerCharacter,
     setWardrobePreview,
     setPowerUpLevels,
+    setUpgrades,
     triggerFlirtReaction,
     setBaseMultiplier,
     setHudSiniTarget,

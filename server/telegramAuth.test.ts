@@ -2,7 +2,6 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import crypto from 'node:crypto';
 import {
-  clearSignupCodeCooldownForTelegramId,
   consumeOAuthState,
   consumePendingRegistration,
   createOAuthState,
@@ -10,28 +9,24 @@ import {
   deletePendingRegistration,
   deleteSessionUser,
   findPendingRegistrationByTelegramId,
-  getActivePendingSignupCodeMeta,
   getPendingRegistrationEntry,
   getSessionUser,
-  getSignupCodeCooldownStatus,
   isAllowedRequestOrigin,
-  issuePendingSignupCode,
-  markPendingRegistrationCodeVerified,
+  resolveLiveMiniAppUrl,
   saveSessionUser,
   updatePendingRegistrationPhone,
   updatePendingRegistrationTarget,
-  verifyPendingSignupCode,
 } from './oauthHelpers.ts';
 import {
   decodeAndValidateTelegramIdToken,
   decodeTgAuthResultBase64,
   getPublicTelegramClientId,
   isTelegramBotNotStartedError,
-  normalizeTelegramContactPhone,
+  resolveInitDataMaxAgeSeconds,
   resolveTelegramConfig,
-  sendTelegramBotVerificationCode,
   verifyTelegramBotAuthPayload,
   verifyTelegramIdToken,
+  verifyTelegramMiniAppRequest,
   verifyTelegramWebAppInitData,
   type TelegramJwk,
 } from './telegramAuth.ts';
@@ -49,21 +44,24 @@ import {
   linkPhoneToTelegramChat,
   listServerLeaderboard,
   mergeLeaderboardEntries,
+  PhoneConflictError,
   recordBotChatStart,
   resetServerProfileAndScore,
   submitServerLeaderboardRun,
   updateServerUserAccount,
 } from './store.ts';
 import {
-  BOT_NOT_STARTED_MESSAGE,
-  BOT_SHARE_PHONE_DM_TEXT,
-  CONTACT_PROMPT_MESSAGE,
   getCountryFlagEmoji,
   getUtcWeekStartMs,
   isTimestampInUtcWeek,
   LEADERBOARD_TOP_LIMIT,
-  PHONE_SHARED_MISMATCH_MESSAGE,
 } from '../src/services/profileHelpers.ts';
+import { TRANSLATIONS } from '../src/game/i18n.ts';
+import {
+  clearSubmittedRunIdsCache,
+  isStrictlyNewPersonalBest,
+  submitLeaderboardRunWithQueue,
+} from '../src/services/progression.ts';
 
 function signTelegramBotPayload(
   fields: Record<string, string | number>,
@@ -337,6 +335,129 @@ test('server profile and leaderboard enforce score formula parity and reset clea
   assert.equal(listServerLeaderboard(25).some((e) => e.userId === uid), false);
 });
 
+test('strict personal-best sync rejects ties/duplicate runIds and empty leaderboard copy omits sign-in across all 8 locales', async () => {
+  assert.equal(isStrictlyNewPersonalBest(100, 100), false);
+  assert.equal(isStrictlyNewPersonalBest(99, 100), false);
+  assert.equal(isStrictlyNewPersonalBest(101, 100), true);
+  assert.equal(isStrictlyNewPersonalBest(1, 0), true);
+  assert.equal(isStrictlyNewPersonalBest(0, 0), false);
+
+  const uid = 'tg_pb_dedupe_runner';
+  resetServerProfileAndScore(uid, 'PB Runner');
+  try {
+    const first = submitServerLeaderboardRun(uid, 'PB Runner', {
+      runId: 'run_pb_first_001',
+      distance: 400,
+      multiplier: 2,
+      sini: 10,
+      rekebots: 0,
+      powerups: 0,
+      powerUpScoreBonus: 0,
+      characterId: 'abebe',
+    });
+    assert.equal(first.submitted, true);
+    assert.equal(first.isNewBest, true);
+    assert.equal(first.entry.score, 810);
+
+    // Exact tie is NOT overwritten
+    const tied = submitServerLeaderboardRun(uid, 'PB Runner', {
+      runId: 'run_pb_tied_002',
+      distance: 400,
+      multiplier: 2,
+      sini: 10,
+      rekebots: 0,
+      powerups: 0,
+      powerUpScoreBonus: 0,
+      characterId: 'abebe',
+    });
+    assert.equal(tied.submitted, false);
+    assert.equal(tied.isNewBest, false);
+
+    // Duplicate runId is rejected even if score were higher
+    const duplicate = submitServerLeaderboardRun(uid, 'PB Runner', {
+      runId: 'run_pb_first_001',
+      distance: 900,
+      multiplier: 2,
+      sini: 50,
+      rekebots: 0,
+      powerups: 0,
+      powerUpScoreBonus: 0,
+      characterId: 'abebe',
+    });
+    assert.equal(duplicate.submitted, false);
+    assert.equal(duplicate.duplicate, true);
+    assert.equal(duplicate.entry.score, 810);
+
+    // Strictly higher score with a new runId updates the record
+    const higher = submitServerLeaderboardRun(uid, 'PB Runner', {
+      runId: 'run_pb_higher_003',
+      distance: 500,
+      multiplier: 2,
+      sini: 10,
+      rekebots: 0,
+      powerups: 0,
+      powerUpScoreBonus: 0,
+      characterId: 'abebe',
+    });
+    assert.equal(higher.submitted, true);
+    assert.equal(higher.isNewBest, true);
+    assert.equal(higher.entry.score, 1010);
+  } finally {
+    resetServerProfileAndScore(uid, 'PB Runner');
+  }
+
+  // Client submitLeaderboardRunWithQueue skips duplicate POSTs for the same runId
+  const prevFetch = globalThis.fetch;
+  let fetchCalls = 0;
+  clearSubmittedRunIdsCache();
+  globalThis.fetch = (async () => {
+    fetchCalls += 1;
+    return new Response(
+      JSON.stringify({ ok: true, submitted: true, isNewBest: true }),
+      { status: 200, headers: { 'Content-Type': 'application/json' } },
+    );
+  }) as typeof fetch;
+
+  try {
+    const sampleStats = {
+      score: 1200,
+      distance: 500,
+      coinsCollected: 10,
+      rekebotsCollected: 2,
+      powerupsCollected: 1,
+      powerUpScoreBonus: 0,
+      multiplierLevel: 2,
+      speed: 20,
+      jumpsCount: 5,
+      slidesCount: 2,
+      surpriseBoxesCollected: 0,
+      activePowerUp: { type: null, remaining: 0, duration: 0 },
+      activePowerUps: [],
+      hasShield: false,
+      funnyQuip: null,
+    };
+    const r1 = await submitLeaderboardRunWithQueue('tg_cli_1', 'Runner', 'abebe', sampleStats, 'run_cli_abc123');
+    const r2 = await submitLeaderboardRunWithQueue('tg_cli_1', 'Runner', 'abebe', sampleStats, 'run_cli_abc123');
+    assert.equal(r1.submitted, true);
+    assert.equal(r2.duplicate, true);
+    assert.equal(fetchCalls, 1);
+  } finally {
+    globalThis.fetch = prevFetch;
+    clearSubmittedRunIdsCache();
+  }
+
+  // All 8 locales omit any Telegram sign-in reminder in empty leaderboard copy
+  const locales = Object.keys(TRANSLATIONS) as Array<keyof typeof TRANSLATIONS>;
+  assert.equal(locales.length, 8);
+  for (const locale of locales) {
+    const copy = TRANSLATIONS[locale];
+    assert.equal(/telegram|ቴሌግራም|تيليجرام/i.test(copy.noOnlineRuns), false, `Locale ${locale} still mentions Telegram`);
+    assert.ok(copy.noOnlineRuns.trim().length > 10);
+    assert.ok(copy.newHighScoreSynced.trim().length > 5);
+    assert.ok(copy.syncQueued.trim().length > 5);
+  }
+});
+
 test('mergeLeaderboardEntries deduplicates by highest score and sorts descending', () => {
   const merged = mergeLeaderboardEntries(
     [
@@ -414,6 +535,7 @@ test('server user store and pending registration handle existing vs new Telegram
       telegramId: tgId,
       displayName: '   ',
       username: tgUser.username,
+      phoneNumber: '+251911112233',
       photoUrl: tgUser.photoUrl,
     }),
   );
@@ -422,6 +544,7 @@ test('server user store and pending registration handle existing vs new Telegram
     telegramId: tgId,
     displayName: 'Buna Legend',
     username: tgUser.username,
+    phoneNumber: '+251911112233',
     photoUrl: tgUser.photoUrl,
   });
   assert.equal(created.telegramId, tgId);
@@ -559,6 +682,7 @@ test('weekly leaderboard filters expired weeks at Monday 00:00 UTC, enriches pho
       telegramId: user0Id,
       displayName: 'Dawit Weekly',
       username: 'dawit_secret_handle',
+      phoneNumber: '+251911998800',
       photoUrl: 'https://t.me/i/userpic/320/dawit_weekly.jpg',
       age: 26,
       gender: 'Male',
@@ -646,85 +770,7 @@ test('weekly leaderboard filters expired weeks at Monday 00:00 UTC, enriches pho
   }
 });
 
-test('signup verification code expires after 60s, invalidates old codes on resend, and locks cooldown by telegramId', () => {
-  const tgId = '90011223344';
-  const baseNow = 1_750_000_000_000;
-  let token1: string | undefined;
-  let token2: string | undefined;
-
-  try {
-    token1 = createPendingRegistration({
-      uid: `tg_${tgId}`,
-      telegramId: tgId,
-      displayName: 'Test Runner',
-      username: 'test_runner',
-      photoUrl: null,
-    });
-
-    const issued1 = issuePendingSignupCode(token1, tgId, '112233', baseNow);
-    assert.equal(issued1.sentAtMs, baseNow);
-    assert.equal(issued1.expiresAtMs, baseNow + 60_000);
-
-    // Active cooldown immediately after send
-    const cooldownStart = getSignupCodeCooldownStatus(tgId, baseNow + 100);
-    assert.equal(cooldownStart.active, true);
-    assert.equal(cooldownStart.remainingSeconds, 60);
-
-    // Mismatch on wrong digits
-    assert.deepEqual(verifyPendingSignupCode(token1, '999999', baseNow + 1000), {
-      ok: false,
-      reason: 'mismatch',
-    });
-
-    // Valid right before 60s boundary (59_999ms elapsed)
-    assert.deepEqual(verifyPendingSignupCode(token1, '112233', baseNow + 59_999), {
-      ok: true,
-    });
-
-    // Expired at 60s boundary (60_000ms elapsed)
-    assert.deepEqual(verifyPendingSignupCode(token1, '112233', baseNow + 60_000), {
-      ok: false,
-      reason: 'expired',
-    });
-    assert.equal(getSignupCodeCooldownStatus(tgId, baseNow + 60_000).active, false);
-
-    // Resend invalidates previous code and issues new 60s timer
-    const issued2 = issuePendingSignupCode(token1, tgId, '445566', baseNow + 60_000);
-    assert.equal(issued2.expiresAtMs, baseNow + 120_000);
-    assert.deepEqual(verifyPendingSignupCode(token1, '112233', baseNow + 61_000), {
-      ok: false,
-      reason: 'mismatch',
-    });
-
-    // Deleting pending registration does NOT bypass the 60s telegramId cooldown
-    deletePendingRegistration(token1);
-    token1 = undefined;
-    const afterCancel = getSignupCodeCooldownStatus(tgId, baseNow + 70_000);
-    assert.equal(afterCancel.active, true);
-    assert.equal(afterCancel.remainingSeconds, 50);
-
-    // New registration token after cooldown expires succeeds and consumePendingRegistration clears cooldown
-    token2 = createPendingRegistration({
-      uid: `tg_${tgId}`,
-      telegramId: tgId,
-      displayName: 'Test Runner',
-      username: 'test_runner',
-      photoUrl: null,
-    });
-    issuePendingSignupCode(token2, tgId, '778899', baseNow + 125_000);
-    assert.deepEqual(verifyPendingSignupCode(token2, '778899', baseNow + 130_000), { ok: true });
-    const consumed = consumePendingRegistration(token2);
-    token2 = undefined;
-    assert.equal(consumed?.telegramId, tgId);
-    assert.equal(getSignupCodeCooldownStatus(tgId, baseNow + 131_000).active, false);
-  } finally {
-    deletePendingRegistration(token1);
-    deletePendingRegistration(token2);
-    clearSignupCodeCooldownForTelegramId(tgId);
-  }
-});
-
-test('phone number accounts support E.164 lookup, duplicate prevention, and Verify-First code flag', () => {
+test('phone number accounts support E.164 lookup and duplicate prevention on direct signup', () => {
   const tgA = '91000111222';
   const tgB = '91000111333';
   const phoneA = '+251911223344';
@@ -732,7 +778,6 @@ test('phone number accounts support E.164 lookup, duplicate prevention, and Veri
   let pendingToken: string | undefined;
 
   try {
-    // Verify-First pending registration records phoneNumber and flips codeVerified only after code check
     pendingToken = createPendingRegistration(
       {
         uid: `tg_${tgA}`,
@@ -743,22 +788,12 @@ test('phone number accounts support E.164 lookup, duplicate prevention, and Veri
       },
       { phoneNumber: phoneA },
     );
-    assert.equal(getPendingRegistrationEntry(pendingToken)?.codeVerified, false);
     assert.equal(getPendingRegistrationEntry(pendingToken)?.phoneNumber, phoneA);
-
-    issuePendingSignupCode(pendingToken, tgA, '654321', 1_750_000_000_000);
-    assert.deepEqual(verifyPendingSignupCode(pendingToken, '654321', 1_750_000_010_000), { ok: true });
-    assert.equal(markPendingRegistrationCodeVerified(pendingToken), true);
-    assert.equal(getPendingRegistrationEntry(pendingToken)?.codeVerified, true);
-    // Code is deleted once verified so it cannot be replayed
-    assert.deepEqual(verifyPendingSignupCode(pendingToken, '654321', 1_750_000_011_000), {
-      ok: false,
-      reason: 'missing',
-    });
 
     const consumed = consumePendingRegistration(pendingToken);
     pendingToken = undefined;
     assert.equal(consumed?.phoneNumber, phoneA);
+    assert.equal(consumePendingRegistration(pendingToken ?? ''), null);
 
     // Save account A with phoneA and look it up
     const acctA = createServerUserAccount({
@@ -777,21 +812,23 @@ test('phone number accounts support E.164 lookup, duplicate prevention, and Veri
     assert.equal(findServerUserByPhoneNumber('+251999888777'), null);
 
     // Reject duplicate phone number on second account B
-    assert.throws(() =>
-      createServerUserAccount({
-        telegramId: tgB,
-        displayName: 'Other User',
-        username: null,
-        photoUrl: null,
-        phoneNumber: phoneA,
-      }),
+    assert.throws(
+      () =>
+        createServerUserAccount({
+          telegramId: tgB,
+          displayName: 'Other User',
+          username: 'other_user',
+          photoUrl: null,
+          phoneNumber: phoneA,
+        }),
+      PhoneConflictError,
     );
 
-    // Account B succeeds with distinct phone B
+    // Account B succeeds with distinct username and distinct phone B
     createServerUserAccount({
       telegramId: tgB,
       displayName: 'Selam UK',
-      username: null,
+      username: 'selam_uk',
       photoUrl: null,
       phoneNumber: phoneB,
     });
@@ -807,31 +844,25 @@ test('phone number accounts support E.164 lookup, duplicate prevention, and Veri
     });
     assert.equal(updatedA.phoneNumber, phoneA);
 
-    // Updating account B to use A's phone throws duplicate error
-    assert.throws(() =>
-      updateServerUserAccount({
-        telegramId: tgB,
-        displayName: 'Selam UK',
-        photoUrl: null,
-        phoneNumber: phoneA,
-      }),
+    // Updating account B to use A's phone throws PhoneConflictError
+    assert.throws(
+      () =>
+        updateServerUserAccount({
+          telegramId: tgB,
+          displayName: 'Selam UK',
+          photoUrl: null,
+          phoneNumber: phoneA,
+        }),
+      PhoneConflictError,
     );
   } finally {
     deletePendingRegistration(pendingToken);
-    clearSignupCodeCooldownForTelegramId(tgA);
     deleteServerAccountCompletely(tgA, `tg_${tgA}`);
     deleteServerAccountCompletely(tgB, `tg_${tgB}`);
   }
 });
 
-test('normalizeTelegramContactPhone and isTelegramBotNotStartedError strictly validate Telegram contact and DM errors', () => {
-  assert.equal(normalizeTelegramContactPhone('+251911223344'), '+251911223344');
-  assert.equal(normalizeTelegramContactPhone('251911223344'), '+251911223344');
-  assert.equal(normalizeTelegramContactPhone(' +44 7911-123-456 '), '+447911123456');
-  assert.equal(normalizeTelegramContactPhone(''), null);
-  assert.equal(normalizeTelegramContactPhone('invalid-phone'), null);
-  assert.equal(normalizeTelegramContactPhone(null), null);
-
+test('isTelegramBotNotStartedError classifies Telegram Bot API 400/403 blocked-bot responses', () => {
   assert.equal(isTelegramBotNotStartedError(403, 'Forbidden: bot was blocked by the user'), true);
   assert.equal(isTelegramBotNotStartedError(403), true);
   assert.equal(isTelegramBotNotStartedError(400, 'Bad Request: chat not found'), true);
@@ -839,68 +870,6 @@ test('normalizeTelegramContactPhone and isTelegramBotNotStartedError strictly va
   assert.equal(isTelegramBotNotStartedError(400, 'Bad Request: user is deactivated'), true);
   assert.equal(isTelegramBotNotStartedError(500, 'Internal Server Error'), false);
   assert.equal(isTelegramBotNotStartedError(429, 'Too Many Requests'), false);
-});
-
-test('sendTelegramBotVerificationCode distinguishes missing token, 403 BOT_NOT_STARTED, generic errors, and delivery success', async () => {
-  const noToken = await sendTelegramBotVerificationCode({
-    chatId: '123456',
-    code: '654321',
-    botToken: '',
-  });
-  assert.equal(noToken.delivered, false);
-  assert.equal(noToken.errorCode, 'BOT_NOT_CONFIGURED');
-
-  const forbiddenFetch: typeof fetch = async () =>
-    new Response(
-      JSON.stringify({ ok: false, description: "Forbidden: bot can't initiate conversation with a user" }),
-      { status: 403, headers: { 'Content-Type': 'application/json' } },
-    );
-  const blocked = await sendTelegramBotVerificationCode({
-    chatId: '123456',
-    code: '654321',
-    botToken: '999:FakeToken',
-    fetchImpl: forbiddenFetch,
-  });
-  assert.equal(blocked.delivered, false);
-  assert.equal(blocked.fallback, false);
-  assert.equal(blocked.botNotStarted, true);
-  assert.equal(blocked.httpStatus, 403);
-  assert.equal(blocked.errorCode, 'BOT_NOT_STARTED');
-
-  const genericErrFetch: typeof fetch = async () =>
-    new Response(
-      JSON.stringify({ ok: false, description: 'Internal Server Error' }),
-      { status: 500, headers: { 'Content-Type': 'application/json' } },
-    );
-  const apiErr = await sendTelegramBotVerificationCode({
-    chatId: '123456',
-    code: '654321',
-    botToken: '999:FakeToken',
-    fetchImpl: genericErrFetch,
-  });
-  assert.equal(apiErr.delivered, false);
-  assert.equal(apiErr.fallback, false);
-  assert.equal(apiErr.botNotStarted, false);
-  assert.equal(apiErr.errorCode, 'BOT_API_ERROR');
-
-  let capturedBody: Record<string, unknown> | null = null;
-  const okFetch: typeof fetch = async (_url, init) => {
-    capturedBody = JSON.parse(String(init?.body ?? '{}')) as Record<string, unknown>;
-    return new Response(JSON.stringify({ ok: true }), {
-      status: 200,
-      headers: { 'Content-Type': 'application/json' },
-    });
-  };
-  const ok = await sendTelegramBotVerificationCode({
-    chatId: '777888',
-    code: '123456',
-    botToken: '999:FakeToken',
-    fetchImpl: okFetch,
-  });
-  assert.equal(ok.delivered, true);
-  assert.equal(ok.fallback, false);
-  assert.equal(capturedBody?.['chat_id'], '777888');
-  assert.ok(String(capturedBody?.['text'] ?? '').includes('123456'));
 });
 
 test('phone_to_chat persistence records /start, cleans stale mappings on phone update, and purges on account delete', () => {
@@ -968,34 +937,14 @@ test('phone_to_chat persistence records /start, cleans stale mappings on phone u
   }
 });
 
-test('phone_to_chat verifiedAt and pending registration contact helpers support bot-first verification and code reuse', () => {
+test('phone_to_chat verifiedAt and pending registration helpers track phone updates cleanly', () => {
   const tgId = '92000111999';
   const phone1 = '+251911777888';
   const phone2 = '+251911777999';
   const verifiedAt = '2026-12-25T07:00:00.000Z';
-  const baseNow = 1_750_100_000_000;
   let token: string | undefined;
 
   try {
-    // Exact UI & bot DM copy constants match requirements
-    assert.equal(
-      CONTACT_PROMPT_MESSAGE,
-      'Tap Open Bot and press Share Phone Number in @bunaboltgame to verify your account.',
-    );
-    assert.equal(
-      BOT_SHARE_PHONE_DM_TEXT,
-      'Tap below to share your phone number with Buna Bolt so we can verify your account.',
-    );
-    assert.equal(
-      PHONE_SHARED_MISMATCH_MESSAGE,
-      'This number does not match the phone number you shared with @bunaboltgame.',
-    );
-    assert.equal(
-      BOT_NOT_STARTED_MESSAGE,
-      'Please start @bunaboltgame on Telegram first before we can send a verification code.',
-    );
-
-    // verifiedAt persists and getPhoneToChatMappingByTelegramId looks up by telegramId
     assert.equal(getPhoneToChatMappingByTelegramId(tgId), null);
     const linked = linkPhoneToTelegramChat({
       phoneNumber: phone1,
@@ -1038,33 +987,135 @@ test('phone_to_chat verifiedAt and pending registration contact helpers support 
     assert.equal(findPendingRegistrationByTelegramId(tgId)?.entry.phoneNumber, phone1);
     assert.equal(findPendingRegistrationByTelegramId(tgId)?.entry.purpose, 'signup');
     assert.equal(updatePendingRegistrationTarget('missing-token', { purpose: 'signin' }), false);
-
-    // Active signup code metadata: inactive before issue, active within 60s, inactive at/after expiry
-    assert.deepEqual(getActivePendingSignupCodeMeta(token, baseNow), {
-      active: false,
-      sentAtMs: null,
-      expiresAtMs: null,
-    });
-    const issued = issuePendingSignupCode(token, tgId, '334455', baseNow);
-    const activeMeta = getActivePendingSignupCodeMeta(token, baseNow + 15_000);
-    assert.equal(activeMeta.active, true);
-    if (activeMeta.active) {
-      assert.equal(activeMeta.sentAtMs, issued.sentAtMs);
-      assert.equal(activeMeta.expiresAtMs, issued.expiresAtMs);
-    }
-    assert.deepEqual(getActivePendingSignupCodeMeta(token, issued.expiresAtMs), {
-      active: false,
-      sentAtMs: null,
-      expiresAtMs: null,
-    });
-    assert.deepEqual(getActivePendingSignupCodeMeta('missing-token', baseNow), {
-      active: false,
-      sentAtMs: null,
-      expiresAtMs: null,
-    });
   } finally {
     deletePendingRegistration(token);
-    clearSignupCodeCooldownForTelegramId(tgId);
     deletePhoneToChatByTelegramId(tgId);
+  }
+});
+
+test('verifyTelegramMiniAppRequest enforces fail-closed 403 TELEGRAM_BOT_REQUIRED and configurable auth_date window', () => {
+  const botToken = '123456789:TestMiniAppGateTokenXYZ';
+  const nowSec = 1_750_000_000;
+
+  const buildSignedInitData = (authDateSec: number, userObj: Record<string, unknown>) => {
+    const params = new URLSearchParams();
+    params.set('auth_date', String(authDateSec));
+    params.set('query_id', 'AAHdF6IQAAAAAN0XohDhrOrc');
+    params.set('user', JSON.stringify(userObj));
+    const entries = Array.from(params.entries()).sort(([a], [b]) => (a < b ? -1 : a > b ? 1 : 0));
+    const dataCheckString = entries.map(([k, v]) => `${k}=${v}`).join('\n');
+    const secretKey = crypto.createHmac('sha256', 'WebAppData').update(botToken, 'utf8').digest();
+    const hash = crypto
+      .createHmac('sha256', secretKey)
+      .update(dataCheckString, 'utf8')
+      .digest('hex');
+    params.set('hash', hash);
+    return params.toString();
+  };
+
+  const validInitData = buildSignedInitData(nowSec - 120, {
+    id: 55667788,
+    first_name: 'Meron',
+    username: 'meron_buna',
+  });
+
+  // 1. Missing bot token fails closed with 403 TELEGRAM_BOT_REQUIRED
+  const noTokenRes = verifyTelegramMiniAppRequest({
+    rawInitData: validInitData,
+    botToken: null,
+    nowSec,
+  });
+  assert.equal(noTokenRes.ok, false);
+  if (!noTokenRes.ok) {
+    assert.equal(noTokenRes.status, 403);
+    assert.equal(noTokenRes.error, 'TELEGRAM_BOT_REQUIRED');
+  }
+
+  // 2. Empty or missing initData fails closed with 403 TELEGRAM_BOT_REQUIRED
+  const missingInitRes = verifyTelegramMiniAppRequest({
+    rawInitData: '',
+    botToken,
+    nowSec,
+  });
+  assert.equal(missingInitRes.ok, false);
+  if (!missingInitRes.ok) {
+    assert.equal(missingInitRes.status, 403);
+    assert.equal(missingInitRes.error, 'TELEGRAM_BOT_REQUIRED');
+  }
+
+  // 3. Tampered initData fails closed with 403 TELEGRAM_BOT_REQUIRED
+  const tamperedRes = verifyTelegramMiniAppRequest({
+    rawInitData: `${validInitData}&extra=tampered`,
+    botToken,
+    nowSec,
+  });
+  assert.equal(tamperedRes.ok, false);
+  if (!tamperedRes.ok) {
+    assert.equal(tamperedRes.status, 403);
+    assert.equal(tamperedRes.error, 'TELEGRAM_BOT_REQUIRED');
+  }
+
+  // 4. Expired auth_date fails closed with 403 TELEGRAM_BOT_REQUIRED
+  const expiredInitData = buildSignedInitData(nowSec - 3600, {
+    id: 55667788,
+    first_name: 'Meron',
+  });
+  const expiredRes = verifyTelegramMiniAppRequest({
+    rawInitData: expiredInitData,
+    botToken,
+    nowSec,
+    maxAgeSeconds: 600,
+  });
+  assert.equal(expiredRes.ok, false);
+  if (!expiredRes.ok) {
+    assert.equal(expiredRes.status, 403);
+    assert.equal(expiredRes.error, 'TELEGRAM_BOT_REQUIRED');
+  }
+
+  // 5. Valid signed initData passes and returns sanitized Telegram user
+  const okRes = verifyTelegramMiniAppRequest({
+    rawInitData: validInitData,
+    botToken,
+    nowSec,
+  });
+  assert.equal(okRes.ok, true);
+  if (okRes.ok) {
+    assert.equal(okRes.telegramUser.uid, 'tg_55667788');
+    assert.equal(okRes.telegramUser.username, 'meron_buna');
+  }
+
+  // 6. Configurable TELEGRAM_INITDATA_MAX_AGE_SECONDS parser
+  assert.equal(resolveInitDataMaxAgeSeconds({} as NodeJS.ProcessEnv), 86400);
+  assert.equal(
+    resolveInitDataMaxAgeSeconds({
+      TELEGRAM_INITDATA_MAX_AGE_SECONDS: '3600',
+    } as unknown as NodeJS.ProcessEnv),
+    3600,
+  );
+  assert.equal(
+    resolveInitDataMaxAgeSeconds({
+      TELEGRAM_INITDATA_MAX_AGE_SECONDS: '10',
+    } as unknown as NodeJS.ProcessEnv),
+    86400,
+  );
+});
+
+test('resolveLiveMiniAppUrl selects non-local HTTPS APP_URL or forwarded host cleanly', () => {
+  const prevAppUrl = process.env['APP_URL'];
+  try {
+    process.env['APP_URL'] = 'https://buna-bolt.run.app/path';
+    assert.equal(resolveLiveMiniAppUrl('evil.example.com', 'https'), 'https://buna-bolt.run.app');
+
+    // Placeholder/localhost APP_URL falls back to forwarded HTTPS host
+    process.env['APP_URL'] = 'MY_APP_URL';
+    assert.equal(
+      resolveLiveMiniAppUrl('buna-live.run.app, proxy.internal', 'https'),
+      'https://buna-live.run.app',
+    );
+    assert.equal(resolveLiveMiniAppUrl('localhost:3000', 'http'), null);
+    assert.equal(resolveLiveMiniAppUrl('buna-live.run.app', 'http'), null);
+  } finally {
+    if (prevAppUrl === undefined) delete process.env['APP_URL'];
+    else process.env['APP_URL'] = prevAppUrl;
   }
 });

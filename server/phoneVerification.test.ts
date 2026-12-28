@@ -1,26 +1,39 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import {
-  deleteOtpCodeRecord,
+  createServerUserAccount,
   deletePhoneToChatByTelegramId,
+  deleteServerAccountCompletely,
   deleteTelegramPhoneVerification,
+  findServerUserByPhoneNumber,
+  findServerUserByUsername,
   findTelegramPhoneVerificationByPhone,
-  getOtpCodeRecord,
   getPhoneToChatMapping,
   getTelegramPhoneVerification,
+  hashPasswordScrypt,
   hasProcessedWebhookUpdate,
   markWebhookUpdateProcessed,
+  PhoneConflictError,
+  PhoneInvalidError,
+  PhoneRequiredError,
+  toPublicServerUserRecord,
+  updateServerUserAccount,
   upsertTelegramPhoneVerification,
+  UsernameConflictError,
+  UsernameInvalidError,
+  UsernameRequiredError,
+  verifyPasswordScrypt,
 } from './store.ts';
+import { normalizePhoneToE164 } from '../src/services/phoneFormat.ts';
 import {
-  getActiveOtpMeta,
-  issueAndSendOtp,
-  looksLikePhoneNumber,
-  normalizePhoneToE164,
-  OTP_MAX_ATTEMPTS,
-  OTP_TTL_MS,
-  verifyStoredOtp,
-} from './telegram/phoneVerification.ts';
+  checkPasswordRules,
+  normalizeAuthUsername,
+  validateOptionalAuthPassword,
+  validateOptionalAuthUsername,
+  validateStrictAuthPassword,
+  validateStrictAuthUsername,
+} from '../src/services/profileHelpers.ts';
+import { BUNA_BOLT_LANG_STORAGE_KEY, LANGUAGE_STORAGE_KEY, TRANSLATIONS } from '../src/game/i18n.ts';
 
 test('normalizePhoneToE164 handles international, 00-prefix, and Ethiopian local formats strictly', () => {
   assert.equal(normalizePhoneToE164('+251 911-22-33-44'), '+251911223344');
@@ -36,263 +49,6 @@ test('normalizePhoneToE164 handles international, 00-prefix, and Ethiopian local
   assert.equal(normalizePhoneToE164(null), null);
 });
 
-test('looksLikePhoneNumber distinguishes DM phone numbers from commands and text', () => {
-  assert.equal(looksLikePhoneNumber('+251911223344'), true);
-  assert.equal(looksLikePhoneNumber('0911 223 344'), true);
-  assert.equal(looksLikePhoneNumber('00251911223344'), true);
-  assert.equal(looksLikePhoneNumber('/start verify'), false);
-  assert.equal(looksLikePhoneNumber('hello buna bolt'), false);
-  assert.equal(looksLikePhoneNumber('1234'), false);
-});
-
-test('issueAndSendOtp hashes OTP, removes keyboard, enforces resend cooldown only, and handles 403/429', async () => {
-  const tgId = '95000111001';
-  const phone = '+251911555001';
-  const baseNow = 1_750_200_000_000;
-  let capturedBody: Record<string, unknown> | null = null;
-  let capturedCode = '';
-
-  try {
-    const okFetch: typeof fetch = async (_url, init) => {
-      capturedBody = JSON.parse(String(init?.body ?? '{}')) as Record<string, unknown>;
-      const txt = String(capturedBody['text'] ?? '');
-      const m = txt.match(/(\d{6})/);
-      capturedCode = m ? m[1] : '';
-      return new Response(
-        JSON.stringify({ ok: true, result: { message_id: 4242 } }),
-        { status: 200, headers: { 'Content-Type': 'application/json' } },
-      );
-    };
-
-    // First send succeeds immediately and removes custom keyboard
-    const first = await issueAndSendOtp({
-      telegramUserId: tgId,
-      chatId: '777001',
-      phoneE164: phone,
-      reason: 'auto_after_contact',
-      botToken: '999:UnitTestToken',
-      fetchImpl: okFetch,
-      nowMs: baseNow,
-    });
-    assert.equal(first.ok, true);
-    if (first.ok) {
-      assert.equal(first.sentAt, baseNow);
-      assert.equal(first.expiresAt, baseNow + OTP_TTL_MS);
-      assert.equal(first.cooldownSec, 60);
-      assert.equal(first.messageId, 4242);
-    }
-    assert.match(capturedCode, /^\d{6}$/);
-    assert.deepEqual(capturedBody?.['reply_markup'], { remove_keyboard: true });
-    assert.ok(String(capturedBody?.['text'] ?? '').includes('Valid for 60 seconds'));
-
-    // Stored record contains hash, never plaintext code
-    const stored = getOtpCodeRecord(tgId);
-    assert.ok(stored);
-    assert.equal(stored!.phoneE164, phone);
-    assert.notEqual(stored!.codeHash, capturedCode);
-    assert.equal(stored!.codeHash.length, 64);
-    assert.equal(stored!.consumedAt, null);
-
-    // Manual resend within 60s is blocked by RATE_LIMITED
-    const resendBlocked = await issueAndSendOtp({
-      telegramUserId: tgId,
-      chatId: '777001',
-      phoneE164: phone,
-      reason: 'resend',
-      botToken: '999:UnitTestToken',
-      fetchImpl: okFetch,
-      nowMs: baseNow + 10_000,
-    });
-    assert.equal(resendBlocked.ok, false);
-    if (!resendBlocked.ok) {
-      assert.equal(resendBlocked.reason, 'RATE_LIMITED');
-      assert.equal(resendBlocked.retryAfter, 50);
-    }
-
-    // Fresh initial_request bypasses resend cooldown
-    const freshSend = await issueAndSendOtp({
-      telegramUserId: tgId,
-      chatId: '777001',
-      phoneE164: phone,
-      reason: 'initial_request',
-      botToken: '999:UnitTestToken',
-      fetchImpl: okFetch,
-      nowMs: baseNow + 15_000,
-    });
-    assert.equal(freshSend.ok, true);
-
-    // 403 maps cleanly to BOT_NOT_STARTED
-    const forbidden = await issueAndSendOtp({
-      telegramUserId: tgId,
-      chatId: '777001',
-      phoneE164: phone,
-      reason: 'initial_request',
-      botToken: '999:UnitTestToken',
-      fetchImpl: async () =>
-        new Response(
-          JSON.stringify({ ok: false, description: 'Forbidden: bot was blocked by the user' }),
-          { status: 403 },
-        ),
-      nowMs: baseNow + 20_000,
-    });
-    assert.equal(forbidden.ok, false);
-    if (!forbidden.ok) {
-      assert.equal(forbidden.reason, 'BOT_NOT_STARTED');
-    }
-
-    // 429 maps cleanly to RATE_LIMITED with Telegram retry_after
-    const tooMany = await issueAndSendOtp({
-      telegramUserId: tgId,
-      chatId: '777001',
-      phoneE164: phone,
-      reason: 'initial_request',
-      botToken: '999:UnitTestToken',
-      fetchImpl: async () =>
-        new Response(
-          JSON.stringify({
-            ok: false,
-            description: 'Too Many Requests: retry after 12',
-            parameters: { retry_after: 12 },
-          }),
-          { status: 429 },
-        ),
-      nowMs: baseNow + 25_000,
-    });
-    assert.equal(tooMany.ok, false);
-    if (!tooMany.ok) {
-      assert.equal(tooMany.reason, 'RATE_LIMITED');
-      assert.equal(tooMany.retryAfter, 12);
-    }
-  } finally {
-    deleteOtpCodeRecord(tgId);
-    deletePhoneToChatByTelegramId(tgId);
-  }
-});
-
-test('verifyStoredOtp enforces single-use consumedAt, 60s expiry, phone matching, and 5-attempt lockout', async () => {
-  const tgId = '95000111002';
-  const phone = '+251911555002';
-  const baseNow = 1_750_210_000_000;
-  let capturedCode = '';
-
-  try {
-    const captureFetch: typeof fetch = async (_url, init) => {
-      const body = JSON.parse(String(init?.body ?? '{}')) as { text?: string };
-      const m = String(body.text ?? '').match(/(\d{6})/);
-      capturedCode = m ? m[1] : '';
-      return new Response(JSON.stringify({ ok: true, result: { message_id: 101 } }), {
-        status: 200,
-      });
-    };
-
-    await issueAndSendOtp({
-      telegramUserId: tgId,
-      chatId: '777002',
-      phoneE164: phone,
-      reason: 'initial_request',
-      botToken: '999:UnitTestToken',
-      fetchImpl: captureFetch,
-      nowMs: baseNow,
-    });
-
-    assert.equal(getActiveOtpMeta(tgId, phone, baseNow + 5000).active, true);
-    assert.equal(getActiveOtpMeta(tgId, phone, baseNow + OTP_TTL_MS).active, false);
-
-    // Wrong phone rejected
-    assert.equal(
-      verifyStoredOtp({
-        telegramUserId: tgId,
-        phoneE164: '+251911999999',
-        submittedCode: capturedCode,
-        nowMs: baseNow + 1000,
-      }).ok,
-      false,
-    );
-
-    // Valid code succeeds once, replay rejected as consumed
-    const ok = verifyStoredOtp({
-      telegramUserId: tgId,
-      phoneE164: phone,
-      submittedCode: capturedCode,
-      nowMs: baseNow + 2000,
-    });
-    assert.deepEqual(ok, { ok: true, phoneE164: phone });
-    assert.equal(
-      verifyStoredOtp({
-        telegramUserId: tgId,
-        phoneE164: phone,
-        submittedCode: capturedCode,
-        nowMs: baseNow + 3000,
-      }).ok,
-      false,
-    );
-    const consumedCheck = verifyStoredOtp({
-      telegramUserId: tgId,
-      phoneE164: phone,
-      submittedCode: capturedCode,
-      nowMs: baseNow + 3000,
-    });
-    assert.equal(!consumedCheck.ok && consumedCheck.reason, 'consumed');
-
-    // Issue fresh code and verify 5 failed attempts lock it out
-    await issueAndSendOtp({
-      telegramUserId: tgId,
-      chatId: '777002',
-      phoneE164: phone,
-      reason: 'initial_request',
-      botToken: '999:UnitTestToken',
-      fetchImpl: captureFetch,
-      nowMs: baseNow + 10_000,
-    });
-    const wrongCode = capturedCode === '000000' ? '111111' : '000000';
-    for (let i = 1; i < OTP_MAX_ATTEMPTS; i++) {
-      const attempt = verifyStoredOtp({
-        telegramUserId: tgId,
-        phoneE164: phone,
-        submittedCode: wrongCode,
-        nowMs: baseNow + 11_000 + i,
-      });
-      assert.equal(!attempt.ok && attempt.reason, 'mismatch');
-    }
-    const lockout = verifyStoredOtp({
-      telegramUserId: tgId,
-      phoneE164: phone,
-      submittedCode: wrongCode,
-      nowMs: baseNow + 12_000,
-    });
-    assert.equal(!lockout.ok && lockout.reason, 'too_many_attempts');
-
-    // Even the right code is blocked once locked out
-    const blocked = verifyStoredOtp({
-      telegramUserId: tgId,
-      phoneE164: phone,
-      submittedCode: capturedCode,
-      nowMs: baseNow + 12_500,
-    });
-    assert.equal(!blocked.ok && blocked.reason, 'too_many_attempts');
-
-    // Fresh code expires strictly at 60s
-    await issueAndSendOtp({
-      telegramUserId: tgId,
-      chatId: '777002',
-      phoneE164: phone,
-      reason: 'initial_request',
-      botToken: '999:UnitTestToken',
-      fetchImpl: captureFetch,
-      nowMs: baseNow + 20_000,
-    });
-    const expired = verifyStoredOtp({
-      telegramUserId: tgId,
-      phoneE164: phone,
-      submittedCode: capturedCode,
-      nowMs: baseNow + 20_000 + OTP_TTL_MS,
-    });
-    assert.equal(!expired.ok && expired.reason, 'expired');
-  } finally {
-    deleteOtpCodeRecord(tgId);
-    deletePhoneToChatByTelegramId(tgId);
-  }
-});
 
 test('telegram_phone_verifications syncs with phoneToChat and webhook update_id deduplicates retries', () => {
   const tgId = '95000111003';
@@ -329,5 +85,317 @@ test('telegram_phone_verifications syncs with phoneToChat and webhook update_id 
   } finally {
     deletePhoneToChatByTelegramId(tgId);
     deleteTelegramPhoneVerification(tgId);
+  }
+});
+
+test('username + password auth helpers, scrypt hashing, lookup, conflict enforcement, and public sanitization', async () => {
+  assert.equal(normalizeAuthUsername('  @Buna_Bolt99 '), 'buna_bolt99');
+  assert.equal(normalizeAuthUsername('Abebe.Runner_99'), 'abebe.runner_99');
+  assert.deepEqual(validateOptionalAuthUsername(''), { valid: true, username: null });
+  assert.deepEqual(validateOptionalAuthUsername(' @Runner_One '), {
+    valid: true,
+    username: 'runner_one',
+  });
+  assert.deepEqual(validateStrictAuthUsername('abebe.runner_1'), {
+    valid: true,
+    username: 'abebe.runner_1',
+  });
+  assert.deepEqual(validateStrictAuthUsername('@UpperCase99'), {
+    valid: true,
+    username: 'uppercase99',
+  });
+  const emptyUserCheck = validateStrictAuthUsername('');
+  assert.equal(emptyUserCheck.valid, false);
+  if (!emptyUserCheck.valid) assert.equal(emptyUserCheck.code, 'USERNAME_REQUIRED');
+  const nullUserCheck = validateStrictAuthUsername(null);
+  assert.equal(nullUserCheck.valid, false);
+  if (!nullUserCheck.valid) assert.equal(nullUserCheck.code, 'USERNAME_REQUIRED');
+
+  const shortUserCheck = validateStrictAuthUsername('ab');
+  assert.equal(shortUserCheck.valid, false);
+  if (!shortUserCheck.valid) assert.equal(shortUserCheck.code, 'USERNAME_INVALID');
+  assert.equal(validateStrictAuthUsername('1start').valid, false);
+  assert.equal(validateStrictAuthUsername('_lead').valid, false);
+  assert.equal(validateStrictAuthUsername('.lead').valid, false);
+  assert.equal(validateStrictAuthUsername('bad user!').valid, false);
+  assert.equal(validateStrictAuthUsername('a'.repeat(31)).valid, false);
+  assert.equal(validateOptionalAuthUsername('ab').valid, false);
+  assert.equal(validateOptionalAuthUsername('bad user!').valid, false);
+
+  assert.deepEqual(checkPasswordRules('Abc1234'), {
+    minLength: false,
+    hasUppercase: true,
+    hasNumber: true,
+    isValid: false,
+  });
+  assert.deepEqual(checkPasswordRules('secret999'), {
+    minLength: true,
+    hasUppercase: false,
+    hasNumber: true,
+    isValid: false,
+  });
+  assert.deepEqual(checkPasswordRules('SecretPass'), {
+    minLength: true,
+    hasUppercase: true,
+    hasNumber: false,
+    isValid: false,
+  });
+  assert.deepEqual(checkPasswordRules('Secret99'), {
+    minLength: true,
+    hasUppercase: true,
+    hasNumber: true,
+    isValid: true,
+  });
+
+  assert.deepEqual(validateOptionalAuthPassword(''), { valid: true, password: null });
+  assert.deepEqual(validateOptionalAuthPassword('Secret99'), { valid: true, password: 'Secret99' });
+  assert.equal(validateOptionalAuthPassword('Abc1234').valid, false);
+  assert.equal(validateOptionalAuthPassword('secret999').valid, false);
+  assert.equal(validateOptionalAuthPassword('SecretPass').valid, false);
+  const emptyPwCheck = validateStrictAuthPassword('');
+  assert.equal(emptyPwCheck.valid, false);
+  if (!emptyPwCheck.valid) assert.equal(emptyPwCheck.code, 'PASSWORD_REQUIRED');
+  const shortPwCheck = validateStrictAuthPassword('Abc1234');
+  assert.equal(shortPwCheck.valid, false);
+  if (!shortPwCheck.valid) assert.equal(shortPwCheck.code, 'WEAK_PASSWORD');
+  assert.equal(validateStrictAuthPassword('secret999').valid, false);
+  assert.equal(validateStrictAuthPassword('SecretPass').valid, false);
+  assert.deepEqual(validateStrictAuthPassword('Secret99'), { valid: true, password: 'Secret99' });
+
+  const hash = await hashPasswordScrypt('BunaSecret#2026');
+  assert.match(hash, /^[0-9a-f]{32}:[0-9a-f]{128}$/);
+  assert.equal(await verifyPasswordScrypt('BunaSecret#2026', hash), true);
+  assert.equal(await verifyPasswordScrypt('WrongPassword', hash), false);
+  assert.equal(await verifyPasswordScrypt('BunaSecret#2026', 'malformed-hash'), false);
+
+  const tgA = '96000111001';
+  const tgB = '96000111002';
+  deleteServerAccountCompletely(tgA, `tg_${tgA}`);
+  deleteServerAccountCompletely(tgB, `tg_${tgB}`);
+
+  try {
+    const createdA = createServerUserAccount({
+      telegramId: tgA,
+      displayName: 'Abebe Bolt',
+      username: 'abebe.runner',
+      passwordHash: hash,
+      photoUrl: null,
+      phoneNumber: '+251911880001',
+      age: 26,
+      gender: 'Male',
+      country: 'Ethiopia',
+      language: 'am',
+    });
+
+    // Case-insensitive and @-tolerant username lookup
+    const byLower = findServerUserByUsername('  @ABEBE.RUNNER ');
+    assert.equal(byLower?.telegramId, tgA);
+    assert.equal(byLower?.language, 'am');
+
+    // Public serializer strips passwordHash and exposes boolean hasPassword
+    const pubA = toPublicServerUserRecord(createdA);
+    assert.equal(pubA.hasPassword, true);
+    assert.equal('passwordHash' in pubA, false);
+
+    // Mandatory username and phone enforcement on create
+    assert.throws(
+      () =>
+        createServerUserAccount({
+          telegramId: tgB,
+          displayName: 'Missing Username',
+          username: null,
+          photoUrl: null,
+          phoneNumber: '+251911880002',
+        }),
+      UsernameRequiredError,
+    );
+    assert.throws(
+      () =>
+        createServerUserAccount({
+          telegramId: tgB,
+          displayName: 'Invalid Username',
+          username: '1bad_user',
+          photoUrl: null,
+          phoneNumber: '+251911880002',
+        }),
+      UsernameInvalidError,
+    );
+    assert.throws(
+      () =>
+        createServerUserAccount({
+          telegramId: tgB,
+          displayName: 'Missing Phone',
+          username: 'selam_temp',
+          photoUrl: null,
+          phoneNumber: '',
+        }),
+      PhoneRequiredError,
+    );
+    assert.throws(
+      () =>
+        createServerUserAccount({
+          telegramId: tgB,
+          displayName: 'Invalid Phone',
+          username: 'selam_temp',
+          photoUrl: null,
+          phoneNumber: '12345',
+        }),
+      PhoneInvalidError,
+    );
+
+    // Duplicate username rejected on create
+    assert.throws(
+      () =>
+        createServerUserAccount({
+          telegramId: tgB,
+          displayName: 'Duplicate Runner',
+          username: 'abebe.runner',
+          photoUrl: null,
+          phoneNumber: '+251911880002',
+        }),
+      UsernameConflictError,
+    );
+
+    // Duplicate phone (including Ethiopian local format) rejected on create
+    assert.throws(
+      () =>
+        createServerUserAccount({
+          telegramId: tgB,
+          displayName: 'Duplicate Phone',
+          username: 'selam_temp',
+          photoUrl: null,
+          phoneNumber: '0911880001',
+        }),
+      PhoneConflictError,
+    );
+
+    // Passwordless account B created with valid mandatory username + phone can later set password & edit username
+    const createdB = createServerUserAccount({
+      telegramId: tgB,
+      displayName: 'Selam Runner',
+      username: 'selam_temp',
+      photoUrl: null,
+      phoneNumber: '+251911880002',
+    });
+    assert.equal(toPublicServerUserRecord(createdB).hasPassword, false);
+
+    // Trying to claim A's username during update throws UsernameConflictError
+    assert.throws(
+      () =>
+        updateServerUserAccount({
+          telegramId: tgB,
+          displayName: 'Selam Runner',
+          username: '@ABEBE.RUNNER',
+          photoUrl: null,
+        }),
+      UsernameConflictError,
+    );
+
+    // Trying to clear username or phone during update throws required errors
+    assert.throws(
+      () =>
+        updateServerUserAccount({
+          telegramId: tgB,
+          displayName: 'Selam Runner',
+          username: '',
+          photoUrl: null,
+        }),
+      UsernameRequiredError,
+    );
+    assert.throws(
+      () =>
+        updateServerUserAccount({
+          telegramId: tgB,
+          displayName: 'Selam Runner',
+          phoneNumber: '',
+          photoUrl: null,
+        }),
+      PhoneRequiredError,
+    );
+
+    const hashB = await hashPasswordScrypt('SelamPass123');
+    const updatedB = updateServerUserAccount({
+      telegramId: tgB,
+      displayName: 'Selam Runner',
+      username: 'selam_run',
+      passwordHash: hashB,
+      photoUrl: null,
+    });
+    assert.equal(updatedB.username, 'selam_run');
+    assert.equal(toPublicServerUserRecord(updatedB).hasPassword, true);
+    assert.equal(await verifyPasswordScrypt('SelamPass123', updatedB.passwordHash!), true);
+  } finally {
+    deleteServerAccountCompletely(tgA, `tg_${tgA}`);
+    deleteServerAccountCompletely(tgB, `tg_${tgB}`);
+  }
+});
+
+test('OTP-free password reset verifies both username and registered phone number on the same account', async () => {
+  const tgA = '96000111998';
+  const tgB = '96000111999';
+  const phoneA = '+251911999888';
+  const phoneB = '+251911999889';
+  deleteServerAccountCompletely(tgA, `tg_${tgA}`);
+  deleteServerAccountCompletely(tgB, `tg_${tgB}`);
+
+  try {
+    const initialHash = await hashPasswordScrypt('OldSecret99');
+    createServerUserAccount({
+      telegramId: tgA,
+      displayName: 'Runner Alpha',
+      username: 'alpha_runner',
+      passwordHash: initialHash,
+      photoUrl: null,
+      phoneNumber: phoneA,
+    });
+    createServerUserAccount({
+      telegramId: tgB,
+      displayName: 'Runner Beta',
+      username: 'beta_runner',
+      passwordHash: initialHash,
+      photoUrl: null,
+      phoneNumber: phoneB,
+    });
+
+    const userByUsername = findServerUserByUsername('ALPHA_RUNNER');
+    assert.equal(userByUsername?.telegramId, tgA);
+    assert.equal(userByUsername?.phoneNumber, phoneA);
+    // Cross-account phone must not match
+    assert.notEqual(userByUsername?.phoneNumber, phoneB);
+    assert.equal(findServerUserByPhoneNumber(phoneA)?.telegramId, tgA);
+
+    const nextHash = await hashPasswordScrypt('NewSecret99');
+    const updated = updateServerUserAccount({
+      telegramId: tgA,
+      displayName: 'Runner Alpha',
+      passwordHash: nextHash,
+      photoUrl: null,
+    });
+    assert.equal(await verifyPasswordScrypt('NewSecret99', updated.passwordHash!), true);
+    assert.equal(await verifyPasswordScrypt('OldSecret99', updated.passwordHash!), false);
+  } finally {
+    deleteServerAccountCompletely(tgA, `tg_${tgA}`);
+    deleteServerAccountCompletely(tgB, `tg_${tgB}`);
+  }
+});
+
+test('auth box language key buna_bolt_lang and translations cover en, am, and es', () => {
+  assert.equal(BUNA_BOLT_LANG_STORAGE_KEY, 'buna_bolt_lang');
+  assert.equal(LANGUAGE_STORAGE_KEY, 'buna_bolt_language_v1');
+  for (const code of ['en', 'am', 'es'] as const) {
+    assert.ok(TRANSLATIONS[code].authSignInTab.length > 0);
+    assert.ok(TRANSLATIONS[code].authSignUpTab.length > 0);
+    assert.ok(TRANSLATIONS[code].authUsernameLabel.length > 0);
+    assert.ok(TRANSLATIONS[code].authUsernamePlaceholder.length > 0);
+    assert.ok(TRANSLATIONS[code].authPasswordLabel.length > 0);
+    assert.ok(TRANSLATIONS[code].authForgotPasswordLink.length > 0);
+    assert.ok(TRANSLATIONS[code].pwRuleLength.length > 0);
+    assert.ok(TRANSLATIONS[code].authCreateAccountBtn.length > 0);
+    assert.ok(TRANSLATIONS[code].telegramGateTitle.length > 0);
+    assert.ok(TRANSLATIONS[code].telegramGateBody.length > 0);
+    assert.ok(TRANSLATIONS[code].telegramGateOpenBtn.length > 0);
+    assert.ok(TRANSLATIONS[code].telegramGateCopyBtn.length > 0);
+    assert.ok(TRANSLATIONS[code].telegramGateCopied.length > 0);
+    assert.ok(TRANSLATIONS[code].telegramGateHint.length > 0);
   }
 });

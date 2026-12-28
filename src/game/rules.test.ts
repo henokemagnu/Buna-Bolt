@@ -80,7 +80,17 @@ import {
   POWERUP_MAX_LEVEL,
   POWERUP_STEP_BONUS,
   SURPRISE_BOX_COST_SINI,
+  SURPRISE_BOX_INTERVALS_METERS,
   SURPRISE_BOX_LOOT_TABLE,
+  UPGRADE_COSTS,
+  UPGRADE_MAX_TIER,
+  getMultiplierSiniRule,
+  getSurpriseBoxIntervalMeters,
+  getUpgradeCost,
+  MULTIPLIER_SINI_TIERS,
+  MULTIPLIER_SINI_WAVE_PROBABILITY,
+  pickSiniCollectibleMultiplier,
+  resolveActiveSiniMultiplierForDistance,
   rollSurpriseBoxReward,
 } from './rules';
 import { LANGUAGE_OPTIONS, TRANSLATIONS } from './i18n';
@@ -95,9 +105,13 @@ import {
 import {
   applyRunToProfile,
   createDefaultProfile,
+  openFreeSurpriseBox,
+  purchaseProfileUpgrade,
   purchaseSurpriseBox,
+  sanitizeProfilePayload,
   upgradePowerUp,
 } from '../services/progression';
+import { sanitizeServerProfile } from '../../server/store';
 import { RUNNER_CHARACTERS } from './types';
 
 test('scoring formula adds +1 per Sini, +3 per Rekebot, and +5/sec per active power-up', () => {
@@ -1121,5 +1135,175 @@ test('sini abundance increases by 2% for every 1000m run and caps spawn chance a
   assert.equal(at0m.collectibles.filter((c) => c.kind === 'sini').length, 0);
   assert.ok(at1000m.collectibles.filter((c) => c.kind === 'sini').length > 0);
 });
+
+test('multiplier Sini progression enforces exact tier thresholds (1x, 2x red, 3x blue) and ~40% partial waves', () => {
+  assert.equal(MULTIPLIER_SINI_TIERS.length, 6);
+  assert.equal(MULTIPLIER_SINI_WAVE_PROBABILITY, 0.4);
+
+  // Tier 0: baseline 1x only at any distance
+  assert.equal(resolveActiveSiniMultiplierForDistance(0, 0), 1);
+  assert.equal(resolveActiveSiniMultiplierForDistance(0, 5000), 1);
+
+  // Tier 1: 2x Red after 2500m
+  assert.equal(getMultiplierSiniRule(1).primaryThresholdMeters, 2500);
+  assert.equal(resolveActiveSiniMultiplierForDistance(1, 2499), 1);
+  assert.equal(resolveActiveSiniMultiplierForDistance(1, 2500), 2);
+
+  // Tier 2: 2x Red after 2000m
+  assert.equal(getMultiplierSiniRule(2).primaryThresholdMeters, 2000);
+  assert.equal(resolveActiveSiniMultiplierForDistance(2, 1999), 1);
+  assert.equal(resolveActiveSiniMultiplierForDistance(2, 2000), 2);
+
+  // Tier 3: 3x Blue after 3000m (keeps 2x Red from 2000m..2999m)
+  assert.equal(getMultiplierSiniRule(3).primaryThresholdMeters, 3000);
+  assert.equal(resolveActiveSiniMultiplierForDistance(3, 1999), 1);
+  assert.equal(resolveActiveSiniMultiplierForDistance(3, 2500), 2);
+  assert.equal(resolveActiveSiniMultiplierForDistance(3, 3000), 3);
+
+  // Tier 4: 3x Blue after 2500m (keeps 2x Red from 2000m..2499m)
+  assert.equal(getMultiplierSiniRule(4).primaryThresholdMeters, 2500);
+  assert.equal(resolveActiveSiniMultiplierForDistance(4, 2100), 2);
+  assert.equal(resolveActiveSiniMultiplierForDistance(4, 2500), 3);
+
+  // Tier 5: 3x Blue after 2000m
+  assert.equal(getMultiplierSiniRule(5).primaryThresholdMeters, 2000);
+  assert.equal(resolveActiveSiniMultiplierForDistance(5, 1999), 1);
+  assert.equal(resolveActiveSiniMultiplierForDistance(5, 2000), 3);
+
+  // Partial ~40% wave distribution after threshold
+  assert.equal(pickSiniCollectibleMultiplier(5, 2200, () => 0.1), 3);
+  assert.equal(pickSiniCollectibleMultiplier(5, 2200, () => 0.39), 3);
+  assert.equal(pickSiniCollectibleMultiplier(5, 2200, () => 0.41), 1);
+  assert.equal(pickSiniCollectibleMultiplier(2, 2200, () => 0.2), 2);
+
+  // Track pattern propagates siniMultiplier cleanly
+  const boostedPattern = generateTrackPattern(2600, () => 0.15, false, 18, 45, {
+    multiplierSiniTier: 5,
+  });
+  const siniItems = boostedPattern.collectibles.filter((c) => c.kind === 'sini');
+  assert.ok(siniItems.length > 0);
+  assert.ok(siniItems.every((c) => c.siniMultiplier === 3));
+});
+
+test('Surprise Box cadence intervals drop from 5000m to 1000m across tiers 0-5 and spawn cleanly in open lanes', () => {
+  assert.deepEqual([...SURPRISE_BOX_INTERVALS_METERS], [5000, 4000, 3000, 2000, 1500, 1000]);
+  assert.equal(getSurpriseBoxIntervalMeters(0), 5000);
+  assert.equal(getSurpriseBoxIntervalMeters(1), 4000);
+  assert.equal(getSurpriseBoxIntervalMeters(2), 3000);
+  assert.equal(getSurpriseBoxIntervalMeters(3), 2000);
+  assert.equal(getSurpriseBoxIntervalMeters(4), 1500);
+  assert.equal(getSurpriseBoxIntervalMeters(5), 1000);
+  assert.equal(getSurpriseBoxIntervalMeters(99), 1000);
+
+  const withoutBox = generateTrackPattern(5000, Math.random, false, 18, 60, {
+    spawnSurpriseBox: false,
+  });
+  assert.equal(withoutBox.collectibles.some((c) => c.kind === 'surprise_box'), false);
+
+  const withBox = generateTrackPattern(5000, Math.random, false, 18, 60, {
+    spawnSurpriseBox: true,
+  });
+  const box = withBox.collectibles.find((c) => c.kind === 'surprise_box');
+  assert.ok(box, 'Scheduled chunk should spawn an in-run Surprise Box pickup');
+  assert.equal(isPatternPassable(withBox.obstacles), true);
+  assert.equal(
+    canCollectItem('surprise_box', 0, false, box!.y, 0.1, 0.1),
+    true,
+  );
+});
+
+test('Upgrades economy, atomic deduction, free Surprise Box tokens, server/client sanitization, and i18n work end-to-end', () => {
+  assert.deepEqual([...UPGRADE_COSTS], [250, 500, 1000, 2000, 4000]);
+  assert.equal(UPGRADE_MAX_TIER, 5);
+  assert.equal(getUpgradeCost(0), 250);
+  assert.equal(getUpgradeCost(4), 4000);
+  assert.equal(getUpgradeCost(5), null);
+
+  // Insufficient Sini blocks upgrade cleanly without mutating state
+  let profile = createDefaultProfile();
+  profile.totalSini = 200;
+  const blocked = purchaseProfileUpgrade(profile, 'multiplierSiniTier');
+  assert.equal(blocked.success, false);
+  assert.equal(blocked.updatedProfile.totalSini, 200);
+  assert.equal(blocked.updatedProfile.upgrades?.multiplierSiniTier, 0);
+
+  // Purchase Tiers 1..5 atomically
+  profile.totalSini = 8000;
+  for (let t = 1; t <= 5; t++) {
+    const res = purchaseProfileUpgrade(profile, 'multiplierSiniTier');
+    assert.equal(res.success, true);
+    assert.equal(res.updatedProfile.upgrades?.multiplierSiniTier, t);
+    profile = res.updatedProfile;
+  }
+  // 8000 - (250 + 500 + 1000 + 2000 + 4000) = 250 remaining
+  assert.equal(profile.totalSini, 250);
+  assert.equal(profile.upgrades?.multiplierSiniTier, 5);
+  const maxed = purchaseProfileUpgrade(profile, 'multiplierSiniTier');
+  assert.equal(maxed.success, false);
+
+  // Upgrade Surprise Box Cadence Tier 1
+  const boxUpgrade = purchaseProfileUpgrade(profile, 'surpriseBoxCadenceTier');
+  assert.equal(boxUpgrade.success, true);
+  assert.equal(boxUpgrade.updatedProfile.upgrades?.surpriseBoxCadenceTier, 1);
+  assert.equal(boxUpgrade.updatedProfile.totalSini, 0);
+  profile = boxUpgrade.updatedProfile;
+
+  // Collecting Surprise Boxes in a run credits freeSurpriseBoxes
+  const runResult = applyRunToProfile(profile, {
+    distance: 2500,
+    multiplierLevel: 1,
+    coinsCollected: 40,
+    rekebotsCollected: 1,
+    surpriseBoxesCollected: 2,
+    powerupsCollected: 0,
+    score: 2600,
+    jumpsCount: 5,
+    slidesCount: 2,
+    speed: 19,
+    activePowerUp: { type: null, remaining: 0, duration: 0 },
+    hasShield: false,
+    funnyQuip: null,
+  });
+  profile = runResult.updatedProfile;
+  assert.equal(profile.freeSurpriseBoxes, 2);
+
+  // Opening a free Surprise Box spends 1 token and 0 Sini
+  const siniBeforeFreeOpen = profile.totalSini;
+  const freeOpen = openFreeSurpriseBox(profile, () => 0.1);
+  assert.equal(freeOpen.success, true);
+  assert.ok(freeOpen.reward);
+  assert.equal(freeOpen.updatedProfile.freeSurpriseBoxes, 1);
+  if (freeOpen.reward?.type === 'sini') {
+    assert.equal(freeOpen.updatedProfile.totalSini, siniBeforeFreeOpen + freeOpen.reward.amount);
+  }
+
+  // Client & Server sanitization preserve and clamp upgrade tiers & freeSurpriseBoxes
+  const sanitizedClient = sanitizeProfilePayload({
+    ...profile,
+    upgrades: { multiplierSiniTier: 99, surpriseBoxCadenceTier: -2 },
+    freeSurpriseBoxes: 3,
+  });
+  assert.equal(sanitizedClient.upgrades?.multiplierSiniTier, 5);
+  assert.equal(sanitizedClient.upgrades?.surpriseBoxCadenceTier, 0);
+  assert.equal(sanitizedClient.freeSurpriseBoxes, 3);
+
+  const sanitizedServer = sanitizeServerProfile('tg_123', 'Tester', {
+    upgrades: { multiplierSiniTier: 4, surpriseBoxCadenceTier: 99 },
+    freeSurpriseBoxes: 2,
+  });
+  assert.equal(sanitizedServer.upgrades?.multiplierSiniTier, 4);
+  assert.equal(sanitizedServer.upgrades?.surpriseBoxCadenceTier, 5);
+  assert.equal(sanitizedServer.freeSurpriseBoxes, 2);
+
+  // Translations cover tabUpgrades and upgrade titles across all locales (including en, am, es)
+  for (const opt of LANGUAGE_OPTIONS) {
+    const dict = TRANSLATIONS[opt.code];
+    assert.ok(dict.tabUpgrades.trim().length > 0);
+    assert.ok(dict.upgradeMultiplierTitle.trim().length > 0);
+    assert.ok(dict.upgradeSurpriseTitle.trim().length > 0);
+    assert.ok(dict.openFreeSurpriseBox.trim().length > 0);
+  }
+});
+
 
 

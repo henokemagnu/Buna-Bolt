@@ -1,14 +1,14 @@
 import assert from 'node:assert/strict';
 import crypto from 'node:crypto';
+import fs from 'node:fs';
+import path from 'node:path';
 import test from 'node:test';
 import {
   buildTelegramInitialDisplayName,
   DEFAULT_COUNTRY_NAME,
   DEFAULT_PROFILE_ICON_URL,
-  formatSignupBotVerificationMessage,
   generateDeleteAccountCaptchaCode,
   getNameChangeCooldownStatus,
-  isValidSignupVerificationCodeFormat,
   NAME_CHANGE_COOLDOWN_MS,
   PRESET_AVATARS,
   sanitizeAvatarOrPresetUrl,
@@ -20,6 +20,7 @@ import {
   validateOnboardingCountry,
   validateOnboardingGender,
 } from '../src/services/profileHelpers.ts';
+import { TRANSLATIONS } from '../src/game/i18n.ts';
 import {
   clearLocalSession,
   createLocalUserRecord,
@@ -36,26 +37,31 @@ import {
 import {
   consumePendingRegistration,
   createPendingRegistration,
-  issuePendingSignupCode,
-  verifyPendingSignupCode,
 } from './oauthHelpers.ts';
 import {
   createServerUserAccount,
   deleteServerAccountCompletely,
   deleteServerUserByTelegramId,
   findServerUserByTelegramId,
+  findServerUserByUsername,
   getOrInitServerProfile,
+  hashPasswordScrypt,
   listServerLeaderboard,
   NameChangeCooldownError,
+  resetServerProfileAndScore,
+  saveServerProfile,
   submitServerLeaderboardRun,
   updateServerUserAccount,
+  verifyPasswordScrypt,
 } from './store.ts';
 import {
-  generateSignupVerificationCode,
+  ResetProgressError,
+  resetProgressProfile,
+} from '../src/services/progression.ts';
+import {
   parseUnsafeTelegramWebAppInitData,
   resolveTelegramBotToken,
   resolveTelegramConfig,
-  sendTelegramBotVerificationCode,
   verifyTelegramWebAppInitData,
 } from './telegramAuth.ts';
 
@@ -248,10 +254,26 @@ test('DEFAULT_PROFILE_ICON_URL and editable profile helpers sync users, session,
   const testTgId = 'test_profile_edit_user';
   deleteServerUserByTelegramId(testTgId);
   try {
+    assert.throws(() =>
+      updateLocalUserProfileAndSession(
+        {
+          telegramId: '5550001',
+          name: 'Dawit Tesfaye',
+          username: '',
+          photoUrl: null,
+          age: 26,
+          gender: 'Male',
+          country: 'Kenya',
+        },
+        storage,
+      ),
+    );
+
     const serverCreated = createServerUserAccount({
       telegramId: testTgId,
       displayName: 'Runner One',
       username: 'runner_one',
+      phoneNumber: '+251911555001',
       photoUrl: null,
       age: 20,
       gender: 'Female',
@@ -277,90 +299,22 @@ test('DEFAULT_PROFILE_ICON_URL and editable profile helpers sync users, session,
   }
 });
 
-test('6-digit Sign-Up bot verification message, fallback, Bot API sendMessage, and attempt verification', async () => {
-  assert.equal(
-    formatSignupBotVerificationMessage('042819'),
-    "Your Buna Bolt verification code is: 042819. If you didn't request this, you can safely ignore this message.",
+test('pending registration token supports direct single-use account creation without OTP', () => {
+  const token = createPendingRegistration(
+    {
+      uid: 'tg_777888999',
+      telegramId: '777888999',
+      displayName: 'Dawit',
+      username: 'dawit',
+      photoUrl: null,
+    },
+    { phoneNumber: '+251911223344', purpose: 'signup' },
   );
 
-  for (let i = 0; i < 10; i++) {
-    const generated = generateSignupVerificationCode();
-    assert.match(generated, /^\d{6}$/);
-    assert.equal(isValidSignupVerificationCodeFormat(generated), true);
-  }
-  assert.equal(isValidSignupVerificationCodeFormat('12345'), false);
-  assert.equal(isValidSignupVerificationCodeFormat('12a456'), false);
-
-  // Clean fallback when no BOT_TOKEN is configured
-  const fallbackRes = await sendTelegramBotVerificationCode({
-    chatId: '777888999',
-    code: '042819',
-    botToken: '',
-  });
-  assert.equal(fallbackRes.delivered, false);
-  assert.equal(fallbackRes.fallback, true);
-  assert.equal(
-    fallbackRes.message,
-    "Your Buna Bolt verification code is: 042819. If you didn't request this, you can safely ignore this message.",
-  );
-
-  // Telegram Bot API sendMessage when BOT_TOKEN is provided
-  let capturedUrl = '';
-  let capturedBody = '';
-  const mockFetch = (async (input: RequestInfo | URL, init?: RequestInit) => {
-    capturedUrl = String(input);
-    capturedBody = String(init?.body ?? '');
-    return new Response(JSON.stringify({ ok: true, result: { message_id: 101 } }), {
-      status: 200,
-      headers: { 'Content-Type': 'application/json' },
-    });
-  }) as typeof fetch;
-
-  const sentRes = await sendTelegramBotVerificationCode({
-    chatId: '777888999',
-    code: '042819',
-    botToken: '987654:BOT_SECRET_TOKEN',
-    fetchImpl: mockFetch,
-  });
-  assert.equal(sentRes.delivered, true);
-  assert.equal(sentRes.fallback, false);
-  assert.equal(capturedUrl, 'https://api.telegram.org/bot987654:BOT_SECRET_TOKEN/sendMessage');
-  assert.deepEqual(JSON.parse(capturedBody), {
-    chat_id: '777888999',
-    text: "Your Buna Bolt verification code is: 042819. If you didn't request this, you can safely ignore this message.",
-  });
-
-  // Pending signup code verification: match, expiry, max attempts, consume cleanup
-  const token = createPendingRegistration({
-    uid: 'tg_777888999',
-    telegramId: '777888999',
-    displayName: 'Dawit',
-    username: 'dawit',
-    photoUrl: null,
-  });
-
-  const baseNow = 1_700_000_000_000;
-  issuePendingSignupCode(token, '777888999', '042819', baseNow);
-
-  assert.deepEqual(verifyPendingSignupCode(token, '111111', baseNow + 1000), {
-    ok: false,
-    reason: 'mismatch',
-  });
-  assert.deepEqual(verifyPendingSignupCode(token, '042819', baseNow + 15 * 60 * 1000), {
-    ok: false,
-    reason: 'expired',
-  });
-
-  issuePendingSignupCode(token, '777888999', '042819', baseNow);
-  assert.deepEqual(verifyPendingSignupCode(token, '042819', baseNow + 2000), { ok: true });
-
-  // Consuming registration clears associated pending code too
   const consumed = consumePendingRegistration(token);
   assert.equal(consumed?.telegramId, '777888999');
-  assert.deepEqual(verifyPendingSignupCode(token, '042819', baseNow + 3000), {
-    ok: false,
-    reason: 'missing',
-  });
+  assert.equal(consumed?.phoneNumber, '+251911223344');
+  assert.equal(consumePendingRegistration(token), null);
 });
 
 test('Delete Account Captcha generation/validation and permanent local + server purge', () => {
@@ -415,6 +369,7 @@ test('Delete Account Captcha generation/validation and permanent local + server 
       telegramId: testTgId,
       displayName: 'Delete Runner',
       username: 'delete_runner',
+      phoneNumber: '+251911334455',
       photoUrl: null,
       age: 23,
       gender: 'Male',
@@ -500,31 +455,69 @@ test('TELEGRAM_BOT_TOKEN || BOT_TOKEN precedence and preview initDataUnsafe fall
   assert.throws(() => parseUnsafeTelegramWebAppInitData('', null));
 });
 
-test('expanded preset avatars keep original 4 IDs, add 10+ icons, and pass sanitization', () => {
+test('exact 18 Ethiopian coffee ceremony preset avatars pass sanitization, reject arbitrary SVGs, and keep HS Profile label', () => {
+  const expectedIds = [
+    'jebena_pour',
+    'sini_trio',
+    'green_buna_beans',
+    'roasted_buna',
+    'mitad_roaster',
+    'buna_smoke',
+    'rekebot_stand',
+    'kolo_bowl',
+    'chechebsa_flatbread',
+    'tena_adam_herb',
+    'abujedid_cloth',
+    'habesha_trim',
+    'coal_brazier',
+    'abol_round',
+    'tona_round',
+    'baraka_round',
+    'bolt_jebena',
+    'espresso_crema_swirl',
+  ];
+
+  assert.equal(PRESET_AVATARS.length, 18);
   const ids = new Set(PRESET_AVATARS.map((a) => a.id));
-  assert.ok(PRESET_AVATARS.length >= 14, `expected >= 14 avatars, got ${PRESET_AVATARS.length}`);
-  assert.equal(ids.size, PRESET_AVATARS.length);
-  for (const requiredId of [
-    'coffee',
-    'bolt',
-    'runner',
-    'star',
-    'sini',
-    'bean',
-    'flame',
-    'trophy',
-    'crown',
-    'lightning_runner',
-    'ethiopia',
-    'headphones',
-    'sneaker',
-    'shield',
-  ]) {
-    assert.ok(ids.has(requiredId), `missing preset avatar id: ${requiredId}`);
+  assert.equal(ids.size, 18);
+  for (const requiredId of expectedIds) {
+    assert.ok(ids.has(requiredId), `missing ceremony avatar id: ${requiredId}`);
   }
   for (const avatar of PRESET_AVATARS) {
+    assert.ok(avatar.label.trim().length > 0, `empty label for avatar: ${avatar.id}`);
+    assert.ok(avatar.dataUrl.startsWith('data:image/svg+xml,'), `invalid svg dataUrl for ${avatar.id}`);
     assert.equal(sanitizeAvatarOrPresetUrl(avatar.dataUrl), avatar.dataUrl);
   }
+  assert.equal(
+    sanitizeAvatarOrPresetUrl('data:image/svg+xml,<svg xmlns="http://www.w3.org/2000/svg"><script>alert(1)</script></svg>'),
+    null,
+  );
+
+  // Local and reload round-trip persistence for selected ceremony avatar
+  const storage = createMemoryStorage();
+  const chosen = PRESET_AVATARS[16]; // bolt_jebena
+  const created = createLocalUserRecord(
+    {
+      telegramId: '888444222',
+      displayName: 'Ceremony Tester',
+      username: 'ceremony_test',
+      photoUrl: chosen.dataUrl,
+      age: 26,
+      gender: 'Female',
+      country: 'Ethiopia',
+    },
+    storage,
+  );
+  saveSessionFromUserRecord(created, storage);
+  assert.equal(getLocalUserByTelegramId('888444222', storage)?.photoUrl, chosen.dataUrl);
+  assert.equal(getLocalSession(storage)?.photoUrl, chosen.dataUrl);
+
+  // Profile screen uses HS across all 8 locales while lobby keeps full High Score label
+  for (const code of ['en', 'am', 'es', 'fr', 'de', 'ru', 'zh', 'ar'] as const) {
+    assert.equal(TRANSLATIONS[code].highScoreShort, 'HS');
+    assert.ok(TRANSLATIONS[code].highScore.length > 0);
+  }
+  assert.equal(TRANSLATIONS.en.highScore, 'High Score');
 });
 
 test('buildTelegramInitialDisplayName trims first and last names cleanly', () => {
@@ -664,6 +657,7 @@ test('7-day name change cooldown is skipped on signup, enforced locally & server
       telegramId: testTgId,
       displayName: 'Server Initial',
       username: 'srv_init',
+      phoneNumber: '+251911770011',
       photoUrl: null,
       age: 25,
       gender: 'Female',
@@ -735,6 +729,275 @@ test('7-day name change cooldown is skipped on signup, enforced locally & server
   }
 });
 
+test('resetServerProfileAndScore resets all gameplay progress and upgrades while preserving account identity', () => {
+  const testTgId = '99001122334455';
+  const uid = `tg_${testTgId}`;
+  try {
+    const account = createServerUserAccount({
+      telegramId: testTgId,
+      displayName: 'Reset Hero',
+      username: 'reset_hero_1',
+      phoneNumber: '+251911223344',
+      passwordHash: 'salt:hash',
+      photoUrl: PRESET_AVATARS[0].dataUrl,
+      country: 'Ethiopia',
+      language: 'en',
+    });
 
+    saveServerProfile(uid, account.displayName, {
+      totalSini: 1250,
+      totalRekebots: 18,
+      bestScore: 9800,
+      bestDistance: 3200,
+      runsCompleted: 14,
+      selectedRunner: 'dawit',
+      unlockedRunners: ['abebe', 'selam', 'dawit'],
+      completedMissionIds: ['m1_distance'],
+      powerUpLevels: { buna_magnet: 3, jebena_boost: 2, teff_shield: 4 },
+      upgrades: { multiplierSiniTier: 4, surpriseBoxCadenceTier: 3 },
+      freeSurpriseBoxes: 5,
+      missionStats: {
+        totalDistance: 3200,
+        totalSini: 1250,
+        totalRekebots: 18,
+        totalPowerups: 12,
+        totalSlides: 22,
+        totalJumps: 40,
+        bestRunScore: 9800,
+      },
+    });
+    submitServerLeaderboardRun(uid, account.displayName, {
+      distance: 3200,
+      multiplier: 3,
+      sini: 100,
+      rekebots: 2,
+      powerups: 1,
+      characterId: 'dawit',
+    });
 
+    const reset = resetServerProfileAndScore(uid, account.displayName);
+    assert.equal(reset.totalSini, 0);
+    assert.equal(reset.totalRekebots, 0);
+    assert.equal(reset.bestScore, 0);
+    assert.equal(reset.bestDistance, 0);
+    assert.equal(reset.runsCompleted, 0);
+    assert.equal(reset.selectedRunner, 'abebe');
+    assert.deepEqual(reset.unlockedRunners, ['abebe']);
+    assert.deepEqual(reset.completedMissionIds, []);
+    assert.deepEqual(reset.powerUpLevels, { buna_magnet: 0, jebena_boost: 0, teff_shield: 0 });
+    assert.deepEqual(reset.upgrades, { multiplierSiniTier: 0, surpriseBoxCadenceTier: 0 });
+    assert.equal(reset.freeSurpriseBoxes, 0);
+    assert.equal(
+      listServerLeaderboard(10).some((entry) => entry.userId === uid),
+      false,
+    );
 
+    const preserved = findServerUserByTelegramId(testTgId);
+    assert.ok(preserved);
+    assert.equal(preserved.uid, uid);
+    assert.equal(preserved.username, 'reset_hero_1');
+    assert.equal(preserved.phoneNumber, '+251911223344');
+    assert.equal(preserved.passwordHash, 'salt:hash');
+    assert.equal(preserved.displayName, 'Reset Hero');
+    assert.equal(preserved.photoUrl, PRESET_AVATARS[0].dataUrl);
+  } finally {
+    deleteServerAccountCompletely(testTgId, uid);
+  }
+});
+
+test('resetProgressProfile preserves local state on server failure and clears only progress caches on 200 ok', async () => {
+  const prevStorage = Object.getOwnPropertyDescriptor(globalThis, 'localStorage');
+  const prevFetch = globalThis.fetch;
+  const mem = new Map<string, string>();
+  const fakeStorage = {
+    getItem: (k: string) => mem.get(k) ?? null,
+    setItem: (k: string, v: string) => {
+      mem.set(k, v);
+    },
+    removeItem: (k: string) => {
+      mem.delete(k);
+    },
+    clear: () => mem.clear(),
+    key: () => null,
+    get length() {
+      return mem.size;
+    },
+  } as Storage;
+
+  Object.defineProperty(globalThis, 'localStorage', {
+    value: fakeStorage,
+    configurable: true,
+    writable: true,
+  });
+
+  try {
+    mem.set('buna_bolt_profile_v1', JSON.stringify({ uid: 'tg_777', displayName: 'Tester', totalSini: 500, bestScore: 2200, runsCompleted: 3 }));
+    mem.set('buna_bolt_pending_profile_v1', JSON.stringify({ uid: 'tg_777' }));
+    mem.set('buna_bolt_pending_runs_v1', JSON.stringify([{ uid: 'tg_777' }]));
+    mem.set('buna_bolt_leaderboard_cache_v1', JSON.stringify({ weekStartMs: 1, entries: [{ score: 2200 }] }));
+    mem.set(SESSION_STORAGE_KEY, JSON.stringify({ uid: 'tg_777', displayName: 'Tester' }));
+    mem.set(USERS_STORAGE_KEY, JSON.stringify({ '777': { uid: 'tg_777' } }));
+    mem.set('buna_bolt_lang', 'am');
+    mem.set('buna_bolt_music_volume', '0.7');
+
+    // 1. Server returns 401 -> ResetProgressError with status/code, local state untouched!
+    globalThis.fetch = (async () =>
+      new Response(JSON.stringify({ ok: false, code: 'NOT_SIGNED_IN', error: 'Not signed in with Telegram' }), {
+        status: 401,
+        headers: { 'Content-Type': 'application/json' },
+      })) as typeof fetch;
+
+    await assert.rejects(
+      () => resetProgressProfile('tg_777', 'Tester'),
+      (err: unknown) => {
+        assert.ok(err instanceof ResetProgressError);
+        assert.equal(err.status, 401);
+        assert.equal(err.code, 'NOT_SIGNED_IN');
+        return true;
+      },
+    );
+    assert.equal(JSON.parse(mem.get('buna_bolt_profile_v1')!).totalSini, 500);
+    assert.ok(mem.has('buna_bolt_pending_profile_v1'));
+    assert.ok(mem.has('buna_bolt_leaderboard_cache_v1'));
+
+    // 2. Server returns 200 { ok: true, profile } -> progress caches cleared, auth & prefs preserved!
+    globalThis.fetch = (async () =>
+      new Response(
+        JSON.stringify({
+          ok: true,
+          profile: {
+            uid: 'tg_777',
+            displayName: 'Tester',
+            totalSini: 0,
+            totalRekebots: 0,
+            bestScore: 0,
+            bestDistance: 0,
+            runsCompleted: 0,
+            selectedRunner: 'abebe',
+            unlockedRunners: ['abebe'],
+            completedMissionIds: [],
+            missionStats: {
+              totalDistance: 0,
+              totalSini: 0,
+              totalRekebots: 0,
+              totalPowerups: 0,
+              totalSlides: 0,
+              totalJumps: 0,
+              bestRunScore: 0,
+            },
+            powerUpLevels: { buna_magnet: 0, jebena_boost: 0, teff_shield: 0 },
+            upgrades: { multiplierSiniTier: 0, surpriseBoxCadenceTier: 0 },
+            freeSurpriseBoxes: 0,
+          },
+        }),
+        { status: 200, headers: { 'Content-Type': 'application/json' } },
+      )) as typeof fetch;
+
+    const fresh = await resetProgressProfile('tg_777', 'Tester');
+    assert.equal(fresh.totalSini, 0);
+    assert.equal(fresh.bestScore, 0);
+    assert.deepEqual(fresh.upgrades, { multiplierSiniTier: 0, surpriseBoxCadenceTier: 0 });
+    assert.equal(JSON.parse(mem.get('buna_bolt_profile_v1')!).bestScore, 0);
+    assert.equal(mem.has('buna_bolt_pending_profile_v1'), false);
+    assert.equal(mem.has('buna_bolt_pending_runs_v1'), false);
+    assert.equal(mem.has('buna_bolt_leaderboard_cache_v1'), false);
+    assert.ok(mem.has(SESSION_STORAGE_KEY));
+    assert.ok(mem.has(USERS_STORAGE_KEY));
+    assert.equal(mem.get('buna_bolt_lang'), 'am');
+    assert.equal(mem.get('buna_bolt_music_volume'), '0.7');
+  } finally {
+    globalThis.fetch = prevFetch;
+    if (prevStorage) {
+      Object.defineProperty(globalThis, 'localStorage', prevStorage);
+    } else {
+      delete (globalThis as { localStorage?: Storage }).localStorage;
+    }
+  }
+});
+
+test('DB profile persistence: Sign-Up, Profile Update, Sign-Out/Sign-In round-trip, and scrypt hash continuity', async () => {
+  const testTgId = 'test_persist_roundtrip_991';
+  const testUid = `tg_${testTgId}`;
+  const storePath = path.resolve('.data/buna-bolt-store.json');
+  deleteServerAccountCompletely(testTgId, testUid);
+
+  try {
+    const pwHash = await hashPasswordScrypt('BoltPass99');
+    const created = createServerUserAccount({
+      telegramId: testTgId,
+      displayName: 'Abel Test',
+      username: '  Abel_Test  ',
+      phoneNumber: '+251911991100',
+      passwordHash: pwHash,
+      photoUrl: null,
+      language: 'am',
+    });
+    assert.equal(created.username, 'abel_test');
+    assert.equal(created.phoneNumber, '+251911991100');
+    assert.match(created.passwordHash ?? '', /^[0-9a-f]{32}:[0-9a-f]{128}$/);
+
+    const updated = updateServerUserAccount({
+      telegramId: testTgId,
+      displayName: 'Abel Runner',
+      photoUrl: PRESET_AVATARS[4].dataUrl,
+      age: 27,
+      gender: 'Male',
+      country: 'Ethiopia',
+      language: 'es',
+    });
+    assert.equal(updated.displayName, 'Abel Runner');
+    assert.equal(updated.passwordHash, pwHash);
+
+    saveServerProfile(testUid, 'Abel Runner', {
+      totalSini: 420,
+      totalRekebots: 7,
+      bestScore: 15800,
+      bestDistance: 3400,
+      runsCompleted: 6,
+      selectedRunner: 'selam',
+      unlockedRunners: ['abebe', 'selam'],
+      upgrades: { multiplierSiniTier: 2, surpriseBoxCadenceTier: 1 },
+    });
+
+    // Confirm atomic write actually landed on disk
+    assert.ok(fs.existsSync(storePath));
+    const disk = JSON.parse(fs.readFileSync(storePath, 'utf8')) as {
+      users?: Record<string, { username?: string; phoneNumber?: string; passwordHash?: string; displayName?: string; language?: string }>;
+      profiles?: Record<string, { bestScore?: number; totalSini?: number; upgrades?: { multiplierSiniTier?: number; surpriseBoxCadenceTier?: number } }>;
+    };
+    assert.equal(disk.users?.[testTgId]?.username, 'abel_test');
+    assert.equal(disk.users?.[testTgId]?.phoneNumber, '+251911991100');
+    assert.equal(disk.users?.[testTgId]?.passwordHash, pwHash);
+    assert.equal(disk.users?.[testTgId]?.displayName, 'Abel Runner');
+    assert.equal(disk.users?.[testTgId]?.language, 'es');
+    assert.equal(disk.profiles?.[testUid]?.bestScore, 15800);
+    assert.equal(disk.profiles?.[testUid]?.totalSini, 420);
+    assert.deepEqual(disk.profiles?.[testUid]?.upgrades, {
+      multiplierSiniTier: 2,
+      surpriseBoxCadenceTier: 1,
+    });
+
+    // Simulate Sign-In lookup by normalized username + password verification
+    const found = findServerUserByUsername('ABEL_TEST');
+    assert.ok(found?.passwordHash);
+    assert.equal(await verifyPasswordScrypt('BoltPass99', found.passwordHash), true);
+    assert.equal(await verifyPasswordScrypt('WrongPass1', found.passwordHash), false);
+
+    const hydrated = getOrInitServerProfile(found.uid, found.displayName);
+    assert.equal(hydrated.bestScore, 15800);
+    assert.equal(hydrated.totalSini, 420);
+    assert.equal(hydrated.selectedRunner, 'selam');
+    assert.deepEqual(hydrated.upgrades, { multiplierSiniTier: 2, surpriseBoxCadenceTier: 1 });
+  } finally {
+    deleteServerAccountCompletely(testTgId, testUid);
+  }
+});
+
+test('authWrongPassword uses exact English copy and is populated across all 8 languages', () => {
+  assert.equal(TRANSLATIONS.en.authWrongPassword, 'Wrong password, try again!');
+  const locales = ['en', 'am', 'es', 'fr', 'de', 'ru', 'zh', 'ar'] as const;
+  for (const loc of locales) {
+    assert.equal(typeof TRANSLATIONS[loc].authWrongPassword, 'string');
+    assert.ok(TRANSLATIONS[loc].authWrongPassword.trim().length > 0, `${loc} missing authWrongPassword`);
+  }
+});

@@ -10,6 +10,7 @@ export const PHONE_COUNTRY_TEMPLATES: readonly PhoneCountryTemplate[] = COUNTRY_
 export const DEFAULT_PHONE_COUNTRY_ISO = 'ET';
 
 export const PHONE_AUTH_ERRORS = {
+  REQUIRED: 'Please enter your phone number.',
   INVALID_FORMAT: 'Please enter a valid phone number for the selected country.',
   NO_ACCOUNT: 'No account found with this phone number. Please Sign-Up.',
   DUPLICATE_ACCOUNT: 'An account already exists with this phone number.',
@@ -203,3 +204,54 @@ export function findCountryTemplateForE164(e164: string): PhoneCountryTemplate |
   );
   return sorted.find((tpl) => bare.startsWith(tpl.dialCode)) ?? null;
 }
+
+/**
+ * Normalizes raw phone input into strict E.164 format (+ followed by 8–15 digits).
+ * Defaults to Ethiopia (+251) and converts local 09XXXXXXXX / 07XXXXXXXX numbers.
+ */
+export function normalizePhoneToE164(
+  rawPhone: unknown,
+  defaultDialCode = '+251',
+): string | null {
+  if (typeof rawPhone !== 'string') return null;
+  let cleaned = rawPhone.trim();
+  if (!cleaned) return null;
+
+  cleaned = cleaned.replace(/[\s\-().]/g, '');
+  if (!cleaned) return null;
+
+  if (cleaned.startsWith('00')) {
+    cleaned = `+${cleaned.slice(2)}`;
+  }
+
+  let candidate: string;
+  if (cleaned.startsWith('+')) {
+    const digitsOnly = cleaned.slice(1).replace(/\D/g, '');
+    candidate = `+${digitsOnly}`;
+  } else {
+    const digitsOnly = cleaned.replace(/\D/g, '');
+    if (!digitsOnly) return null;
+
+    const dialDigits = defaultDialCode.replace(/\D/g, '') || '251';
+
+    if (/^0[79]\d{8}$/.test(digitsOnly)) {
+      candidate = `+251${digitsOnly.slice(1)}`;
+    } else if (dialDigits === '251' && /^[79]\d{8}$/.test(digitsOnly)) {
+      candidate = `+251${digitsOnly}`;
+    } else if (digitsOnly.startsWith(dialDigits) && digitsOnly.length >= 9 && digitsOnly.length <= 15) {
+      candidate = `+${digitsOnly}`;
+    } else if (digitsOnly.startsWith('0')) {
+      candidate = `+${dialDigits}${digitsOnly.slice(1)}`;
+    } else if (digitsOnly.length >= 8 && digitsOnly.length <= 15) {
+      candidate = `+${digitsOnly}`;
+    } else {
+      return null;
+    }
+  }
+
+  if (!/^\+[1-9]\d{7,14}$/.test(candidate)) {
+    return null;
+  }
+  return candidate;
+}
+

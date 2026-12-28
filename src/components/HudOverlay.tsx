@@ -1,5 +1,5 @@
 import React from 'react';
-import { CheckCircle2, Pause } from 'lucide-react';
+import { CheckCircle2, Gift, Pause } from 'lucide-react';
 import { buildHudDrainBars, MAX_ACTIVE_POWERUPS } from '../game/rules';
 import type { ActivePowerUpSlot, PowerUpType, RunStats } from '../game/types';
 import { PowerUpSvgIcon, SiniSvgIcon } from './BunaIcons';
@@ -134,6 +134,15 @@ export function HudOverlay({
                   </span>
                 </span>
               </div>
+              {(stats.surpriseBoxesCollected ?? 0) > 0 && (
+                <div
+                  data-testid="hud-surprise-boxes"
+                  className="bg-[#231208]/90 border border-[#fbbf24]/70 rounded-lg px-2 py-1 flex items-center gap-1 shadow text-xs font-bold tabular-nums text-[#fde047] leading-none"
+                >
+                  <Gift className="w-3.5 h-3.5 shrink-0" />
+                  <span>{stats.surpriseBoxesCollected}</span>
+                </div>
+              )}
             </div>
           </div>
 
