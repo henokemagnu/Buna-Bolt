@@ -1,9 +1,9 @@
 import React, { useEffect, useRef, useState } from 'react';
-import { Check, ChevronDown, Copy, ExternalLink, Globe, Lock } from 'lucide-react';
-import { LANGUAGE_OPTIONS, type LanguageCode } from '../game/i18n';
+import { Check, Copy, ExternalLink, Lock } from 'lucide-react';
 import { TELEGRAM_BOT_URL } from '../services/profileHelpers';
 import { BunaBoltAppIcon, SiniSvgIcon } from './BunaIcons';
 import { useLanguage } from './LanguageContext';
+import { LanguageFlagDropdown } from './LanguageFlagDropdown';
 
 export function TelegramOnlyGate() {
   const { language, languageMeta, t, setLanguage } = useLanguage();
@@ -65,35 +65,15 @@ export function TelegramOnlyGate() {
             </span>
           </div>
 
-          <div className="relative min-w-0 shrink">
-            <label htmlFor="buna-gate-language" className="sr-only">
-              {t.languageLabel}
-            </label>
-            <div className="relative flex items-center">
-              <Globe
-                aria-hidden="true"
-                className="pointer-events-none absolute left-2 w-3.5 h-3.5 text-[#fcd34d]"
-              />
-              <select
-                id="buna-gate-language"
-                data-testid="telegram-gate-language-select"
-                aria-label={t.languageLabel}
-                value={language}
-                onChange={(e) => setLanguage(e.target.value as LanguageCode)}
-                className="h-10 min-h-[40px] w-full max-w-[116px] sm:max-w-[132px] rounded-xl bg-[#1a0d05] hover:bg-[#32190b] border border-[#78350f] focus:border-[#f59e0b] focus:outline-none pl-6 sm:pl-7 pr-5 sm:pr-6 text-[11px] sm:text-xs font-bold text-[#fde68a] cursor-pointer appearance-none"
-              >
-                {LANGUAGE_OPTIONS.map((opt) => (
-                  <option key={opt.code} value={opt.code} className="bg-[#1a0d05] text-[#fff8eb]">
-                    {opt.flag} {opt.label}
-                  </option>
-                ))}
-              </select>
-              <ChevronDown
-                aria-hidden="true"
-                className="pointer-events-none absolute right-1.5 w-3.5 h-3.5 text-[#fde68a]/70"
-              />
-            </div>
-          </div>
+          <LanguageFlagDropdown
+            id="buna-gate-language"
+            testId="telegram-gate-language-select"
+            ariaLabel={t.languageLabel}
+            value={language}
+            onChange={(code) => setLanguage(code)}
+            variant="compact"
+            placement="bottom"
+          />
         </div>
 
         {/* Central lock + Buna Bolt emblem */}

@@ -4,10 +4,8 @@ import {
   ArrowLeft,
   Camera,
   CheckCircle2,
-  ChevronDown,
   Eye,
   EyeOff,
-  Globe,
   KeyRound,
   Loader2,
   LogIn,
@@ -15,6 +13,7 @@ import {
   X,
 } from 'lucide-react';
 import { LANGUAGE_OPTIONS, type LanguageCode } from '../game/i18n';
+import { LanguageFlagDropdown } from './LanguageFlagDropdown';
 import type { PlayerProfile } from '../game/types';
 import { processAvatarUploadFile } from '../services/avatarUpload';
 import {
@@ -912,34 +911,16 @@ export function OnboardingAuthModal({ onAuthenticated }: OnboardingAuthModalProp
                 </span>
               </div>
 
-              <div className="relative flex items-center shrink-0 rounded-xl bg-[#1a0d05] hover:bg-[#32190b] border border-[#78350f] focus-within:border-[#f59e0b] px-2.5 py-1.5 min-h-[38px] sm:min-h-[40px] leading-none">
-                <label htmlFor="buna-auth-language" className="sr-only">
-                  {t.languageLabel}
-                </label>
-                <Globe
-                  aria-hidden="true"
-                  className="pointer-events-none w-3.5 h-3.5 text-[#fcd34d] shrink-0 mr-1"
-                />
-                <select
-                  id="buna-auth-language"
-                  data-testid="auth-language-select"
-                  aria-label={t.languageLabel}
-                  disabled={isBusy}
-                  value={language}
-                  onChange={(e) => handleLanguageChange(e.target.value as LanguageCode)}
-                  className="bg-transparent text-xs font-bold text-[#fde68a] leading-none focus:outline-none cursor-pointer appearance-none pr-4 max-w-[82px] sm:max-w-[98px] truncate"
-                >
-                  {LANGUAGE_OPTIONS.map((opt) => (
-                    <option key={opt.code} value={opt.code} className="bg-[#1a0d05] text-[#fff8eb]">
-                      {opt.flag} {opt.label}
-                    </option>
-                  ))}
-                </select>
-                <ChevronDown
-                  aria-hidden="true"
-                  className="pointer-events-none w-3.5 h-3.5 text-[#fde68a]/70 shrink-0 -ml-3.5"
-                />
-              </div>
+              <LanguageFlagDropdown
+                id="buna-auth-language"
+                testId="auth-language-select"
+                ariaLabel={t.languageLabel}
+                disabled={isBusy}
+                value={language}
+                onChange={(code) => handleLanguageChange(code)}
+                variant="compact"
+                placement="bottom"
+              />
             </div>
 
             {step === 'auth' ? (
@@ -1796,19 +1777,15 @@ export function OnboardingAuthModal({ onAuthenticated }: OnboardingAuthModalProp
                     >
                       {t.languageLabel}
                     </label>
-                    <select
+                    <LanguageFlagDropdown
                       id="buna-profile-language"
-                      data-testid="auth-profile-language-select"
+                      testId="auth-profile-language-select"
+                      ariaLabel={t.languageLabel}
                       value={language}
-                      onChange={(e) => handleLanguageChange(e.target.value as LanguageCode)}
-                      className="w-full min-h-[44px] rounded-xl bg-[#1a0d05] border border-[#78350f] focus:border-[#f59e0b] focus:outline-none px-2.5 text-xs font-bold text-[#fff8eb] cursor-pointer"
-                    >
-                      {LANGUAGE_OPTIONS.map((opt) => (
-                        <option key={opt.code} value={opt.code} className="bg-[#1a0d05] text-[#fff8eb]">
-                          {opt.flag} {opt.label}
-                        </option>
-                      ))}
-                    </select>
+                      onChange={(code) => handleLanguageChange(code)}
+                      variant="field"
+                      placement="top"
+                    />
                   </div>
                 </div>
 
