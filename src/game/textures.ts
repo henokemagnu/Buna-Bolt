@@ -1,4 +1,9 @@
 import * as THREE from 'three';
+import {
+  createBurlapPbrTextures,
+  disposeBurlapPbrTextures,
+  type BurlapPbrTextures,
+} from './burlapTextures';
 
 export interface WorldTextures {
   roadMap: THREE.CanvasTexture;
@@ -56,6 +61,7 @@ export interface WorldTextures {
     THREE.CanvasTexture,
   ];
   wovenArchCoilBump: THREE.CanvasTexture;
+  burlap: BurlapPbrTextures;
 }
 
 export function createWorldTextures(maxAnisotropy: number, textureScale = 1): WorldTextures {
@@ -1868,6 +1874,8 @@ export function createWorldTextures(maxAnisotropy: number, textureScale = 1): Wo
     THREE.CanvasTexture,
   ] = [wovenArchMap0, wovenArchMap1, wovenArchMap2, wovenArchMap3];
 
+  const burlap = createBurlapPbrTextures(makeCanvas, tuneTex);
+
   return {
     roadMap,
     roadBump,
@@ -1914,5 +1922,28 @@ export function createWorldTextures(maxAnisotropy: number, textureScale = 1): Wo
     wovenArchMaps,
     wovenArchMedallionMaps,
     wovenArchCoilBump,
+    burlap,
   };
+}
+
+export function disposeWorldTextures(textures: WorldTextures): void {
+  const seen = new Set<THREE.Texture>();
+  const disposeTex = (tex: THREE.Texture) => {
+    if (seen.has(tex)) return;
+    seen.add(tex);
+    tex.dispose();
+  };
+
+  disposeBurlapPbrTextures(textures.burlap);
+
+  for (const [key, value] of Object.entries(textures)) {
+    if (key === 'burlap') continue;
+    if (Array.isArray(value)) {
+      for (const item of value) {
+        if (item instanceof THREE.Texture) disposeTex(item);
+      }
+    } else if (value instanceof THREE.Texture) {
+      disposeTex(value);
+    }
+  }
 }

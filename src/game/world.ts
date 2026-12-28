@@ -5,6 +5,7 @@ import {
   animateChasingAuntieRig,
   animateRunnerRig,
   applySiniMeshMultiplier,
+  applyStackedBurlapVariant,
   createAcaciaTree,
   createAddisBuilding,
   createAddisCityBus,
@@ -23,6 +24,7 @@ import {
   createRunnerRig,
   createSiniMesh,
   createSurpriseBoxMesh,
+  disposeStackedBurlapCache,
   type ChasingAuntieRig,
   type RunnerRig,
 } from './models';
@@ -87,7 +89,7 @@ import {
   AdaptiveFpsWatchdog,
   detectDevicePerformanceProfile,
 } from './performance';
-import { createWorldTextures, type WorldTextures } from './textures';
+import { createWorldTextures, disposeWorldTextures, type WorldTextures } from './textures';
 import {
   RUNNER_CHARACTERS,
   type CollectibleKind,
@@ -939,6 +941,7 @@ export function mountBunaWorld(
   const powerUpPools = new Map<PowerUpType, THREE.Group[]>();
 
   let wovenArchVariantCursor = 0;
+  let burlapVariantCursor = 0;
 
   function acquireObstacleMesh(kind: ObstacleKind): THREE.Group {
     const pool = obstaclePools.get(kind);
@@ -951,12 +954,22 @@ export function mountBunaWorld(
           applyVariant(wovenArchVariantCursor);
         }
         wovenArchVariantCursor = (wovenArchVariantCursor + 1) % 4;
+      } else if (kind === 'stacked_burlap') {
+        applyStackedBurlapVariant(reused, burlapVariantCursor);
+        burlapVariantCursor = (burlapVariantCursor + 1) % 4;
       }
       return reused;
     }
-    const variant = kind === 'woven_arch' ? wovenArchVariantCursor : 0;
+    const variant =
+      kind === 'woven_arch'
+        ? wovenArchVariantCursor
+        : kind === 'stacked_burlap'
+          ? burlapVariantCursor
+          : 0;
     if (kind === 'woven_arch') {
       wovenArchVariantCursor = (wovenArchVariantCursor + 1) % 4;
+    } else if (kind === 'stacked_burlap') {
+      burlapVariantCursor = (burlapVariantCursor + 1) % 4;
     }
     const created = createObstacleMesh(kind, textures, variant);
     if (kind === 'woven_arch') {
@@ -2777,6 +2790,14 @@ export function mountBunaWorld(
       window.removeEventListener('pointerdown', onWindowPointerDown);
       window.removeEventListener('pointerup', onWindowPointerUp);
       window.removeEventListener('pointermove', onWindowPointerMove);
+      clearDynamicEntities();
+      obstaclePools.clear();
+      disposeStackedBurlapCache(textures);
+      disposeWorldTextures(textures);
+      if (scene.environment) {
+        scene.environment.dispose();
+        scene.environment = null;
+      }
       renderer.dispose();
     },
   };

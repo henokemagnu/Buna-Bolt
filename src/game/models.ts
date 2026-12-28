@@ -8,6 +8,13 @@ import type {
 } from './types';
 import type { AuntieMood, BajajCrashScenario } from './rules';
 import type { WorldTextures } from './textures';
+import {
+  applyStackedBurlapVariant,
+  createStackedBurlapObstacle,
+  disposeStackedBurlapCache,
+} from './burlapModel';
+
+export { applyStackedBurlapVariant, disposeStackedBurlapCache };
 
 export interface ArticulatedFingerRig {
   mcp: THREE.Group;
@@ -4282,39 +4289,7 @@ export function createObstacleMesh(
       }
     };
   } else if (kind === 'stacked_burlap') {
-    // Tall obstacle (switch lane)
-    const palletMat = new THREE.MeshStandardMaterial({ color: 0x78350f, roughness: 0.85 });
-    const burlapMat = new THREE.MeshStandardMaterial({ color: 0xc29b61, roughness: 0.92 });
-    const stripeMat = new THREE.MeshStandardMaterial({ color: 0x15803d, roughness: 0.8 });
-
-    const pallet = new THREE.Mesh(new THREE.BoxGeometry(1.8, 0.18, 1.3), palletMat);
-    pallet.position.y = 0.09;
-    group.add(pallet);
-
-    const positions: [number, number, number][] = [
-      [-0.44, 0.52, -0.22],
-      [0.44, 0.52, -0.22],
-      [-0.44, 0.52, 0.28],
-      [0.44, 0.52, 0.28],
-      [0, 1.15, 0],
-      [0, 1.75, 0],
-    ];
-    positions.forEach(([sx, sy, sz], i) => {
-      const sack = new THREE.Mesh(new THREE.BoxGeometry(0.84, 0.58, 0.72), burlapMat);
-      sack.position.set(sx, sy, sz);
-      sack.rotation.y = i % 2 === 0 ? 0.06 : -0.06;
-      sack.castShadow = true;
-      group.add(sack);
-    });
-
-    const mark = new THREE.Mesh(new THREE.BoxGeometry(0.86, 0.12, 0.74), stripeMat);
-    mark.position.set(0, 1.75, 0);
-    group.add(mark);
-
-    const shadow = new THREE.Mesh(new THREE.CircleGeometry(1.1, 16), shadowMat);
-    shadow.rotation.x = -Math.PI / 2;
-    shadow.position.y = 0.02;
-    group.add(shadow);
+    return createStackedBurlapObstacle(textures, archVariant);
   } else {
     // bajaj_parked: Detailed blue & black Bajaj RE 3-wheeler matching the reference photo (facing +Z toward player)
     const bluePaintMat = new THREE.MeshPhysicalMaterial({
