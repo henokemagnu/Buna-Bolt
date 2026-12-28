@@ -1333,7 +1333,7 @@ const POWERUPS_CONFIG: readonly {
     type: 'jebena_boost',
     name: 'Jebena Nitro',
     amharic: 'ጀበና ናይትሮ',
-    tagline: 'Invincible rocket propulsion smashing through obstacles',
+    tagline: 'Invincible transparent sprint phasing through obstacles',
   },
   {
     type: 'teff_shield',

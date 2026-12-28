@@ -220,7 +220,7 @@ export const POWERUP_LABELS: Record<PowerUpType, { title: string; subtitle: stri
   },
   jebena_boost: {
     title: 'Jebena Nitro',
-    subtitle: 'Blazing sprint + obstacle smash',
+    subtitle: 'Blazing sprint + phase through obstacles',
   },
   teff_shield: {
     title: 'Gasha Shield',

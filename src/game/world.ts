@@ -2157,12 +2157,10 @@ export function mountBunaWorld(
                   break;
                 }
               } else if (hasActivePowerUp(powerUpStack, 'jebena_boost')) {
-                // Smash obstacle cleanly during Jebena Nitro!
+                // Translucent Jebena Nitro ghosts straight through obstacles intact!
                 obs.smashed = true;
-                obs.mesh.visible = false;
-                trauma = 0.45;
-                emitParticles(obs.mesh.position.x, 1.0, obs.z, 0xf97316, 16);
-                audioManager.playShieldBounce();
+                obs.mesh.visible = true;
+                emitParticles(physics.x, Math.max(0.8, physics.y + 0.6), 0, 0xf97316, 5);
               } else if (hasActivePowerUp(powerUpStack, 'teff_shield')) {
                 // Absorb 1 collision with Gasha Shield cleanly while keeping the obstacle visible
                 obs.smashed = true;
