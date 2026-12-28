@@ -372,3 +372,24 @@
     animation: modalBackdropOut 500ms linear forwards;
   }
 }
+
+@keyframes saveMeUrgentGlow {
+  0%, 100% {
+    box-shadow: 0 0 12px rgba(239, 68, 68, 0.72), 0 0 24px rgba(245, 158, 11, 0.45);
+  }
+  50% {
+    box-shadow: 0 0 18px rgba(248, 113, 113, 0.95), 0 0 32px rgba(239, 68, 68, 0.65);
+  }
+}
+
+.animate-saveme-urgent {
+  animation: saveMeUrgentGlow 360ms ease-in-out infinite;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .animate-saveme-urgent {
+    animation: none;
+    box-shadow: 0 0 14px rgba(239, 68, 68, 0.75);
+  }
+}
+

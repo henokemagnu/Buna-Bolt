@@ -1,4 +1,4 @@
-export type GameState = 'title' | 'playing' | 'paused' | 'collision' | 'gameover';
+export type GameState = 'title' | 'playing' | 'paused' | 'collision' | 'saveme' | 'gameover';
 
 export type LaneIndex = 0 | 1 | 2;
 
@@ -118,6 +118,8 @@ export interface RunStats {
   activePowerUps?: ActivePowerUpSlot[];
   hasShield: boolean;
   funnyQuip: string | null;
+  revivesUsed?: number;
+  rekebotsSpentInRun?: number;
 }
 
 export interface MissionStats {

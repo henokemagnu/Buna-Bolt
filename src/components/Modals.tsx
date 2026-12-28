@@ -219,6 +219,180 @@ export function ResumeCountdownOverlay({ count }: ResumeCountdownOverlayProps) {
   );
 }
 
+interface SaveMeModalProps {
+  cost: number;
+  availableRekebots: number;
+  revivesUsed: number;
+  maxRevives: number;
+  countdownSeconds: number;
+  onSaveMe: () => void;
+  onSkip: () => void;
+}
+
+export function SaveMeModal({
+  cost,
+  availableRekebots,
+  revivesUsed,
+  maxRevives,
+  countdownSeconds,
+  onSaveMe,
+  onSkip,
+}: SaveMeModalProps) {
+  const { t, languageMeta } = useLanguage();
+  const isRtl = languageMeta.dir === 'rtl';
+  const totalMs = Math.max(1000, Math.round(countdownSeconds * 1000));
+  const [remainingMs, setRemainingMs] = useState(totalMs);
+  const doneRef = useRef(false);
+  const onSkipRef = useRef(onSkip);
+  onSkipRef.current = onSkip;
+
+  const canAfford = availableRekebots >= cost && revivesUsed < maxRevives;
+  const reviveSlotNumber = Math.min(maxRevives, revivesUsed + 1);
+  const progressRatio = Math.max(0, Math.min(1, remainingMs / totalMs));
+  const isUrgent = remainingMs <= 1000;
+  const secondsDisplay = Math.max(0, Math.ceil(remainingMs / 1000));
+
+  useEffect(() => {
+    doneRef.current = false;
+    setRemainingMs(totalMs);
+    const startTime = performance.now();
+    let rafId = 0;
+
+    const step = (now: number) => {
+      if (doneRef.current) return;
+      const elapsed = now - startTime;
+      const nextRemaining = Math.max(0, totalMs - elapsed);
+      setRemainingMs(nextRemaining);
+      if (nextRemaining <= 0) {
+        doneRef.current = true;
+        onSkipRef.current();
+        return;
+      }
+      rafId = requestAnimationFrame(step);
+    };
+
+    rafId = requestAnimationFrame(step);
+    return () => {
+      cancelAnimationFrame(rafId);
+    };
+  }, [totalMs]);
+
+  const handleConfirm = () => {
+    if (!canAfford || doneRef.current) return;
+    doneRef.current = true;
+    onSaveMe();
+  };
+
+  const handleSkip = () => {
+    if (doneRef.current) return;
+    doneRef.current = true;
+    onSkip();
+  };
+
+  return (
+    <div
+      data-testid="saveme-overlay"
+      className="absolute inset-0 z-30 flex items-center justify-center bg-black/65 p-4"
+    >
+      <div
+        role="dialog"
+        aria-modal="true"
+        aria-label={t.saveMeTitle}
+        dir={languageMeta.dir}
+        data-testid="saveme-modal"
+        className={`relative w-full max-w-sm rounded-3xl bg-[#261409] border-2 p-6 shadow-2xl transition-colors duration-200 ${
+          isUrgent ? 'border-[#ef4444]' : 'border-[#f59e0b]'
+        }`}
+      >
+        <button
+          type="button"
+          onClick={handleSkip}
+          aria-label={t.saveMeSkip}
+          data-testid="saveme-close-btn"
+          className={`absolute top-4 ${isRtl ? 'left-4' : 'right-4'} w-9 h-9 rounded-full bg-[#1a0d05] border border-[#92400e]/70 text-[#fde68a]/80 hover:text-[#fff8eb] hover:border-[#f59e0b] flex items-center justify-center transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#f59e0b]`}
+        >
+          <X className="w-4 h-4" />
+        </button>
+
+        <div className="text-center mb-4">
+          <h2 className="font-laser uppercase text-3xl text-[#fde047] tracking-wider">
+            {t.saveMeTitle}
+          </h2>
+          <p className="mt-1 text-xs font-semibold text-[#fde68a]/80 tabular-nums">
+            {formatText(t.saveMeSubtitle, { used: reviveSlotNumber, max: maxRevives })}
+          </p>
+        </div>
+
+        {/* Smooth GPU-composited countdown bar with urgent final-second glow */}
+        <div className="mb-5">
+          <div className="flex items-center justify-between text-[11px] font-bold mb-1.5 tabular-nums">
+            <span className="inline-flex items-center gap-1 text-[#fde68a]/85">
+              <RekebotSvgIcon className="w-3.5 h-3.5 shrink-0" />
+              <span>{formatText(t.saveMeBalance, { count: availableRekebots })}</span>
+            </span>
+            <span
+              data-testid="saveme-countdown-text"
+              className={isUrgent ? 'text-[#f87171]' : 'text-[#fde047]'}
+            >
+              {secondsDisplay}s
+            </span>
+          </div>
+          <div
+            className={`h-3 w-full rounded-full bg-[#1a0d05] border overflow-hidden p-0.5 transition-colors duration-200 ${
+              isUrgent ? 'border-[#ef4444]/85 animate-saveme-urgent' : 'border-[#92400e]/80'
+            }`}
+          >
+            <div
+              data-testid="saveme-countdown-bar"
+              className={`h-full w-full rounded-full transition-colors duration-200 ${
+                isUrgent
+                  ? 'bg-gradient-to-r from-[#ef4444] via-[#f87171] to-[#f59e0b]'
+                  : 'bg-gradient-to-r from-[#d97706] via-[#f59e0b] to-[#fde047]'
+              }`}
+              style={{
+                transform: `scaleX(${progressRatio})`,
+                transformOrigin: isRtl ? 'right center' : 'left center',
+                willChange: 'transform',
+              }}
+            />
+          </div>
+        </div>
+
+        {/* Primary Save Me! action (NO buy/shop/top-up offers when unaffordable) */}
+        <div className="space-y-2.5">
+          <button
+            type="button"
+            disabled={!canAfford}
+            onClick={handleConfirm}
+            data-testid="saveme-confirm-btn"
+            className={
+              canAfford
+                ? 'w-full min-h-[52px] px-5 py-3 rounded-2xl bg-gradient-to-b from-[#fde047] via-[#f59e0b] to-[#d97706] border border-[#fef08a] text-[#1a0d05] font-extrabold text-base shadow-[0_6px_20px_rgba(245,158,11,0.35)] hover:brightness-105 active:scale-[0.98] transition-all flex items-center justify-center gap-2.5 whitespace-nowrap focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#fde047] cursor-pointer'
+                : 'w-full min-h-[52px] px-4 py-3 rounded-2xl bg-[#1a0d05] border border-[#78350f]/80 text-[#d6bfa3]/65 font-bold text-sm flex items-center justify-center gap-2 cursor-not-allowed'
+            }
+          >
+            <RekebotSvgIcon className={`w-5 h-5 shrink-0 ${canAfford ? '' : 'opacity-50'}`} />
+            <span className="tabular-nums">
+              {canAfford
+                ? `${formatText(t.saveMeBtn, { cost })} · ${reviveSlotNumber}/${maxRevives}`
+                : `${t.saveMeNotEnough} (${cost})`}
+            </span>
+          </button>
+
+          <button
+            type="button"
+            onClick={handleSkip}
+            data-testid="saveme-skip-btn"
+            className="w-full min-h-[44px] px-4 py-2.5 rounded-2xl bg-[#1a0d05]/80 border border-[#92400e]/60 text-[#fde68a]/85 hover:text-[#fff8eb] hover:border-[#f59e0b]/80 font-bold text-sm transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#f59e0b] cursor-pointer"
+          >
+            {t.saveMeSkip}
+          </button>
+        </div>
+      </div>
+    </div>
+  );
+}
+
 interface GameOverModalProps {
   finalStats: RunStats;
   profile: PlayerProfile;

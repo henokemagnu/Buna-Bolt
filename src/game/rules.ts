@@ -1724,4 +1724,122 @@ export function evaluateSiniFlightBezier(
   return { x, y, scale, tiltZ };
 }
 
+// =============================================================================
+// "Save Me!" Rekebot Revive Mechanic Rules
+// =============================================================================
 
+export const MAX_REVIVES_PER_RUN = 5;
+export const SAVE_ME_COUNTDOWN_SECONDS = 5;
+export const REVIVE_INVULNERABILITY_SECONDS = 1.8;
+export const REVIVE_CLEAR_BEHIND_Z = 4.0;
+export const REVIVE_CLEAR_AHEAD_Z = -46.0;
+
+export function canOfferRevive(revivesUsed: number): boolean {
+  const safeUsed = Number.isFinite(revivesUsed) ? Math.max(0, Math.floor(revivesUsed)) : 0;
+  return safeUsed < MAX_REVIVES_PER_RUN;
+}
+
+export function getReviveCost(revivesUsed: number): number | null {
+  const safeUsed = Number.isFinite(revivesUsed) ? Math.max(0, Math.floor(revivesUsed)) : 0;
+  if (safeUsed >= MAX_REVIVES_PER_RUN) return null;
+  return 2 ** safeUsed; // 1, 2, 4, 8, 16
+}
+
+export function getAvailableRekebotsForRevive(
+  bankedRekebots: number,
+  runRekebotsCollected: number,
+  runRekebotsSpent = 0,
+): number {
+  const safeBanked = Number.isFinite(bankedRekebots) ? Math.max(0, Math.floor(bankedRekebots)) : 0;
+  const safeCollected = Number.isFinite(runRekebotsCollected)
+    ? Math.max(0, Math.floor(runRekebotsCollected))
+    : 0;
+  const safeSpent = Number.isFinite(runRekebotsSpent)
+    ? Math.max(0, Math.floor(runRekebotsSpent))
+    : 0;
+  return safeBanked + Math.max(0, safeCollected - safeSpent);
+}
+
+export interface ReviveSpendResult {
+  canAfford: boolean;
+  cost: number;
+  deductFromBanked: number;
+  deductFromRun: number;
+  nextBanked: number;
+  nextRunSpent: number;
+  available: number;
+}
+
+export function computeReviveSpend(
+  bankedRekebots: number,
+  runRekebotsCollected: number,
+  runRekebotsSpent: number,
+  revivesUsed: number,
+): ReviveSpendResult {
+  const safeBanked = Number.isFinite(bankedRekebots) ? Math.max(0, Math.floor(bankedRekebots)) : 0;
+  const safeCollected = Number.isFinite(runRekebotsCollected)
+    ? Math.max(0, Math.floor(runRekebotsCollected))
+    : 0;
+  const safeSpent = Number.isFinite(runRekebotsSpent)
+    ? Math.max(0, Math.floor(runRekebotsSpent))
+    : 0;
+  const cost = getReviveCost(revivesUsed);
+  const available = getAvailableRekebotsForRevive(safeBanked, safeCollected, safeSpent);
+
+  if (cost === null || available < cost) {
+    return {
+      canAfford: false,
+      cost: cost ?? 0,
+      deductFromBanked: 0,
+      deductFromRun: 0,
+      nextBanked: safeBanked,
+      nextRunSpent: safeSpent,
+      available,
+    };
+  }
+
+  const deductFromBanked = Math.min(safeBanked, cost);
+  const deductFromRun = cost - deductFromBanked;
+  return {
+    canAfford: true,
+    cost,
+    deductFromBanked,
+    deductFromRun,
+    nextBanked: safeBanked - deductFromBanked,
+    nextRunSpent: safeSpent + deductFromRun,
+    available,
+  };
+}
+
+export function shouldIgnoreObstacleCollision(invulnerabilityTimer: number): boolean {
+  return Number.isFinite(invulnerabilityTimer) && invulnerabilityTimer > 0;
+}
+
+export function isObstacleInReviveClearZone(z: number): boolean {
+  return Number.isFinite(z) && z <= REVIVE_CLEAR_BEHIND_Z && z >= REVIVE_CLEAR_AHEAD_Z;
+}
+
+export function resetAuntieAfterRevive(state: AuntiePursuitState, runnerX = 0): void {
+  const safeX = Math.max(-2.75, Math.min(2.75, runnerX + 0.62));
+  state.z = AUNTIE_OUTPACED_Z;
+  state.x = safeX;
+  state.y = 0;
+  state.vy = 0;
+  state.lane = findNearestLaneIndex(safeX);
+  state.targetX = safeX;
+  state.dodgeStartX = safeX;
+  state.dodgeElapsed = 0;
+  state.dodgeDir = 0;
+  state.dodgeSettleTimer = 0;
+  state.laneVelocity = 0;
+  state.isJumping = false;
+  state.jumpElapsed = 0;
+  state.fastDropping = false;
+  state.landRecoveryTimer = 0;
+  state.isSliding = false;
+  state.slideTimer = 0;
+  state.mood = 'chase';
+  state.queuedActions.length = 0;
+  state.phaseElapsed = 1.0;
+  state.surgeTimer = 0;
+}

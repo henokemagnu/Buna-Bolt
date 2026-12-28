@@ -95,6 +95,18 @@ import {
   pickSiniCollectibleMultiplier,
   resolveActiveSiniMultiplierForDistance,
   rollSurpriseBoxReward,
+  canOfferRevive,
+  computeReviveSpend,
+  getAvailableRekebotsForRevive,
+  getReviveCost,
+  isObstacleInReviveClearZone,
+  MAX_REVIVES_PER_RUN,
+  resetAuntieAfterRevive,
+  REVIVE_CLEAR_AHEAD_Z,
+  REVIVE_CLEAR_BEHIND_Z,
+  REVIVE_INVULNERABILITY_SECONDS,
+  SAVE_ME_COUNTDOWN_SECONDS,
+  shouldIgnoreObstacleCollision,
 } from './rules';
 import { LANGUAGE_OPTIONS, TRANSLATIONS } from './i18n';
 import {
@@ -108,6 +120,7 @@ import {
 import {
   applyRunToProfile,
   createDefaultProfile,
+  deductBankedRekebots,
   openFreeSurpriseBox,
   purchaseProfileUpgrade,
   purchaseSurpriseBox,
@@ -1394,6 +1407,126 @@ test('Power-Up Abundance adds +5% road spawn chance per tier (14% to 39%) across
   assert.equal(pastMax.success, false);
 });
 
+test('Save Me! revive costs double 1→2→4→8→16 and stop after 5 revives', () => {
+  assert.equal(MAX_REVIVES_PER_RUN, 5);
+  assert.equal(SAVE_ME_COUNTDOWN_SECONDS, 5);
+  assert.ok(REVIVE_INVULNERABILITY_SECONDS >= 1.5 && REVIVE_INVULNERABILITY_SECONDS <= 2.0);
 
+  const expected = [1, 2, 4, 8, 16];
+  for (let i = 0; i < expected.length; i++) {
+    assert.equal(canOfferRevive(i), true);
+    assert.equal(getReviveCost(i), expected[i]);
+  }
+  assert.equal(canOfferRevive(5), false);
+  assert.equal(getReviveCost(5), null);
+  assert.equal(canOfferRevive(99), false);
+  assert.equal(getReviveCost(99), null);
+});
 
+test('Save Me! spends banked + current run Rekebots cleanly without altering score', () => {
+  // Banked-only spend
+  const bankedOnly = computeReviveSpend(5, 0, 0, 0);
+  assert.equal(bankedOnly.canAfford, true);
+  assert.equal(bankedOnly.cost, 1);
+  assert.equal(bankedOnly.deductFromBanked, 1);
+  assert.equal(bankedOnly.deductFromRun, 0);
+  assert.equal(bankedOnly.nextBanked, 4);
+  assert.equal(bankedOnly.nextRunSpent, 0);
 
+  // Run-only spend when banked is 0
+  const runOnly = computeReviveSpend(0, 2, 0, 1); // cost = 2
+  assert.equal(runOnly.canAfford, true);
+  assert.equal(runOnly.cost, 2);
+  assert.equal(runOnly.deductFromBanked, 0);
+  assert.equal(runOnly.deductFromRun, 2);
+  assert.equal(runOnly.nextBanked, 0);
+  assert.equal(runOnly.nextRunSpent, 2);
+
+  // Mixed spend: banked 2 + run 3 (0 spent) = 5 available; cost 4 -> 2 banked + 2 run
+  const mixed = computeReviveSpend(2, 3, 0, 2); // cost = 4
+  assert.equal(mixed.canAfford, true);
+  assert.equal(mixed.deductFromBanked, 2);
+  assert.equal(mixed.deductFromRun, 2);
+  assert.equal(mixed.nextBanked, 0);
+  assert.equal(mixed.nextRunSpent, 2);
+  assert.equal(getAvailableRekebotsForRevive(mixed.nextBanked, 3, mixed.nextRunSpent), 1);
+
+  // Insufficient balance -> clean rejection with zero deductions
+  const short = computeReviveSpend(2, 3, 0, 3); // cost = 8, available = 5
+  assert.equal(short.canAfford, false);
+  assert.equal(short.cost, 8);
+  assert.equal(short.deductFromBanked, 0);
+  assert.equal(short.deductFromRun, 0);
+  assert.equal(short.nextBanked, 2);
+  assert.equal(short.nextRunSpent, 0);
+
+  // End-of-run reconciliation conserves total Rekebots while preserving score
+  const profile = createDefaultProfile('tg_revive_test', 'Revive Runner');
+  profile.totalRekebots = 2;
+  const ded = deductBankedRekebots(profile, mixed.deductFromBanked);
+  assert.equal(ded.success, true);
+  assert.equal(ded.updatedProfile.totalRekebots, 0);
+
+  const runScore = calculateFinalScore(500, 1, 10, 3, 0);
+  const { updatedProfile: finalProfile } = applyRunToProfile(ded.updatedProfile, {
+    distance: 500,
+    multiplierLevel: 1,
+    coinsCollected: 10,
+    rekebotsCollected: 3,
+    rekebotsSpentInRun: mixed.nextRunSpent,
+    powerupsCollected: 0,
+    score: runScore,
+    jumpsCount: 5,
+    slidesCount: 2,
+    speed: 20,
+    activePowerUp: { type: null, remaining: 0, duration: 0 },
+    hasShield: false,
+    funnyQuip: null,
+    revivesUsed: 3,
+  });
+  // Started 2 banked + collected 3 in run - spent 4 = 1 remaining banked
+  assert.equal(finalProfile.totalRekebots, 1);
+  assert.equal(finalProfile.bestScore, runScore);
+
+  // Cannot deduct more than banked
+  const badDed = deductBankedRekebots(finalProfile, 2);
+  assert.equal(badDed.success, false);
+  assert.equal(badDed.updatedProfile.totalRekebots, 1);
+});
+
+test('Save Me! shockwave clearance zone, invulnerability grace, Auntie reset, and all 8 locales', () => {
+  assert.equal(shouldIgnoreObstacleCollision(REVIVE_INVULNERABILITY_SECONDS), true);
+  assert.equal(shouldIgnoreObstacleCollision(0.01), true);
+  assert.equal(shouldIgnoreObstacleCollision(0), false);
+  assert.equal(shouldIgnoreObstacleCollision(-0.1), false);
+
+  assert.equal(isObstacleInReviveClearZone(REVIVE_CLEAR_BEHIND_Z), true);
+  assert.equal(isObstacleInReviveClearZone(0), true);
+  assert.equal(isObstacleInReviveClearZone(REVIVE_CLEAR_AHEAD_Z), true);
+  assert.equal(isObstacleInReviveClearZone(REVIVE_CLEAR_BEHIND_Z + 1), false);
+  assert.equal(isObstacleInReviveClearZone(REVIVE_CLEAR_AHEAD_Z - 1), false);
+
+  const auntie = createInitialAuntiePursuit(0);
+  auntie.z = AUNTIE_CLOSE_Z;
+  auntie.surgeTimer = 4.2;
+  auntie.isJumping = true;
+  auntie.y = 1.1;
+  auntie.mood = 'scold';
+  resetAuntieAfterRevive(auntie, -2.1);
+  assert.equal(auntie.z, AUNTIE_OUTPACED_Z);
+  assert.equal(auntie.surgeTimer, 0);
+  assert.equal(auntie.isJumping, false);
+  assert.equal(auntie.y, 0);
+  assert.equal(auntie.mood, 'chase');
+  assert.equal(auntie.queuedActions.length, 0);
+
+  for (const opt of LANGUAGE_OPTIONS) {
+    const tr = TRANSLATIONS[opt.code];
+    assert.ok(tr.saveMeTitle.length > 0, `Missing saveMeTitle for ${opt.code}`);
+    assert.ok(tr.saveMeSubtitle.includes('{used}') && tr.saveMeSubtitle.includes('{max}'));
+    assert.ok(tr.saveMeBtn.includes('{cost}'));
+    assert.ok(tr.saveMeSkip.length > 0);
+    assert.ok(tr.saveMeNotEnough.length > 0);
+    assert.ok(tr.saveMeBalance.includes('{count}'));
+  }
+});

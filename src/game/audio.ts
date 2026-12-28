@@ -387,6 +387,43 @@ class BunaAudioManager {
     osc.stop(now + 0.35);
   }
 
+  public playReviveShockwave() {
+    const ctx = this.ensureContext();
+    const out = this.createPannedNode(0);
+    if (!ctx || !out) return;
+    const now = ctx.currentTime;
+
+    // Warm sub-bass shockwave pulse
+    const boom = ctx.createOscillator();
+    const boomGain = ctx.createGain();
+    boom.type = 'sine';
+    boom.frequency.setValueAtTime(195, now);
+    boom.frequency.exponentialRampToValueAtTime(52, now + 0.32);
+    boomGain.gain.setValueAtTime(0.001, now);
+    boomGain.gain.linearRampToValueAtTime(0.32, now + 0.015);
+    boomGain.gain.exponentialRampToValueAtTime(0.001, now + 0.38);
+    boom.connect(boomGain);
+    boomGain.connect(out);
+    boom.start(now);
+    boom.stop(now + 0.4);
+
+    // Ascending Ethiopian golden triad shimmer
+    [523.25, 659.25, 783.99, 1046.5].forEach((freq, idx) => {
+      const osc = ctx.createOscillator();
+      const gain = ctx.createGain();
+      const t = now + idx * 0.045;
+      osc.type = 'triangle';
+      osc.frequency.setValueAtTime(freq, t);
+      gain.gain.setValueAtTime(0.001, t);
+      gain.gain.linearRampToValueAtTime(0.16, t + 0.012);
+      gain.gain.exponentialRampToValueAtTime(0.001, t + 0.32);
+      osc.connect(gain);
+      gain.connect(out);
+      osc.start(t);
+      osc.stop(t + 0.34);
+    });
+  }
+
   public playIntroCelebrate() {
     const ctx = this.ensureContext();
     const out = this.createPannedNode(0);

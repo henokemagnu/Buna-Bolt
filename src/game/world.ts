@@ -37,6 +37,7 @@ import {
   BASE_SPEED,
   calculateFinalScore,
   canCollectItem,
+  canOfferRevive,
   classifyBajajCrashScenario,
   computeSiniIdlePose,
   consumePowerUpInStack,
@@ -58,14 +59,18 @@ import {
   getSurpriseBoxIntervalMeters,
   hasActivePowerUp,
   IDLE_EMOTE_THRESHOLD_SEC,
+  isObstacleInReviveClearZone,
   LAND_RECOVERY_DURATION,
   LANE_POSITIONS,
   pickNextFlirtyEmote,
   pickNextIdleEmote,
   queueAuntieMirroredAction,
+  resetAuntieAfterRevive,
   resolveBajajHitOutcome,
   resolveUnshieldedObstacleHit,
+  REVIVE_INVULNERABILITY_SECONDS,
   shiftLane,
+  shouldIgnoreObstacleCollision,
   SINI_FLIGHT_DURATION,
   SINI_MAGNET_RADIUS,
   SINI_POP_DURATION,
@@ -198,6 +203,8 @@ export interface BunaWorldController {
   startRun: () => void;
   pauseRun: () => void;
   resumeRun: () => void;
+  reviveRun: (rekebotsSpentFromRun?: number) => boolean;
+  finalizeRunFromSaveMe: () => void;
   returnToTitle: () => void;
   setLoadingPreview: (active: boolean) => void;
   setRunnerCharacter: (id: RunnerId, celebrate?: boolean) => void;
@@ -770,6 +777,65 @@ export function mountBunaWorld(
     ring.mesh.visible = true;
   }
 
+  // Reusable golden shockwave blast VFX for "Save Me!" revives (Zero GC)
+  const shockwaveRingGeo = new THREE.RingGeometry(0.65, 1.0, 48);
+  shockwaveRingGeo.rotateX(-Math.PI / 2);
+  const shockwaveRingMat = new THREE.MeshBasicMaterial({
+    color: 0xfde047,
+    transparent: true,
+    opacity: 0,
+    blending: THREE.AdditiveBlending,
+    depthWrite: false,
+    side: THREE.DoubleSide,
+  });
+  const shockwaveRingMesh = new THREE.Mesh(shockwaveRingGeo, shockwaveRingMat);
+  shockwaveRingMesh.visible = false;
+  shockwaveRingMesh.renderOrder = 6;
+  scene.add(shockwaveRingMesh);
+
+  const shockwaveDomeGeo = new THREE.SphereGeometry(1, 20, 14);
+  const shockwaveDomeMat = new THREE.MeshBasicMaterial({
+    color: 0xf59e0b,
+    transparent: true,
+    opacity: 0,
+    blending: THREE.AdditiveBlending,
+    depthWrite: false,
+    side: THREE.DoubleSide,
+  });
+  const shockwaveDomeMesh = new THREE.Mesh(shockwaveDomeGeo, shockwaveDomeMat);
+  shockwaveDomeMesh.visible = false;
+  shockwaveDomeMesh.renderOrder = 5;
+  scene.add(shockwaveDomeMesh);
+
+  const SHOCKWAVE_DURATION = 0.52;
+  let shockwaveLife = 0;
+
+  function triggerReviveShockwave(x: number, z = 0) {
+    shockwaveLife = SHOCKWAVE_DURATION;
+    shockwaveRingMesh.position.set(x, 0.08, z);
+    shockwaveRingMesh.scale.setScalar(0.6);
+    shockwaveRingMat.opacity = 0.95;
+    shockwaveRingMesh.visible = true;
+
+    shockwaveDomeMesh.position.set(x, 0.85, z);
+    shockwaveDomeMesh.scale.setScalar(0.45);
+    shockwaveDomeMat.opacity = 0.52;
+    shockwaveDomeMesh.visible = true;
+
+    emitParticles(x, 0.85, z, 0xfde047, 24);
+    emitParticles(x, 0.55, z - 0.5, 0xf59e0b, 18);
+    emitParticles(x, 1.05, z - 0.3, 0xffffff, 12);
+    triggerGlowRing(x, 0.95, z);
+  }
+
+  function hideReviveShockwave() {
+    shockwaveLife = 0;
+    shockwaveRingMesh.visible = false;
+    shockwaveRingMat.opacity = 0;
+    shockwaveDomeMesh.visible = false;
+    shockwaveDomeMat.opacity = 0;
+  }
+
   function emitSiniGlints(x: number, y: number, z: number) {
     const count = 5;
     for (let i = 0; i < count; i++) {
@@ -1140,6 +1206,9 @@ export function mountBunaWorld(
   let crashedBajaj: ActiveObstacle | null = null;
   let trauma = 0;
   let hitstopTimer = 0;
+  let revivesUsed = 0;
+  let rekebotsSpentInRun = 0;
+  let invulnerabilityTimer = 0;
   let lastHudSync = 0;
   let prevX = 0;
 
@@ -1383,6 +1452,8 @@ export function mountBunaWorld(
       activePowerUps: powerUpStack.slots.map((slot) => ({ ...slot })),
       hasShield: hasActivePowerUp(powerUpStack, 'teff_shield'),
       funnyQuip: null,
+      revivesUsed,
+      rekebotsSpentInRun,
     };
   }
 
@@ -1434,6 +1505,10 @@ export function mountBunaWorld(
     crashedBajaj = null;
     trauma = 0;
     hitstopTimer = 0;
+    revivesUsed = 0;
+    rekebotsSpentInRun = 0;
+    invulnerabilityTimer = 0;
+    hideReviveShockwave();
     if (camera.fov !== 60) {
       camera.fov = 60;
       camera.updateProjectionMatrix();
@@ -1461,6 +1536,81 @@ export function mountBunaWorld(
     audioManager.playMusic();
     setState('playing');
     callbacks.onHudUpdate(buildSnapshot());
+  }
+
+  function reviveRun(rekebotsSpentFromRun = 0): boolean {
+    if (gameState !== 'saveme' || !canOfferRevive(revivesUsed)) return false;
+
+    revivesUsed += 1;
+    rekebotsSpentInRun += Math.max(0, Math.floor(rekebotsSpentFromRun));
+
+    // Clear all obstacles across all 3 lanes inside the safe shockwave zone (+ crashed Bajaj)
+    for (let i = activeObstacles.length - 1; i >= 0; i--) {
+      const obs = activeObstacles[i];
+      if (obs === crashedBajaj || isObstacleInReviveClearZone(obs.z)) {
+        releaseObstacleMesh(obs);
+        activeObstacles.splice(i, 1);
+      }
+    }
+
+    crashedBajaj = null;
+    activeCrashScenario = null;
+    activeCrashStartY = 0;
+    collisionTimer = 0;
+    lastWhackBeat = -1;
+
+    // Stand runner cleanly upright in their current lane without resetting distance/score/Sini/power-ups
+    physics.isJumping = false;
+    physics.y = 0;
+    physics.vy = 0;
+    physics.jumpElapsed = 0;
+    physics.isSliding = false;
+    physics.slideTimer = 0;
+    physics.fastDropping = false;
+    physics.stumbleTimer = 0;
+    physics.landRecoveryTimer = 0;
+    physics.jumpBufferTimer = 0;
+    physics.slideBufferTimer = 0;
+    prevX = physics.x;
+    runnerRig.root.position.set(physics.x, 0, 0);
+    runnerRig.root.visible = true;
+
+    animateRunnerRig(runnerRig, {
+      mode: 'run',
+      emoteId: null,
+      time: elapsedTime,
+      runCycle,
+      laneVelocity: 0,
+      runnerY: 0,
+      collisionElapsed: 0,
+      introProgress: 0,
+      hasShield: hasActivePowerUp(powerUpStack, 'teff_shield'),
+      hasNitro: hasActivePowerUp(powerUpStack, 'jebena_boost'),
+    });
+
+    // Reset Auntie back to a safe outpaced distance behind the camera
+    resetAuntieAfterRevive(auntiePursuit, physics.x);
+    auntieRig.root.position.set(auntiePursuit.x, 0, auntiePursuit.z);
+    auntieRig.root.visible = false;
+
+    // Brief invulnerability/blink grace period + shockwave blast VFX & camera pulse
+    invulnerabilityTimer = REVIVE_INVULNERABILITY_SECONDS;
+    hitstopTimer = 0.055;
+    trauma = 0.78;
+    triggerReviveShockwave(physics.x, 0);
+    audioManager.playReviveShockwave();
+    audioManager.playMusic();
+    setState('playing');
+    callbacks.onHudUpdate(buildSnapshot());
+    return true;
+  }
+
+  function finalizeRunFromSaveMe() {
+    if (gameState !== 'saveme') return;
+    flushPendingSiniFlights();
+    const finalSnap = buildSnapshot();
+    setState('gameover');
+    callbacks.onRunEnded(finalSnap);
   }
 
   function returnToTitle() {
@@ -1491,6 +1641,10 @@ export function mountBunaWorld(
     activeCrashStartY = 0;
     crashedBajaj = null;
     collisionTimer = 0;
+    revivesUsed = 0;
+    rekebotsSpentInRun = 0;
+    invulnerabilityTimer = 0;
+    hideReviveShockwave();
     if (camera.fov !== 60) {
       camera.fov = 60;
       camera.updateProjectionMatrix();
@@ -1708,33 +1862,55 @@ export function mountBunaWorld(
     // Subtle spatial drift (Section 10.1)
     audioManager.tickSpatialDrift(dt);
 
-    // Update particles regardless of hitstop so bursts stay crisp
-    for (const p of particlePool) {
-      if (!p.mesh.visible) continue;
-      p.life -= dt;
-      if (p.life <= 0) {
-        p.mesh.visible = false;
-        continue;
+    const isFrozen = gameState === 'paused' || gameState === 'saveme';
+
+    // Update particles regardless of hitstop so bursts stay crisp (frozen on pause / Save Me!)
+    if (!isFrozen) {
+      for (const p of particlePool) {
+        if (!p.mesh.visible) continue;
+        p.life -= dt;
+        if (p.life <= 0) {
+          p.mesh.visible = false;
+          continue;
+        }
+        p.mesh.position.x += p.vx * dt;
+        p.mesh.position.y += p.vy * dt;
+        p.mesh.position.z += p.vz * dt;
+        if (p.isDust) {
+          p.vy -= 2.2 * dt;
+          const r = Math.max(0.08, p.life / p.maxLife);
+          p.mesh.scale.set(0.58 * r, 0.32 * r, 0.58 * r);
+        } else {
+          p.vy -= 14 * dt;
+          p.mesh.scale.setScalar(Math.max(0.1, p.life / p.maxLife));
+        }
       }
-      p.mesh.position.x += p.vx * dt;
-      p.mesh.position.y += p.vy * dt;
-      p.mesh.position.z += p.vz * dt;
-      if (p.isDust) {
-        p.vy -= 2.2 * dt;
-        const r = Math.max(0.08, p.life / p.maxLife);
-        p.mesh.scale.set(0.58 * r, 0.32 * r, 0.58 * r);
-      } else {
-        p.vy -= 14 * dt;
-        p.mesh.scale.setScalar(Math.max(0.1, p.life / p.maxLife));
+
+      if (trauma > 0) {
+        trauma = Math.max(0, trauma - dt * 1.9);
+      }
+
+      if (shockwaveLife > 0) {
+        shockwaveLife = Math.max(0, shockwaveLife - dt);
+        const p = 1 - shockwaveLife / SHOCKWAVE_DURATION;
+        const easeOut = 1 - Math.pow(1 - p, 3);
+        shockwaveRingMesh.scale.setScalar(0.6 + easeOut * 18.0);
+        shockwaveRingMat.opacity = 0.95 * Math.pow(1 - p, 1.4);
+
+        const domeP = Math.min(1, p / 0.72);
+        const domeEase = 1 - Math.pow(1 - domeP, 3);
+        shockwaveDomeMesh.scale.setScalar(0.45 + domeEase * 7.8);
+        shockwaveDomeMat.opacity = 0.5 * (1 - domeP * domeP);
+        if (domeP >= 1) shockwaveDomeMesh.visible = false;
+
+        if (shockwaveLife <= 0) {
+          hideReviveShockwave();
+        }
       }
     }
 
-    if (trauma > 0) {
-      trauma = Math.max(0, trauma - dt * 1.9);
-    }
-
-    // Advance additive contact rings, magnet ribbon trails, and HUD Bezier flights (frozen when paused)
-    if (gameState !== 'paused') {
+    // Advance additive contact rings, magnet ribbon trails, and HUD Bezier flights (frozen when paused / Save Me!)
+    if (!isFrozen) {
       for (const ring of glowRingPool) {
         if (ring.life <= 0) continue;
         ring.life -= dt;
@@ -1941,6 +2117,14 @@ export function mountBunaWorld(
           introTimer = Math.max(0, introTimer - dt);
         }
 
+        if (invulnerabilityTimer > 0) {
+          invulnerabilityTimer = Math.max(0, invulnerabilityTimer - dt);
+          runnerRig.root.visible =
+            invulnerabilityTimer <= 0 ? true : Math.floor(invulnerabilityTimer * 18) % 2 === 0;
+        } else if (!runnerRig.root.visible) {
+          runnerRig.root.visible = true;
+        }
+
         const physEvents = stepRunnerPhysics(physics, dt);
         if (physEvents.jumpedFromBuffer) {
           jumpsCount += 1;
@@ -2100,7 +2284,11 @@ export function mountBunaWorld(
           obs.z += moveDist;
           obs.mesh.position.z = obs.z;
 
-          if (!obs.smashed && Math.abs(obs.z) < 2.2) {
+          if (
+            !obs.smashed &&
+            !shouldIgnoreObstacleCollision(invulnerabilityTimer) &&
+            Math.abs(obs.z) < 2.2
+          ) {
             const hit = doesRunnerCollideWithObstacle(
               physics.x,
               physics.y,
@@ -2157,7 +2345,12 @@ export function mountBunaWorld(
                   audioManager.pauseMusic();
                   emitParticles(physics.x, Math.max(0.7, physics.y + 0.5), -0.35, 0xd6bfa3, 18);
                   emitParticles(physics.x, Math.max(0.7, physics.y + 0.5), -0.35, 0xfacc15, 14);
-                  setState('collision');
+                  if (canOfferRevive(revivesUsed)) {
+                    runnerRig.root.visible = true;
+                    setState('saveme');
+                  } else {
+                    setState('collision');
+                  }
                   callbacks.onHudUpdate(buildSnapshot());
                   break;
                 }
@@ -2199,7 +2392,12 @@ export function mountBunaWorld(
                   audioManager.playCollision();
                   audioManager.pauseMusic();
                   emitParticles(physics.x, 0.8, 0, 0xf59e0b, 20);
-                  setState('collision');
+                  if (canOfferRevive(revivesUsed)) {
+                    runnerRig.root.visible = true;
+                    setState('saveme');
+                  } else {
+                    setState('collision');
+                  }
                   callbacks.onHudUpdate(buildSnapshot());
                   break;
                 }
@@ -2768,6 +2966,8 @@ export function mountBunaWorld(
     startRun,
     pauseRun,
     resumeRun,
+    reviveRun,
+    finalizeRunFromSaveMe,
     returnToTitle,
     setLoadingPreview,
     setRunnerCharacter,
@@ -2797,6 +2997,10 @@ export function mountBunaWorld(
       obstaclePools.clear();
       disposeStackedBurlapCache(textures);
       disposeWorldTextures(textures);
+      shockwaveRingGeo.dispose();
+      shockwaveRingMat.dispose();
+      shockwaveDomeGeo.dispose();
+      shockwaveDomeMat.dispose();
       if (scene.environment) {
         scene.environment.dispose();
         scene.environment = null;

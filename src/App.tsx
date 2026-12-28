@@ -41,7 +41,14 @@ import {
   type PortraitFrame,
 } from './game/portrait';
 import { formatText } from './game/i18n';
-import { DEFAULT_PLAYER_UPGRADES } from './game/rules';
+import {
+  computeReviveSpend,
+  DEFAULT_PLAYER_UPGRADES,
+  getAvailableRekebotsForRevive,
+  getReviveCost,
+  MAX_REVIVES_PER_RUN,
+  SAVE_ME_COUNTDOWN_SECONDS,
+} from './game/rules';
 import { mountBunaWorld, type BunaWorldController } from './game/world';
 import {
   RUNNER_CHARACTERS,
@@ -59,6 +66,7 @@ import {
   applyRunToProfile,
   clearAllLocalProgressAndCaches,
   clearSubmittedRunIdsCache,
+  deductBankedRekebots,
   fetchGlobalLeaderboard,
   flushPendingCloudSync,
   generateRunId,
@@ -88,6 +96,9 @@ import { TitleOverlay } from './components/TitleOverlay';
 
 const GameOverModal = React.lazy(() =>
   import('./components/Modals').then((m) => ({ default: m.GameOverModal })),
+);
+const SaveMeModal = React.lazy(() =>
+  import('./components/Modals').then((m) => ({ default: m.SaveMeModal })),
 );
 const LeaderboardModal = React.lazy(() =>
   import('./components/Modals').then((m) => ({ default: m.LeaderboardModal })),
@@ -131,6 +142,8 @@ const INITIAL_STATS: RunStats = {
   activePowerUps: [],
   hasShield: false,
   funnyQuip: null,
+  revivesUsed: 0,
+  rekebotsSpentInRun: 0,
 };
 
 const MISSION_TOAST_DURATION_MS = 3000;
@@ -208,6 +221,9 @@ function BunaBoltApp() {
 
   const gameStateRef = useRef<GameState>(gameState);
   gameStateRef.current = gameState;
+  const runStatsRef = useRef<RunStats>(runStats);
+  runStatsRef.current = runStats;
+  const saveMeLockRef = useRef(false);
   const openModalRef = useRef(openModal);
   openModalRef.current = openModal;
   const [activeSession, setActiveSession] = useState<BunaBoltSessionRecord | null>(() =>
@@ -614,7 +630,12 @@ function BunaBoltApp() {
         onSiniArrived: () => {
           setSiniPunchSeq((n) => n + 1);
         },
-        onStateChange: (next) => setGameState(next),
+        onStateChange: (next) => {
+          if (next === 'saveme' || next === 'title' || next === 'playing') {
+            saveMeLockRef.current = false;
+          }
+          setGameState(next);
+        },
         onRunEnded: handleRunEnded,
       },
       !isAutostart,
@@ -648,6 +669,7 @@ function BunaBoltApp() {
     setLastSetBonusRekebots(0);
     setLeaderboardSyncStatus('idle');
     setSiniPunchSeq(0);
+    saveMeLockRef.current = false;
     audioManager.playMenuClick();
     worldRef.current?.setPowerUpLevels(profileRef.current.powerUpLevels);
     worldRef.current?.setUpgrades(profileRef.current.upgrades ?? DEFAULT_PLAYER_UPGRADES);
@@ -656,6 +678,58 @@ function BunaBoltApp() {
     );
     worldRef.current?.startRun();
   }, [clearMissionToastState, initMissionRunTrack]);
+
+  const handleSaveMe = useCallback(() => {
+    if (saveMeLockRef.current || gameStateRef.current !== 'saveme') return;
+    const world = worldRef.current;
+    if (!world) return;
+
+    const latestStats = world.getSnapshot() ?? runStatsRef.current;
+    const revivesUsed = latestStats.revivesUsed ?? 0;
+    const runSpent = latestStats.rekebotsSpentInRun ?? 0;
+    const spend = computeReviveSpend(
+      profileRef.current.totalRekebots,
+      latestStats.rekebotsCollected,
+      runSpent,
+      revivesUsed,
+    );
+    if (!spend.canAfford) return;
+
+    saveMeLockRef.current = true;
+    const previousProfile = profileRef.current;
+    if (spend.deductFromBanked > 0) {
+      const deducted = deductBankedRekebots(previousProfile, spend.deductFromBanked);
+      if (!deducted.success) {
+        saveMeLockRef.current = false;
+        return;
+      }
+      profileRef.current = deducted.updatedProfile;
+      setProfile(deducted.updatedProfile);
+    }
+
+    const revived = world.reviveRun(spend.deductFromRun);
+    if (!revived) {
+      if (spend.deductFromBanked > 0) {
+        const refunded = saveLocalProfile(previousProfile);
+        profileRef.current = refunded;
+        setProfile(refunded);
+        if (refunded.uid.startsWith('tg_')) {
+          void saveCloudProfileWithQueue(refunded);
+        }
+      }
+      saveMeLockRef.current = false;
+      return;
+    }
+
+    saveMeLockRef.current = false;
+  }, []);
+
+  const handleSkipSaveMe = useCallback(() => {
+    if (saveMeLockRef.current || gameStateRef.current !== 'saveme') return;
+    saveMeLockRef.current = true;
+    audioManager.playMenuClick();
+    worldRef.current?.finalizeRunFromSaveMe();
+  }, []);
 
   const handleSiniTargetMeasure = useCallback((x: number, y: number) => {
     worldRef.current?.setHudSiniTarget(x, y);
@@ -1241,6 +1315,13 @@ function BunaBoltApp() {
           setOpenModal(null);
           return;
         }
+        if (state === 'saveme') {
+          if (e.code === 'Escape') {
+            e.preventDefault();
+            handleSkipSaveMe();
+          }
+          return;
+        }
         if (state === 'playing') {
           e.preventDefault();
           worldRef.current?.pauseRun();
@@ -1284,7 +1365,7 @@ function BunaBoltApp() {
 
     window.addEventListener('keydown', onKeyDown);
     return () => window.removeEventListener('keydown', onKeyDown);
-  }, [handleStart, handleToggleMute, handleResumeRequest]);
+  }, [handleStart, handleToggleMute, handleResumeRequest, handleSkipSaveMe]);
 
   // Reliable Mobile Touch Gestures: Swipe L/R/Up/Down + Double Tap (Section 3.2)
   useEffect(() => {
@@ -1493,6 +1574,22 @@ function BunaBoltApp() {
 
         {gameState === 'paused' && resumeCountdown !== null && (
           <ResumeCountdownOverlay count={resumeCountdown} />
+        )}
+
+        {gameState === 'saveme' && (
+          <SaveMeModal
+            cost={getReviveCost(runStats.revivesUsed ?? 0) ?? 0}
+            availableRekebots={getAvailableRekebotsForRevive(
+              profile.totalRekebots,
+              runStats.rekebotsCollected,
+              runStats.rekebotsSpentInRun ?? 0,
+            )}
+            revivesUsed={runStats.revivesUsed ?? 0}
+            maxRevives={MAX_REVIVES_PER_RUN}
+            countdownSeconds={SAVE_ME_COUNTDOWN_SECONDS}
+            onSaveMe={handleSaveMe}
+            onSkip={handleSkipSaveMe}
+          />
         )}
 
         {gameState === 'gameover' && (

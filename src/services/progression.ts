@@ -832,11 +832,14 @@ export function applyRunToProfile(
     : nextStats;
 
   const earnedFreeBoxes = Math.max(0, Math.floor(run.surpriseBoxesCollected ?? 0));
+  const netRunRekebots = Math.max(
+    0,
+    Math.floor(run.rekebotsCollected) - Math.max(0, Math.floor(run.rekebotsSpentInRun ?? 0)),
+  );
   const updatedProfile = sanitizeProfilePayload({
     ...profile,
     totalSini: profile.totalSini + Math.floor(run.coinsCollected),
-    totalRekebots:
-      profile.totalRekebots + Math.floor(run.rekebotsCollected) + evalRes.bonusRekebots,
+    totalRekebots: profile.totalRekebots + netRunRekebots + evalRes.bonusRekebots,
     bestScore: Math.max(profile.bestScore, Math.floor(run.score)),
     bestDistance: Math.max(profile.bestDistance, Math.floor(run.distance)),
     runsCompleted: profile.runsCompleted + 1,
@@ -1045,3 +1048,42 @@ export function openFreeSurpriseBox(
     reward,
   };
 }
+
+export function deductBankedRekebots(
+  profile: PlayerProfile,
+  amount: number,
+): {
+  success: boolean;
+  updatedProfile: PlayerProfile;
+  deducted: number;
+} {
+  const safeAmount = Number.isFinite(amount) ? Math.max(0, Math.floor(amount)) : 0;
+  if (safeAmount === 0) {
+    return {
+      success: true,
+      updatedProfile: profile,
+      deducted: 0,
+    };
+  }
+  if (profile.totalRekebots < safeAmount) {
+    return {
+      success: false,
+      updatedProfile: profile,
+      deducted: 0,
+    };
+  }
+  const updatedProfile = sanitizeProfilePayload({
+    ...profile,
+    totalRekebots: profile.totalRekebots - safeAmount,
+  });
+  saveLocalProfile(updatedProfile);
+  if (updatedProfile.uid.startsWith('tg_')) {
+    void saveCloudProfileWithQueue(updatedProfile);
+  }
+  return {
+    success: true,
+    updatedProfile,
+    deducted: safeAmount,
+  };
+}
+
