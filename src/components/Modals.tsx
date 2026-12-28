@@ -71,6 +71,7 @@ import {
   TelegramSvgIcon,
   UpgradesTabSvgIcon,
 } from './BunaIcons';
+import { CountryFlagIcon } from './CountryFlagIcon';
 import {
   CountryDialCodeOverlay,
   InternationalPhoneField,
@@ -788,7 +789,7 @@ function LeaderboardAvatar({
   return (
     <span
       data-testid="leaderboard-player-avatar"
-      className={`w-11 h-11 rounded-full overflow-hidden shrink-0 border-2 ${ringClass} bg-[#1a0d05] shadow-[0_2px_8px_rgba(0,0,0,0.45)] flex items-center justify-center`}
+      className={`w-10 h-10 sm:w-11 sm:h-11 rounded-full overflow-hidden shrink-0 border-2 ${ringClass} bg-[#1a0d05] shadow-[0_2px_8px_rgba(0,0,0,0.45)] flex items-center justify-center`}
     >
       <img
         src={resolvedSrc}
@@ -804,40 +805,17 @@ function LeaderboardAvatar({
 function LeaderboardCountryFlag({ country }: { country?: string | null }) {
   const iso = getCountryIsoCode(country);
   const flagEmoji = getCountryFlagEmoji(country);
-  const [imgFailed, setImgFailed] = useState(false);
-
-  useEffect(() => {
-    setImgFailed(false);
-  }, [iso]);
-
   const label = country?.trim() || 'Country flag';
 
-  if (iso && !imgFailed) {
-    const lowerIso = iso.toLowerCase();
-    return (
-      <img
-        src={`https://flagcdn.com/w40/${lowerIso}.png`}
-        srcSet={`https://flagcdn.com/w80/${lowerIso}.png 2x`}
-        alt={label}
-        title={label}
-        data-testid="leaderboard-country-flag"
-        onError={() => setImgFailed(true)}
-        loading="eager"
-        decoding="async"
-        className="w-6 h-4 rounded-[3px] object-cover ring-1 ring-white/35 shadow-sm shrink-0"
-      />
-    );
-  }
-
   return (
-    <span
-      className="text-lg leading-none shrink-0 drop-shadow-[0_1px_1px_rgba(0,0,0,0.5)]"
-      data-testid="leaderboard-country-flag"
-      title={country?.trim() || undefined}
-      aria-label={label}
-    >
-      {flagEmoji}
-    </span>
+    <CountryFlagIcon
+      isoCode={iso}
+      fallbackEmoji={flagEmoji}
+      label={label}
+      testId="leaderboard-country-flag"
+      className="w-5 h-3.5 rounded-[3px] object-cover ring-1 ring-white/35 shadow-sm shrink-0"
+      emojiClassName="text-sm leading-none shrink-0 drop-shadow-[0_1px_1px_rgba(0,0,0,0.5)]"
+    />
   );
 }
 
@@ -872,13 +850,13 @@ export function LeaderboardModal({
     .slice(0, LEADERBOARD_TOP_LIMIT);
 
   return (
-    <div className="absolute inset-0 z-30 flex items-center justify-center bg-black/60 p-3.5">
+    <div className="absolute inset-0 z-30 flex items-center justify-center bg-black/60 p-2.5 sm:p-3.5">
       <div
         role="dialog"
         aria-modal="true"
         aria-label={t.leaderboardTitle}
         dir={languageMeta.dir}
-        className="w-full max-w-lg max-h-[88%] flex flex-col rounded-3xl bg-[#261409] border-2 border-[#16a34a] p-5 shadow-2xl"
+        className="w-full max-w-lg max-h-[88%] flex flex-col rounded-3xl bg-[#261409] border-2 border-[#16a34a] p-3.5 sm:p-5 shadow-2xl"
       >
         <div className="flex items-center justify-between mb-3">
           <div className="flex items-center gap-2">
@@ -988,50 +966,57 @@ export function LeaderboardModal({
                       : 'text-[#fde047]';
 
               return (
-                <div
-                  key={entry.userId}
-                  data-testid="leaderboard-row"
-                  data-rank={idx + 1}
-                  className={`flex items-center justify-between gap-2.5 px-3 py-2.5 rounded-2xl border ${rowBannerClass} ${
-                    isMe && idx < 3 ? 'ring-2 ring-[#4ade80]' : ''
-                  }`}
-                >
-                  <div className="flex items-center gap-2.5 min-w-0 flex-1">
-                    <span
-                      aria-hidden="true"
-                      className={`w-8 h-8 rounded-xl flex items-center justify-center shrink-0 text-xs font-extrabold tabular-nums ${medalBadgeClass}`}
-                    >
-                      {idx < 3 ? (
-                        <Medal className="w-4 h-4 shrink-0" />
-                      ) : (
-                        idx + 1
-                      )}
-                    </span>
-
-                    <LeaderboardAvatar
-                      photoUrl={resolvedPhotoUrl}
-                      name={entry.runnerName}
-                      ringClass={avatarRingClass}
-                    />
-
-                    <div className="flex items-center gap-2 min-w-0 flex-1">
+                  <div
+                    key={entry.userId}
+                    data-testid="leaderboard-row"
+                    data-rank={idx + 1}
+                    className={`flex items-center justify-between gap-2 sm:gap-2.5 px-2.5 sm:px-3 py-2 sm:py-2.5 rounded-2xl border ${rowBannerClass} ${
+                      isMe && idx < 3 ? 'ring-2 ring-[#4ade80]' : ''
+                    }`}
+                  >
+                    <div className="flex items-center gap-2 sm:gap-2.5 min-w-0 flex-1">
                       <span
-                        className="text-[15px] sm:text-base font-extrabold text-[#fffbeb] drop-shadow-[0_1px_2px_rgba(0,0,0,0.65)] truncate"
-                        data-testid="leaderboard-player-name"
+                        aria-hidden="true"
+                        className={`w-7 h-7 sm:w-8 sm:h-8 rounded-xl flex items-center justify-center shrink-0 text-xs font-extrabold tabular-nums ${medalBadgeClass}`}
                       >
-                        {entry.runnerName}
+                        {idx < 3 ? (
+                          <Medal className="w-4 h-4 shrink-0" />
+                        ) : (
+                          idx + 1
+                        )}
                       </span>
-                      <LeaderboardCountryFlag country={resolvedCountry} />
+
+                      <LeaderboardAvatar
+                        photoUrl={resolvedPhotoUrl}
+                        name={entry.runnerName}
+                        ringClass={avatarRingClass}
+                      />
+
+                      <div className="flex flex-col justify-center min-w-0 flex-1 gap-0.5">
+                        <span
+                          className="text-[14px] sm:text-[15px] font-extrabold text-[#fffbeb] leading-tight drop-shadow-[0_1px_2px_rgba(0,0,0,0.65)] break-words"
+                          data-testid="leaderboard-player-name"
+                        >
+                          {entry.runnerName}
+                        </span>
+                        <div className="flex items-center gap-1.5 min-w-0">
+                          <LeaderboardCountryFlag country={resolvedCountry} />
+                          {resolvedCountry && (
+                            <span className="text-[11px] font-semibold text-[#fef3c7]/85 leading-none truncate">
+                              {resolvedCountry}
+                            </span>
+                          )}
+                        </div>
+                      </div>
+                    </div>
+
+                    <div
+                      data-testid="leaderboard-player-score"
+                      className={`text-lg sm:text-xl font-black tracking-tight tabular-nums shrink-0 pl-1 drop-shadow-[0_1px_2px_rgba(0,0,0,0.6)] ${scoreColorClass}`}
+                    >
+                      {entry.score}
                     </div>
                   </div>
-
-                  <div
-                    data-testid="leaderboard-player-score"
-                    className={`text-lg sm:text-xl font-black tracking-tight tabular-nums shrink-0 drop-shadow-[0_1px_2px_rgba(0,0,0,0.6)] ${scoreColorClass}`}
-                  >
-                    {entry.score}
-                  </div>
-                </div>
               );
             })
           )}
@@ -1184,8 +1169,14 @@ export function SettingsModal({
                 <Globe className="w-4 h-4 text-[#facc15] shrink-0" />
                 <span>{t.languageLabel}</span>
               </span>
-              <span className="text-xs font-semibold text-[#fde68a]/85 flex items-center gap-1">
-                <span aria-hidden="true">{languageMeta.flag}</span>
+              <span className="text-xs font-semibold text-[#fde68a]/85 flex items-center gap-1.5">
+                <CountryFlagIcon
+                  isoCode={languageMeta.isoCode}
+                  fallbackEmoji={languageMeta.flag}
+                  label={languageMeta.englishName}
+                  className="w-4 h-3 rounded-[2px] object-cover ring-1 ring-white/25 shrink-0"
+                  emojiClassName="text-sm leading-none shrink-0"
+                />
                 <span>{languageMeta.label}</span>
               </span>
             </div>
@@ -1210,9 +1201,13 @@ export function SettingsModal({
                         : 'bg-[#261409] hover:bg-[#331a0c] border-[#78350f] text-[#fef3c7]'
                     }`}
                   >
-                    <span className="text-base leading-none shrink-0" aria-hidden="true">
-                      {opt.flag}
-                    </span>
+                    <CountryFlagIcon
+                      isoCode={opt.isoCode}
+                      fallbackEmoji={opt.flag}
+                      label={opt.englishName}
+                      className="w-5 h-3.5 rounded-[3px] object-cover ring-1 ring-white/30 shadow-sm shrink-0"
+                      emojiClassName="text-base leading-none shrink-0"
+                    />
                     <span className="truncate">{opt.label}</span>
                   </button>
                 );

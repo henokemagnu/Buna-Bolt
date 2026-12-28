@@ -2,6 +2,7 @@ export type LanguageCode = 'en' | 'am' | 'es' | 'fr' | 'de' | 'ru' | 'zh' | 'ar'
 
 export interface LanguageOption {
   code: LanguageCode;
+  isoCode: string;
   flag: string;
   label: string;
   englishName: string;
@@ -12,14 +13,14 @@ export const BUNA_BOLT_LANG_STORAGE_KEY = 'buna_bolt_lang';
 export const LANGUAGE_STORAGE_KEY = 'buna_bolt_language_v1';
 
 export const LANGUAGE_OPTIONS: LanguageOption[] = [
-  { code: 'en', flag: '🇺🇸', label: 'English', englishName: 'English', dir: 'ltr' },
-  { code: 'am', flag: '🇪🇹', label: 'አማርኛ', englishName: 'Amharic', dir: 'ltr' },
-  { code: 'es', flag: '🇪🇸', label: 'Español', englishName: 'Spanish', dir: 'ltr' },
-  { code: 'fr', flag: '🇫🇷', label: 'Français', englishName: 'French', dir: 'ltr' },
-  { code: 'de', flag: '🇩🇪', label: 'Deutsch', englishName: 'German', dir: 'ltr' },
-  { code: 'ru', flag: '🇷🇺', label: 'Русский', englishName: 'Russian', dir: 'ltr' },
-  { code: 'zh', flag: '🇨🇳', label: '中文', englishName: 'Chinese', dir: 'ltr' },
-  { code: 'ar', flag: '🇸🇦', label: 'العربية', englishName: 'Arabic', dir: 'rtl' },
+  { code: 'en', isoCode: 'US', flag: '🇺🇸', label: 'English', englishName: 'English', dir: 'ltr' },
+  { code: 'am', isoCode: 'ET', flag: '🇪🇹', label: 'አማርኛ', englishName: 'Amharic', dir: 'ltr' },
+  { code: 'es', isoCode: 'ES', flag: '🇪🇸', label: 'Español', englishName: 'Spanish', dir: 'ltr' },
+  { code: 'fr', isoCode: 'FR', flag: '🇫🇷', label: 'Français', englishName: 'French', dir: 'ltr' },
+  { code: 'de', isoCode: 'DE', flag: '🇩🇪', label: 'Deutsch', englishName: 'German', dir: 'ltr' },
+  { code: 'ru', isoCode: 'RU', flag: '🇷🇺', label: 'Русский', englishName: 'Russian', dir: 'ltr' },
+  { code: 'zh', isoCode: 'CN', flag: '🇨🇳', label: '中文', englishName: 'Chinese', dir: 'ltr' },
+  { code: 'ar', isoCode: 'SA', flag: '🇸🇦', label: 'العربية', englishName: 'Arabic', dir: 'rtl' },
 ];
 
 export interface Translations {
