@@ -106,6 +106,7 @@ import {
   REVIVE_CLEAR_BEHIND_Z,
   REVIVE_INVULNERABILITY_SECONDS,
   SAVE_ME_COUNTDOWN_SECONDS,
+  SAVE_ME_FLOG_DELAY_SECONDS,
   shouldIgnoreObstacleCollision,
 } from './rules';
 import { LANGUAGE_OPTIONS, TRANSLATIONS } from './i18n';
@@ -1439,6 +1440,7 @@ test('Power-Up Abundance adds +5% road spawn chance per tier (14% to 39%) across
 
 test('Save Me! revive costs double 1→2→4→8→16 and stop after 5 revives', () => {
   assert.equal(MAX_REVIVES_PER_RUN, 5);
+  assert.equal(SAVE_ME_FLOG_DELAY_SECONDS, 1.0);
   assert.equal(SAVE_ME_COUNTDOWN_SECONDS, 5);
   assert.ok(REVIVE_INVULNERABILITY_SECONDS >= 1.5 && REVIVE_INVULNERABILITY_SECONDS <= 2.0);
 

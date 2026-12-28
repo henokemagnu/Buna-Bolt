@@ -1813,7 +1813,7 @@ const SPRINT_FINGER_CURL: readonly HermiteKey[] = [
 ];
 
 export interface RunnerAnimInput {
-  mode: 'idle' | 'emote' | 'intro' | 'run' | 'jump' | 'slide' | 'collision';
+  mode: 'idle' | 'emote' | 'intro' | 'run' | 'jump' | 'slide' | 'collision' | 'drag';
   emoteId: IdleEmoteId | null;
   time: number;
   runCycle: number;
@@ -1839,6 +1839,9 @@ export interface RunnerAnimInput {
   stumbleJitter?: number; // 0..1 during initial 2-3 frame runner hit-stop jitter
   crashScenario?: BajajCrashScenario | null;
   crashSide?: -1 | 1;
+  dragBlend?: number; // 0 -> 1 smooth transition into being dragged by collar
+  dragActive?: boolean; // true while actively scraping backward along the road
+  dragPitchX?: number; // optional hip tilt override so collar locks to Auntie's fist
 }
 
 function animateAbebeFace(rig: RunnerRig, input: RunnerAnimInput) {
@@ -1866,6 +1869,7 @@ function animateAbebeFace(rig: RunnerRig, input: RunnerAnimInput) {
   // Periodic natural blinking (suppressed on shock capture, stumble wince, and effort clench)
   const blinkAllowed =
     mode !== 'collision' &&
+    mode !== 'drag' &&
     stumbleProgress <= 0 &&
     mode !== 'slide' &&
     !fastDropping &&
@@ -1911,7 +1915,27 @@ function animateAbebeFace(rig: RunnerRig, input: RunnerAnimInput) {
   let tMustacheLift = 0;
   let dampSpeed = 12;
 
-  if (mode === 'collision') {
+  if (mode === 'drag') {
+    // Exhausted dizzy grimace while Auntie drags the runner along the road by their collar
+    const wobble = Math.sin(time * 9.5) * 0.08;
+    tLLid = 0.72 + wobble;
+    tRLid = 0.24 - wobble * 0.5;
+    tLLower = 0.45;
+    tEyeScaleY = 1.05;
+    tPupilScale = 0.74;
+    tPupilX = Math.sin(time * 4.5) * 0.008;
+    tPupilY = 0.005;
+    tLBrowY = -0.004;
+    tRBrowY = 0.022;
+    tLBrowRot = 0.3;
+    tRBrowRot = -0.3;
+    tMouthOpen = 0.62;
+    tMouthWidth = 0.94;
+    tMouthSmile = -0.82;
+    tTeeth = 0.52;
+    tMustacheLift = 0.004;
+    dampSpeed = 16;
+  } else if (mode === 'collision') {
     const { collisionElapsed = 0, crashScenario = null } = input;
     if (crashScenario && collisionElapsed >= 0.58) {
       // Dizzy pained wince once settled on the ground after a Bajaj crash
@@ -2466,6 +2490,72 @@ export function animateRunnerRig(rig: RunnerRig, input: RunnerAnimInput) {
   } else if (Math.abs(laneVelocity) > 0.25) {
     bankAngle = THREE.MathUtils.clamp(laneVelocity * 0.025, -0.35, 0.35);
     bankStrength = Math.min(1, Math.abs(bankAngle) / 0.35);
+  }
+
+  if (mode === 'drag') {
+    // Dragged flat on back along the asphalt by the shirt collar back to the starting point!
+    const dragActive = input.dragActive ?? true;
+    const bump = dragActive ? Math.sin(time * 13.5) : Math.sin(time * 3.8) * 0.2;
+    const scrapeSwing = dragActive ? Math.sin(time * 6.8) : Math.sin(time * 2.2) * 0.15;
+    const pitchX = input.dragPitchX ?? -1.16;
+
+    // Face & chest point upward toward the sky; head points toward +Z right behind Auntie
+    rig.root.rotation.y = Math.PI;
+    rig.contactShadow.scale.set(1.65, 1.65, 1.65);
+    (rig.contactShadow.material as THREE.MeshBasicMaterial).opacity = 0.36;
+    (rig.leftFootShadow.material as THREE.MeshBasicMaterial).opacity = 0.16;
+    (rig.rightFootShadow.material as THREE.MeshBasicMaterial).opacity = 0.16;
+
+    rig.hips.position.set(0, 0.20 + Math.abs(bump) * (dragActive ? 0.024 : 0.006), 0);
+    rig.hips.rotation.set(pitchX + bump * 0.03, scrapeSwing * 0.06, bump * 0.04);
+
+    rig.torso.rotation.set(-0.08 + (dragActive ? Math.abs(bump) * 0.05 : 0.02), scrapeSwing * 0.04, 0);
+    rig.thorax.rotation.set(-0.05, 0, -bump * 0.04);
+
+    // Head lifted slightly looking desperately up at Auntie pulling them home
+    rig.head.rotation.x = 0.36 + (dragActive ? bump * 0.07 : Math.sin(time * 3.4) * 0.04);
+    rig.head.rotation.y = scrapeSwing * 0.22;
+    rig.head.rotation.z = bump * 0.06;
+
+    // Left hand clutches helplessly at their own collar; right arm drags limp on the road
+    rig.leftClavicle.position.y = 0.31;
+    rig.rightClavicle.position.y = 0.265;
+    rig.leftArm.rotation.set(-1.62 + bump * 0.05, 0.24, 0.34);
+    rig.leftElbow.rotation.set(-1.05, 0, -0.25);
+    rig.rightArm.rotation.set(-0.24 + scrapeSwing * 0.1, 0, 1.24 + scrapeSwing * 0.12);
+    rig.rightElbow.rotation.set(-0.28, 0, 0);
+    animateArticulatedHand(rig.leftHand, 0.85, 0.95);
+    animateArticulatedHand(rig.rightHand, 0.18, 1.32);
+
+    // Trailing legs splayed & heels scraping along the asphalt behind them
+    rig.leftLeg.rotation.z = -0.16;
+    rig.rightLeg.rotation.z = 0.2;
+    animateArticulatedLeg(
+      rig.leftLegRig,
+      -1,
+      0.08 + scrapeSwing * 0.07,
+      0.18 + Math.max(0, bump) * 0.12,
+      0.34,
+      0,
+      0.1,
+      0,
+      0,
+    );
+    animateArticulatedLeg(
+      rig.rightLegRig,
+      1,
+      0.04 - scrapeSwing * 0.07,
+      0.14 + Math.max(0, -bump) * 0.1,
+      0.28,
+      0,
+      0.1,
+      0,
+      0,
+    );
+    if (rig.hairBouncePivot) rig.hairBouncePivot.rotation.x = 0.22 + bump * 0.12;
+    if (rig.tunicSkirtPivot) rig.tunicSkirtPivot.rotation.x = 0.14;
+    if (rig.netelaTailPivot) rig.netelaTailPivot.rotation.x = -0.22 + bump * 0.08;
+    return;
   }
 
   if (mode === 'collision') {
@@ -6062,6 +6152,9 @@ export interface AuntieAnimInput {
   dodgeProgress?: number;
   dodgeSettle?: number;
   isSurging?: boolean;
+  dragging?: boolean;
+  dragActive?: boolean;
+  dragCycle?: number;
 }
 
 export interface ChasingAuntieRig {
@@ -6962,6 +7055,77 @@ export function animateChasingAuntieRig(
   animateArticulatedLeg(rig.rightLegRig, 1, 0, 0.08, 0, 0, 0, 0, 0);
 
   animateAuntieFace(rig, time, mood, scolding, dodgeDir);
+
+  if (extra?.dragging) {
+    // Auntie faces +Z (back toward the starting point), leans forward hauling the runner by their collar with her left hand!
+    const dragActive = extra.dragActive ?? true;
+    const dragCycle = extra.dragCycle ?? time * 7.2;
+    const step = dragActive ? Math.sin(dragCycle) : 0;
+    const stepOpp = -step;
+    const bob = dragActive ? Math.abs(step) : 0;
+    const breath = !dragActive ? Math.sin(time * 4.2) * 0.035 : 0;
+
+    rig.root.rotation.y = 0; // Facing +Z back to start
+    rig.hips.position.set(0, 0.72 + bob * 0.055 + breath * 0.3, 0);
+    rig.hips.rotation.set(0, step * 0.14, step * 0.055);
+
+    // Deep forward leaning pull so the clenched left fist sits low right on the runner's collar
+    rig.torso.rotation.x = 0.46 + bob * 0.05 + breath;
+    rig.thorax.rotation.y = -0.22 - step * 0.1;
+    rig.head.rotation.x = -0.26 - breath * 0.6;
+    rig.head.rotation.y = -0.14 + Math.sin(time * 2.4) * 0.24;
+
+    // Left arm reaches straight down-back clutching the player's collar in a tight fist
+    rig.leftClavicle.position.y = 0.245;
+    rig.leftArm.rotation.set(0.46 + bob * 0.05, -0.12, -0.14);
+    rig.leftElbow.rotation.set(-0.14, 0, 0);
+    rig.leftWrist.rotation.set(-0.28, 0, 0);
+    animateArticulatedHand(rig.leftHand, 1.38, 0.7);
+
+    // Right arm waves the wooden ማማሰያ paddle scoldingly as she marches them back to start
+    const wag = Math.sin(time * 9.5);
+    rig.rightArm.rotation.set(-1.12 + wag * 0.28, 0, 0.3);
+    rig.rightElbow.rotation.set(-0.55 - Math.max(0, wag) * 0.35, 0, 0);
+    rig.rightWrist.rotation.set(0.12, 0, 0.08);
+    animateArticulatedHand(rig.rightHand, 1.12, 0.85);
+
+    // Heavy braced march stride while hauling weight behind her (or tired stance once back at start)
+    if (dragActive) {
+      animateArticulatedLeg(
+        rig.leftLegRig,
+        -1,
+        -0.36 + step * 0.44,
+        0.5 + Math.max(0, step) * 0.38,
+        0.14,
+        0,
+        0.18,
+        0,
+        0,
+      );
+      animateArticulatedLeg(
+        rig.rightLegRig,
+        1,
+        -0.36 + stepOpp * 0.44,
+        0.5 + Math.max(0, stepOpp) * 0.38,
+        0.14,
+        0,
+        0.18,
+        0,
+        0,
+      );
+    } else {
+      animateArticulatedLeg(rig.leftLegRig, -1, -0.32, 0.56, 0.16, 0, 0.14, 0, 0);
+      animateArticulatedLeg(rig.rightLegRig, 1, -0.24, 0.48, 0.14, 0, 0.14, 0, 0);
+    }
+    rig.kemisSkirtPivot.rotation.x = 0.2 + bob * 0.08;
+    rig.netelaBackPivot.rotation.x = 0.32 + bob * 0.12;
+    rig.leftFrontPanelPivot.rotation.x = 0.14 + bob * 0.08;
+    rig.rightFrontPanelPivot.rotation.x = 0.14 + bob * 0.08;
+    rig.lowBunPivot.rotation.x = -0.1 + bob * 0.1;
+    updateFootShadowDisc(rig.leftFootShadow, rig.leftLegRig, -1, rig.hips.position.y, 0, -0.32, 0.52, 0.14);
+    updateFootShadowDisc(rig.rightFootShadow, rig.rightLegRig, 1, rig.hips.position.y, 0, -0.32, 0.52, 0.14);
+    return;
+  }
 
   if (scolding) {
     // Up-close scolding & repeatedly whacking/hitting the fallen player with her ማማሰያ!

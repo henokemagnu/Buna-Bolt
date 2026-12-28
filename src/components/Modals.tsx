@@ -243,7 +243,9 @@ export function SaveMeModal({
   const isRtl = languageMeta.dir === 'rtl';
   const totalMs = Math.max(1000, Math.round(countdownSeconds * 1000));
   const [remainingMs, setRemainingMs] = useState(totalMs);
+  const [isExiting, setIsExiting] = useState(false);
   const doneRef = useRef(false);
+  const exitTimerRef = useRef<number | null>(null);
   const onSkipRef = useRef(onSkip);
   onSkipRef.current = onSkip;
 
@@ -253,8 +255,23 @@ export function SaveMeModal({
   const isUrgent = remainingMs <= 1000;
   const secondsDisplay = Math.max(0, Math.ceil(remainingMs / 1000));
 
+  const triggerExit = (immediate = false) => {
+    if (doneRef.current) return;
+    doneRef.current = true;
+    if (immediate) {
+      onSkipRef.current();
+      return;
+    }
+    setIsExiting(true);
+    exitTimerRef.current = window.setTimeout(() => {
+      exitTimerRef.current = null;
+      onSkipRef.current();
+    }, 500);
+  };
+
   useEffect(() => {
     doneRef.current = false;
+    setIsExiting(false);
     setRemainingMs(totalMs);
     const startTime = performance.now();
     let rafId = 0;
@@ -265,8 +282,7 @@ export function SaveMeModal({
       const nextRemaining = Math.max(0, totalMs - elapsed);
       setRemainingMs(nextRemaining);
       if (nextRemaining <= 0) {
-        doneRef.current = true;
-        onSkipRef.current();
+        triggerExit(false);
         return;
       }
       rafId = requestAnimationFrame(step);
@@ -275,25 +291,39 @@ export function SaveMeModal({
     rafId = requestAnimationFrame(step);
     return () => {
       cancelAnimationFrame(rafId);
+      if (exitTimerRef.current !== null) {
+        window.clearTimeout(exitTimerRef.current);
+        exitTimerRef.current = null;
+      }
     };
   }, [totalMs]);
 
   const handleConfirm = () => {
     if (!canAfford || doneRef.current) return;
     doneRef.current = true;
+    if (exitTimerRef.current !== null) {
+      window.clearTimeout(exitTimerRef.current);
+      exitTimerRef.current = null;
+    }
     onSaveMe();
   };
 
   const handleSkip = () => {
-    if (doneRef.current) return;
-    doneRef.current = true;
-    onSkip();
+    triggerExit(false);
   };
+
+  // Circle clock geometry
+  const clockRadius = 42;
+  const clockCircumference = 2 * Math.PI * clockRadius;
+  const dashOffset = clockCircumference * (1 - progressRatio);
+  const handAngleDeg = progressRatio * 360;
 
   return (
     <div
       data-testid="saveme-overlay"
-      className="absolute inset-0 z-30 flex items-center justify-center bg-black/65 p-4"
+      className={`absolute inset-0 z-30 flex items-center justify-center bg-black/25 p-4 ${
+        isExiting ? 'animate-saveme-backdrop-out pointer-events-none' : 'animate-saveme-backdrop-in'
+      }`}
     >
       <div
         role="dialog"
@@ -303,11 +333,12 @@ export function SaveMeModal({
         data-testid="saveme-modal"
         className={`relative w-full max-w-sm rounded-3xl bg-[#261409] border-2 p-6 shadow-2xl transition-colors duration-200 ${
           isUrgent ? 'border-[#ef4444]' : 'border-[#f59e0b]'
-        }`}
+        } ${isExiting ? 'animate-saveme-out' : 'animate-saveme-in'}`}
       >
         <button
           type="button"
           onClick={handleSkip}
+          disabled={isExiting}
           aria-label={t.saveMeSkip}
           data-testid="saveme-close-btn"
           className={`absolute top-4 ${isRtl ? 'left-4' : 'right-4'} w-9 h-9 rounded-full bg-[#1a0d05] border border-[#92400e]/70 text-[#fde68a]/80 hover:text-[#fff8eb] hover:border-[#f59e0b] flex items-center justify-center transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#f59e0b]`}
@@ -315,7 +346,7 @@ export function SaveMeModal({
           <X className="w-4 h-4" />
         </button>
 
-        <div className="text-center mb-4">
+        <div className="text-center mb-3">
           <h2 className="font-laser uppercase text-3xl text-[#fde047] tracking-wider">
             {t.saveMeTitle}
           </h2>
@@ -324,38 +355,89 @@ export function SaveMeModal({
           </p>
         </div>
 
-        {/* Smooth GPU-composited countdown bar with urgent final-second glow */}
-        <div className="mb-5">
-          <div className="flex items-center justify-between text-[11px] font-bold mb-1.5 tabular-nums">
-            <span className="inline-flex items-center gap-1 text-[#fde68a]/85">
-              <RekebotSvgIcon className="w-3.5 h-3.5 shrink-0" />
-              <span>{formatText(t.saveMeBalance, { count: availableRekebots })}</span>
-            </span>
-            <span
-              data-testid="saveme-countdown-text"
-              className={isUrgent ? 'text-[#f87171]' : 'text-[#fde047]'}
-            >
-              {secondsDisplay}s
-            </span>
-          </div>
+        {/* Circular countdown clock with tick marks, sweeping hand, and urgent final-second glow */}
+        <div className="flex flex-col items-center justify-center mb-5 gap-2.5">
           <div
-            className={`h-3 w-full rounded-full bg-[#1a0d05] border overflow-hidden p-0.5 transition-colors duration-200 ${
-              isUrgent ? 'border-[#ef4444]/85 animate-saveme-urgent' : 'border-[#92400e]/80'
+            data-testid="saveme-countdown-clock"
+            className={`relative w-28 h-28 rounded-full bg-[#1a0d05] border-2 flex items-center justify-center transition-colors duration-200 ${
+              isUrgent ? 'border-[#ef4444]/90 animate-saveme-urgent' : 'border-[#92400e]/85'
             }`}
           >
-            <div
-              data-testid="saveme-countdown-bar"
-              className={`h-full w-full rounded-full transition-colors duration-200 ${
-                isUrgent
-                  ? 'bg-gradient-to-r from-[#ef4444] via-[#f87171] to-[#f59e0b]'
-                  : 'bg-gradient-to-r from-[#d97706] via-[#f59e0b] to-[#fde047]'
+            <svg viewBox="0 0 100 100" className="w-full h-full" aria-hidden="true">
+              {/* 12 subtle analog clock ticks */}
+              {Array.from({ length: 12 }).map((_, idx) => (
+                <line
+                  key={idx}
+                  x1="50"
+                  y1="10"
+                  x2="50"
+                  y2={idx % 3 === 0 ? '15.5' : '13.5'}
+                  stroke={isUrgent ? '#f87171' : '#b45309'}
+                  strokeOpacity={idx % 3 === 0 ? 0.85 : 0.45}
+                  strokeWidth={idx % 3 === 0 ? 2.2 : 1.4}
+                  strokeLinecap="round"
+                  transform={`rotate(${idx * 30} 50 50)`}
+                />
+              ))}
+
+              {/* Background dial track */}
+              <circle
+                cx="50"
+                cy="50"
+                r={clockRadius}
+                fill="none"
+                stroke="#3b1d0c"
+                strokeWidth="7"
+              />
+
+              {/* Shrinking circular progress arc starting at 12 o'clock */}
+              <circle
+                cx="50"
+                cy="50"
+                r={clockRadius}
+                fill="none"
+                stroke={isUrgent ? '#ef4444' : '#f59e0b'}
+                strokeWidth="7"
+                strokeLinecap="round"
+                strokeDasharray={clockCircumference}
+                strokeDashoffset={dashOffset}
+                transform="rotate(-90 50 50)"
+              />
+
+              {/* Sweeping clock hand */}
+              <line
+                x1="50"
+                y1="50"
+                x2="50"
+                y2="18"
+                stroke={isUrgent ? '#fca5a5' : '#fde047'}
+                strokeOpacity={0.38}
+                strokeWidth="2.5"
+                strokeLinecap="round"
+                transform={`rotate(${handAngleDeg} 50 50)`}
+              />
+              <circle
+                cx="50"
+                cy="50"
+                r="2.8"
+                fill={isUrgent ? '#fca5a5' : '#fde047'}
+                fillOpacity={0.45}
+              />
+            </svg>
+
+            <span
+              data-testid="saveme-countdown-text"
+              className={`absolute inset-0 flex items-center justify-center font-laser text-4xl leading-none tabular-nums select-none ${
+                isUrgent ? 'text-[#f87171]' : 'text-[#fde047]'
               }`}
-              style={{
-                transform: `scaleX(${progressRatio})`,
-                transformOrigin: isRtl ? 'right center' : 'left center',
-                willChange: 'transform',
-              }}
-            />
+            >
+              {secondsDisplay}
+            </span>
+          </div>
+
+          <div className="inline-flex items-center gap-1.5 px-3 py-1 rounded-full bg-[#1a0d05]/90 border border-[#92400e]/70 text-xs font-bold text-[#fde68a]/90 tabular-nums">
+            <RekebotSvgIcon className="w-3.5 h-3.5 shrink-0" />
+            <span>{formatText(t.saveMeBalance, { count: availableRekebots })}</span>
           </div>
         </div>
 
@@ -363,7 +445,7 @@ export function SaveMeModal({
         <div className="space-y-2.5">
           <button
             type="button"
-            disabled={!canAfford}
+            disabled={!canAfford || isExiting}
             onClick={handleConfirm}
             data-testid="saveme-confirm-btn"
             className={
@@ -382,6 +464,7 @@ export function SaveMeModal({
 
           <button
             type="button"
+            disabled={isExiting}
             onClick={handleSkip}
             data-testid="saveme-skip-btn"
             className="w-full min-h-[44px] px-4 py-2.5 rounded-2xl bg-[#1a0d05]/80 border border-[#92400e]/60 text-[#fde68a]/85 hover:text-[#fff8eb] hover:border-[#f59e0b]/80 font-bold text-sm transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#f59e0b] cursor-pointer"
@@ -442,7 +525,7 @@ export function GameOverModal({
     }, 500);
   };
   return (
-    <div className="absolute inset-0 z-30 flex items-center justify-center bg-black/60 p-3.5 overflow-y-auto">
+    <div className="absolute inset-0 z-30 flex items-center justify-center bg-black/35 p-3.5 overflow-y-auto">
       <div
         role="dialog"
         aria-modal="true"

@@ -1727,6 +1727,7 @@ export function evaluateSiniFlightBezier(
 // =============================================================================
 
 export const MAX_REVIVES_PER_RUN = 5;
+export const SAVE_ME_FLOG_DELAY_SECONDS = 1.0;
 export const SAVE_ME_COUNTDOWN_SECONDS = 5;
 export const REVIVE_INVULNERABILITY_SECONDS = 1.8;
 export const REVIVE_CLEAR_BEHIND_Z = 4.0;

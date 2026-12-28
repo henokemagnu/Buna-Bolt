@@ -386,10 +386,77 @@
   animation: saveMeUrgentGlow 360ms ease-in-out infinite;
 }
 
+@keyframes saveMePopIn {
+  0% {
+    opacity: 0;
+    transform: scale(0.68);
+  }
+  100% {
+    opacity: 1;
+    transform: scale(1);
+  }
+}
+
+@keyframes saveMePopOut {
+  0% {
+    opacity: 1;
+    transform: scale(1);
+  }
+  100% {
+    opacity: 0;
+    transform: scale(0.68);
+  }
+}
+
+@keyframes saveMeBackdropIn {
+  0% {
+    opacity: 0;
+  }
+  100% {
+    opacity: 1;
+  }
+}
+
+@keyframes saveMeBackdropOut {
+  0% {
+    opacity: 1;
+  }
+  100% {
+    opacity: 0;
+  }
+}
+
+.animate-saveme-in {
+  animation: saveMePopIn 500ms cubic-bezier(0.22, 1, 0.36, 1) forwards;
+  transform-origin: center center;
+  will-change: opacity, transform;
+}
+
+.animate-saveme-out {
+  animation: saveMePopOut 500ms cubic-bezier(0.55, 0, 1, 0.45) forwards;
+  transform-origin: center center;
+  will-change: opacity, transform;
+}
+
+.animate-saveme-backdrop-in {
+  animation: saveMeBackdropIn 500ms ease-out forwards;
+  will-change: opacity;
+}
+
+.animate-saveme-backdrop-out {
+  animation: saveMeBackdropOut 500ms ease-in forwards;
+  will-change: opacity;
+}
+
 @media (prefers-reduced-motion: reduce) {
   .animate-saveme-urgent {
     animation: none;
     box-shadow: 0 0 14px rgba(239, 68, 68, 0.75);
   }
+  .animate-saveme-in {
+    animation: saveMeBackdropIn 500ms linear forwards;
+  }
+  .animate-saveme-out {
+    animation: saveMeBackdropOut 500ms linear forwards;
+  }
 }
-

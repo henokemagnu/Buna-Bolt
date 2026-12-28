@@ -69,6 +69,7 @@ import {
   resolveBajajHitOutcome,
   resolveUnshieldedObstacleHit,
   REVIVE_INVULNERABILITY_SECONDS,
+  SAVE_ME_FLOG_DELAY_SECONDS,
   shiftLane,
   shouldIgnoreObstacleCollision,
   SINI_FLIGHT_DURATION,
@@ -232,6 +233,8 @@ const _projVec = new THREE.Vector3();
 const _trailRight = new THREE.Vector3();
 const _trailDir = new THREE.Vector3();
 const _trailForward = new THREE.Vector3();
+const _dragHandPos = new THREE.Vector3();
+const _dragCollarPos = new THREE.Vector3();
 
 export function mountBunaWorld(
   container: HTMLElement,
@@ -1209,8 +1212,24 @@ export function mountBunaWorld(
   let revivesUsed = 0;
   let rekebotsSpentInRun = 0;
   let invulnerabilityTimer = 0;
+  let pendingSaveMeAfterFlog = false;
+  let gameOverDragElapsed = 0;
+  let gameOverDragDistRemaining = 0;
+  let gameOverDragSpeed = 0;
+  let gameOverDragCycle = 0;
+  let gameOverDragPitchX = -1.16;
   let lastHudSync = 0;
   let prevX = 0;
+
+  function beginGameOverDrag() {
+    pendingSaveMeAfterFlog = false;
+    gameOverDragElapsed = 0;
+    const dragTotal = Math.max(18, Math.min(64, distanceMeters > 0 ? distanceMeters : 18));
+    gameOverDragDistRemaining = dragTotal;
+    gameOverDragSpeed = Math.max(4.0, Math.min(10.5, dragTotal / 5.0));
+    gameOverDragCycle = 0;
+    gameOverDragPitchX = -1.16;
+  }
 
   function clearDynamicEntities() {
     for (const o of activeObstacles) releaseObstacleMesh(o);
@@ -1508,6 +1527,11 @@ export function mountBunaWorld(
     revivesUsed = 0;
     rekebotsSpentInRun = 0;
     invulnerabilityTimer = 0;
+    pendingSaveMeAfterFlog = false;
+    gameOverDragElapsed = 0;
+    gameOverDragDistRemaining = 0;
+    gameOverDragSpeed = 0;
+    gameOverDragCycle = 0;
     hideReviveShockwave();
     if (camera.fov !== 60) {
       camera.fov = 60;
@@ -1558,6 +1582,11 @@ export function mountBunaWorld(
     activeCrashStartY = 0;
     collisionTimer = 0;
     lastWhackBeat = -1;
+    pendingSaveMeAfterFlog = false;
+    gameOverDragElapsed = 0;
+    gameOverDragDistRemaining = 0;
+    gameOverDragSpeed = 0;
+    gameOverDragCycle = 0;
 
     // Stand runner cleanly upright in their current lane without resetting distance/score/Sini/power-ups
     physics.isJumping = false;
@@ -1609,6 +1638,7 @@ export function mountBunaWorld(
     if (gameState !== 'saveme') return;
     flushPendingSiniFlights();
     const finalSnap = buildSnapshot();
+    beginGameOverDrag();
     setState('gameover');
     callbacks.onRunEnded(finalSnap);
   }
@@ -1644,6 +1674,11 @@ export function mountBunaWorld(
     revivesUsed = 0;
     rekebotsSpentInRun = 0;
     invulnerabilityTimer = 0;
+    pendingSaveMeAfterFlog = false;
+    gameOverDragElapsed = 0;
+    gameOverDragDistRemaining = 0;
+    gameOverDragSpeed = 0;
+    gameOverDragCycle = 0;
     hideReviveShockwave();
     if (camera.fov !== 60) {
       camera.fov = 60;
@@ -2345,12 +2380,9 @@ export function mountBunaWorld(
                   audioManager.pauseMusic();
                   emitParticles(physics.x, Math.max(0.7, physics.y + 0.5), -0.35, 0xd6bfa3, 18);
                   emitParticles(physics.x, Math.max(0.7, physics.y + 0.5), -0.35, 0xfacc15, 14);
-                  if (canOfferRevive(revivesUsed)) {
-                    runnerRig.root.visible = true;
-                    setState('saveme');
-                  } else {
-                    setState('collision');
-                  }
+                  pendingSaveMeAfterFlog = canOfferRevive(revivesUsed);
+                  runnerRig.root.visible = true;
+                  setState('collision');
                   callbacks.onHudUpdate(buildSnapshot());
                   break;
                 }
@@ -2392,12 +2424,9 @@ export function mountBunaWorld(
                   audioManager.playCollision();
                   audioManager.pauseMusic();
                   emitParticles(physics.x, 0.8, 0, 0xf59e0b, 20);
-                  if (canOfferRevive(revivesUsed)) {
-                    runnerRig.root.visible = true;
-                    setState('saveme');
-                  } else {
-                    setState('collision');
-                  }
+                  pendingSaveMeAfterFlog = canOfferRevive(revivesUsed);
+                  runnerRig.root.visible = true;
+                  setState('collision');
                   callbacks.onHudUpdate(buildSnapshot());
                   break;
                 }
@@ -2747,9 +2776,10 @@ export function mountBunaWorld(
             )
           : physics.x + 0.62;
         const targetAuntieZ = isBajajCrash ? 0.42 : 0.18;
-        auntiePursuit.x += (targetAuntieX - auntiePursuit.x) * (1 - Math.exp(-9 * dt));
+        const auntieSnapRate = pendingSaveMeAfterFlog ? 14 : 9;
+        auntiePursuit.x += (targetAuntieX - auntiePursuit.x) * (1 - Math.exp(-auntieSnapRate * dt));
         auntiePursuit.y += (0 - auntiePursuit.y) * (1 - Math.exp(-14 * dt));
-        auntiePursuit.z += (targetAuntieZ - auntiePursuit.z) * (1 - Math.exp(-9 * dt));
+        auntiePursuit.z += (targetAuntieZ - auntiePursuit.z) * (1 - Math.exp(-auntieSnapRate * dt));
         auntiePursuit.isJumping = false;
         auntiePursuit.isSliding = false;
         auntiePursuit.fastDropping = false;
@@ -2787,36 +2817,129 @@ export function mountBunaWorld(
         _camLook.lerp(_camTargetLook, 1 - Math.exp(-9 * dt));
         camera.lookAt(_camLook);
 
-        const endDelay = isBajajCrash ? 1.65 : 1.35;
-        if (collisionTimer >= endDelay) {
-          flushPendingSiniFlights();
-          const finalSnap = buildSnapshot();
-          setState('gameover');
-          callbacks.onRunEnded(finalSnap);
+        if (pendingSaveMeAfterFlog && collisionTimer >= SAVE_ME_FLOG_DELAY_SECONDS) {
+          pendingSaveMeAfterFlog = false;
+          setState('saveme');
+          callbacks.onHudUpdate(buildSnapshot());
+        } else {
+          const endDelay = isBajajCrash ? 1.65 : 1.35;
+          if (!pendingSaveMeAfterFlog && collisionTimer >= endDelay) {
+            flushPendingSiniFlights();
+            const finalSnap = buildSnapshot();
+            beginGameOverDrag();
+            setState('gameover');
+            callbacks.onRunEnded(finalSnap);
+          }
         }
       }
     } else if (gameState === 'gameover') {
-      // Keep fallen runner settled on the ground + Auntie scolding behind the Results card
-      if (activeCrashScenario) {
-        animateRunnerRig(runnerRig, {
-          mode: 'collision',
-          emoteId: null,
-          time: elapsedTime,
-          runCycle,
-          laneVelocity: 0,
-          runnerY: activeCrashStartY,
-          collisionElapsed: Math.max(1.65, collisionTimer),
-          introProgress: 0,
-          hasShield: false,
-          hasNitro: false,
-          crashScenario: activeCrashScenario,
-          crashSide: activeCrashSide,
-        });
+      // Auntie grabs the fallen runner by the shirt collar and drags them back to the starting point!
+      gameOverDragElapsed += dt;
+      const grabDone = gameOverDragElapsed >= 0.28;
+      const isDraggingBack = grabDone && gameOverDragDistRemaining > 0.05;
+
+      const targetSpeed = isDraggingBack
+        ? Math.min(gameOverDragSpeed, Math.max(1.2, gameOverDragDistRemaining * 1.4))
+        : 0;
+      const currentSpeed = isDraggingBack
+        ? targetSpeed * Math.min(1, (gameOverDragElapsed - 0.28) / 0.35)
+        : 0;
+      const dragDist = Math.min(gameOverDragDistRemaining, currentSpeed * dt);
+
+      if (dragDist > 0) {
+        gameOverDragDistRemaining = Math.max(0, gameOverDragDistRemaining - dragDist);
+        gameOverDragCycle += currentSpeed * dt * 2.15;
+
+        // Scroll road segments backward (-Z) so the player is dragged back toward the starting line!
+        const minLimit = 12 - (SEGMENT_COUNT - 1) * SEGMENT_LENGTH;
+        for (const seg of segments) {
+          seg.zStart -= dragDist;
+          if (seg.zStart < minLimit) {
+            let maxZ = -Infinity;
+            for (const s of segments) if (s.zStart > maxZ) maxZ = s.zStart;
+            seg.zStart = maxZ + SEGMENT_LENGTH;
+          }
+          seg.group.position.z = seg.zStart;
+        }
+        for (const obs of activeObstacles) {
+          obs.z -= dragDist;
+          obs.mesh.position.z = obs.z;
+          if (obs.z < -180) obs.mesh.visible = false;
+        }
+        for (const col of activeCollectibles) {
+          col.z -= dragDist;
+          col.mesh.position.z = col.z;
+          if (col.z < -180) col.mesh.visible = false;
+        }
+        stepOuterTraffic(dt, -dragDist);
       }
-      auntiePursuit.y = 0;
+
+      // Position Auntie ahead toward +Z (starting point side), smoothly settling from her flogging position
+      const targetAuntieX = physics.x * 0.6;
+      const targetAuntieZ = 0.62;
+      auntiePursuit.x += (targetAuntieX - auntiePursuit.x) * (1 - Math.exp(-7 * dt));
+      auntiePursuit.y += (0 - auntiePursuit.y) * (1 - Math.exp(-12 * dt));
+      auntiePursuit.z += (targetAuntieZ - auntiePursuit.z) * (1 - Math.exp(-7 * dt));
+      auntiePursuit.mood = 'scold';
       auntieRig.root.visible = true;
       auntieRig.root.position.set(auntiePursuit.x, 0, auntiePursuit.z);
-      animateChasingAuntieRig(auntieRig, elapsedTime, runCycle, true);
+      animateChasingAuntieRig(auntieRig, elapsedTime, runCycle, true, {
+        dragging: true,
+        dragActive: isDraggingBack,
+        dragCycle: gameOverDragCycle,
+      });
+
+      // Compute exact world position of Auntie's clenched left wrist holding the runner's collar
+      auntieRig.root.updateMatrixWorld(true);
+      auntieRig.leftWrist.getWorldPosition(_dragHandPos);
+
+      // Animate runner sprawled on the asphalt, dynamically adjusting chest tilt to meet Auntie's fist height
+      runnerRig.root.visible = true;
+      animateRunnerRig(runnerRig, {
+        mode: 'drag',
+        emoteId: null,
+        time: elapsedTime,
+        runCycle,
+        laneVelocity: 0,
+        runnerY: 0,
+        collisionElapsed: collisionTimer,
+        introProgress: 0,
+        hasShield: false,
+        hasNitro: false,
+        dragActive: isDraggingBack,
+        dragPitchX: gameOverDragPitchX,
+      });
+
+      // Lock the runner's shirt collar cleanly onto Auntie's clenched left hand with zero gap
+      runnerRig.root.updateMatrixWorld(true);
+      _dragCollarPos.set(0, 0.415, 0);
+      runnerRig.thorax.localToWorld(_dragCollarPos);
+      const yDiff = _dragHandPos.y - _dragCollarPos.y;
+      gameOverDragPitchX = THREE.MathUtils.clamp(
+        gameOverDragPitchX + yDiff * Math.min(1, dt * 8) * 1.15,
+        -1.36,
+        -0.96,
+      );
+      runnerRig.root.position.x += _dragHandPos.x - _dragCollarPos.x;
+      runnerRig.root.position.z += _dragHandPos.z - _dragCollarPos.z;
+      runnerRig.root.position.y = 0;
+
+      // Kick up floor scraping dust puffs under the dragged runner's back & heels
+      if (isDraggingBack && Math.random() < 0.55) {
+        emitFootDust(runnerRig.root.position.x, runnerRig.root.position.z - 0.55, Math.random() < 0.5 ? -1 : 1, 0.85);
+      }
+
+      // Smooth side-3/4 camera angle framing both Auntie and the dragged runner clearly behind/beside the Results card
+      const dragCamSide = physics.x >= 0 ? -1 : 1;
+      _camTargetPos.set(
+        auntiePursuit.x + dragCamSide * 2.55,
+        1.85,
+        2.55,
+      );
+      _camTargetLook.set(auntiePursuit.x, 0.62, -0.35);
+      camera.position.lerp(_camTargetPos, 1 - Math.exp(-3.8 * dt));
+      _camLook.lerp(_camTargetLook, 1 - Math.exp(-4.5 * dt));
+      camera.lookAt(_camLook);
     }
     // When 'paused': simulation & timers remain completely frozen!
 
