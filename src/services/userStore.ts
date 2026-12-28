@@ -8,7 +8,7 @@ import {
   validateStrictAuthUsername,
   type OnboardingGender,
 } from './profileHelpers.ts';
-import { sanitizeE164Phone } from './phoneFormat.ts';
+import { normalizePhoneToE164, PHONE_AUTH_ERRORS, sanitizeE164Phone } from './phoneFormat.ts';
 
 export const USERS_STORAGE_KEY = 'buna_bolt_users';
 export const SESSION_STORAGE_KEY = 'buna_bolt_session';
@@ -380,6 +380,7 @@ export function updateLocalUserProfileAndSession(
     telegramId: string;
     uid?: string;
     username?: string | null;
+    phoneNumber?: string | null;
     hasPassword?: boolean;
     name: string;
     photoUrl: string | null;
@@ -455,6 +456,24 @@ export function updateLocalUserProfileAndSession(
     resolvedUsername = usernameCheck.username;
   }
 
+  let resolvedPhoneNumber: string | undefined =
+    existingRecord?.phoneNumber ?? currentSession?.phoneNumber;
+  if (input.phoneNumber !== undefined) {
+    const rawPhone = typeof input.phoneNumber === 'string' ? input.phoneNumber.trim() : '';
+    if (!rawPhone) {
+      throw new Error(PHONE_AUTH_ERRORS.REQUIRED);
+    }
+    const cleanPhone = sanitizeE164Phone(rawPhone) ?? normalizePhoneToE164(rawPhone);
+    if (!cleanPhone) {
+      throw new Error(PHONE_AUTH_ERRORS.INVALID_FORMAT);
+    }
+    const phoneOwner = getLocalUserByPhoneNumber(cleanPhone, storage);
+    if (phoneOwner && phoneOwner.telegramId !== cleanTelegramId) {
+      throw new Error(PHONE_AUTH_ERRORS.DUPLICATE_ACCOUNT);
+    }
+    resolvedPhoneNumber = cleanPhone;
+  }
+
   const updatedAccount = saveLocalUserRecord(
     {
       uid: existingRecord?.uid || currentSession?.uid || input.uid || `tg_${cleanTelegramId}`,
@@ -464,11 +483,7 @@ export function updateLocalUserProfileAndSession(
       username: resolvedUsername,
       ...(typeof resolvedHasPassword === 'boolean' ? { hasPassword: resolvedHasPassword } : {}),
       photoUrl: sanitizeAvatarOrPresetUrl(input.photoUrl),
-      ...(existingRecord?.phoneNumber
-        ? { phoneNumber: existingRecord.phoneNumber }
-        : currentSession?.phoneNumber
-          ? { phoneNumber: currentSession.phoneNumber }
-          : {}),
+      ...(resolvedPhoneNumber ? { phoneNumber: resolvedPhoneNumber } : {}),
       age: ageCheck.age,
       gender: validGender,
       country: validCountry,

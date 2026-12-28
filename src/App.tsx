@@ -918,6 +918,11 @@ function BunaBoltApp() {
             : updates.username !== undefined
               ? updates.username
               : (activeSession?.username ?? telegramUserRef.current?.username ?? null),
+        phoneNumber:
+          serverResult?.account.phoneNumber ??
+          updates.phoneNumber ??
+          activeSession?.phoneNumber ??
+          telegramUserRef.current?.phoneNumber,
         name: serverResult?.account.name ?? updates.name,
         photoUrl: serverResult ? serverResult.account.photoUrl : updates.photoUrl,
         age: serverResult?.account.age ?? updates.age,
@@ -937,6 +942,7 @@ function BunaBoltApp() {
         displayName: account.displayName,
         username: account.username ?? null,
         photoUrl: account.photoUrl ?? null,
+        ...(account.phoneNumber ? { phoneNumber: account.phoneNumber } : {}),
       };
       setTelegramUser(nextTelegramUser);
 

@@ -191,6 +191,17 @@ export function sanitizeE164Phone(raw: unknown): string | null {
   return cleaned;
 }
 
+const PRIMARY_SHARED_DIAL_ISO = new Set([
+  'ET',
+  'US',
+  'GB',
+  'RU',
+  'AU',
+  'FI',
+  'MA',
+  'NO',
+]);
+
 /**
  * Detects a matching country template from an E.164 string if available (for pre-filling Profile or editing).
  */
@@ -198,11 +209,49 @@ export function findCountryTemplateForE164(e164: string): PhoneCountryTemplate |
   const clean = sanitizeE164Phone(e164);
   if (!clean) return null;
   const bare = clean.slice(1);
-  // Sort longest dial code first so +251 / +254 / +971 match accurately before +1
-  const sorted = [...PHONE_COUNTRY_TEMPLATES].sort(
-    (a, b) => b.dialCode.length - a.dialCode.length,
-  );
+  // Sort longest dial code first so +251 / +254 / +1242 match accurately before +1,
+  // and prefer primary countries when multiple territories share a short dial code (e.g. +1 -> US, +44 -> GB).
+  const sorted = [...PHONE_COUNTRY_TEMPLATES].sort((a, b) => {
+    if (b.dialCode.length !== a.dialCode.length) {
+      return b.dialCode.length - a.dialCode.length;
+    }
+    const aPrimary = PRIMARY_SHARED_DIAL_ISO.has(a.iso) ? 1 : 0;
+    const bPrimary = PRIMARY_SHARED_DIAL_ISO.has(b.iso) ? 1 : 0;
+    return bPrimary - aPrimary;
+  });
   return sorted.find((tpl) => bare.startsWith(tpl.dialCode)) ?? null;
+}
+
+/**
+ * Resolves the initial country ISO and formatted subscriber display digits from a stored E.164 phone number.
+ */
+export function hydratePhoneFieldFromE164(
+  e164?: string | null,
+  preferredIso?: string | null,
+): { iso: string; digitsDisplay: string; template: PhoneCountryTemplate } {
+  const fallbackTemplate = getPhoneCountryTemplate(preferredIso ?? DEFAULT_PHONE_COUNTRY_ISO);
+  const clean = sanitizeE164Phone(e164);
+  if (!clean) {
+    return {
+      iso: fallbackTemplate.iso,
+      digitsDisplay: '',
+      template: fallbackTemplate,
+    };
+  }
+  const bare = clean.slice(1);
+  const preferredTemplate = preferredIso ? getPhoneCountryTemplate(preferredIso) : null;
+  const matchedTemplate =
+    preferredTemplate && bare.startsWith(preferredTemplate.dialCode)
+      ? preferredTemplate
+      : findCountryTemplateForE164(clean) ?? fallbackTemplate;
+  const nationalDigits = bare.startsWith(matchedTemplate.dialCode)
+    ? bare.slice(matchedTemplate.dialCode.length)
+    : bare;
+  return {
+    iso: matchedTemplate.iso,
+    digitsDisplay: formatSubscriberDigits(nationalDigits, matchedTemplate),
+    template: matchedTemplate,
+  };
 }
 
 /**

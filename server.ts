@@ -539,6 +539,7 @@ const handleForgotPasswordReset: express.RequestHandler = async (req, res) => {
   const body = (req.body ?? {}) as {
     username?: unknown;
     phoneNumber?: unknown;
+    countryDialCode?: unknown;
     newPassword?: unknown;
     password?: unknown;
   };
@@ -553,7 +554,12 @@ const handleForgotPasswordReset: express.RequestHandler = async (req, res) => {
     return;
   }
 
-  const cleanPhone = normalizePhoneToE164(body.phoneNumber);
+  const defaultDial =
+    typeof body.countryDialCode === 'string' && body.countryDialCode.trim()
+      ? body.countryDialCode.trim()
+      : '+251';
+  const cleanPhone =
+    normalizePhoneToE164(body.phoneNumber, defaultDial) ?? sanitizeE164Phone(body.phoneNumber);
   if (!cleanPhone) {
     res.status(400).json({
       ok: false,
@@ -1109,6 +1115,8 @@ const handleProfileUpdate: express.RequestHandler = async (req, res) => {
     displayName?: unknown;
     username?: unknown;
     password?: unknown;
+    phoneNumber?: unknown;
+    countryDialCode?: unknown;
     photoUrl?: unknown;
     age?: unknown;
     gender?: unknown;
@@ -1133,6 +1141,34 @@ const handleProfileUpdate: express.RequestHandler = async (req, res) => {
     nextUsername = usernameCheck.username;
   }
 
+  let nextPhoneNumber: string | undefined = undefined;
+  if (body.phoneNumber !== undefined) {
+    const rawPhone = typeof body.phoneNumber === 'string' ? body.phoneNumber.trim() : '';
+    if (!rawPhone) {
+      res.status(400).json({
+        ok: false,
+        code: 'PHONE_REQUIRED',
+        error: 'Phone number is required and cannot be empty.',
+      });
+      return;
+    }
+    const defaultDial =
+      typeof body.countryDialCode === 'string' && body.countryDialCode.trim()
+        ? body.countryDialCode.trim()
+        : '+251';
+    const cleanPhone =
+      normalizePhoneToE164(rawPhone, defaultDial) ?? sanitizeE164Phone(rawPhone);
+    if (!cleanPhone) {
+      res.status(400).json({
+        ok: false,
+        code: 'PHONE_INVALID',
+        error: PHONE_AUTH_ERRORS.INVALID_FORMAT,
+      });
+      return;
+    }
+    nextPhoneNumber = cleanPhone;
+  }
+
   let nextPasswordHash: string | undefined;
   if (body.password !== undefined && body.password !== null && String(body.password) !== '') {
     const passwordCheck = validateOptionalAuthPassword(body.password);
@@ -1150,6 +1186,7 @@ const handleProfileUpdate: express.RequestHandler = async (req, res) => {
       telegramId: sessionUser.telegramId,
       displayName: rawDisplayName,
       ...(nextUsername !== undefined ? { username: nextUsername } : {}),
+      ...(nextPhoneNumber !== undefined ? { phoneNumber: nextPhoneNumber } : {}),
       ...(nextPasswordHash ? { passwordHash: nextPasswordHash } : {}),
       photoUrl: body.photoUrl === null ? null : typeof body.photoUrl === 'string' ? body.photoUrl : null,
       ...(body.age !== undefined ? { age: body.age as number | string } : {}),

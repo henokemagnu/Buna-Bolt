@@ -24,7 +24,18 @@ import {
   UsernameRequiredError,
   verifyPasswordScrypt,
 } from './store.ts';
-import { normalizePhoneToE164 } from '../src/services/phoneFormat.ts';
+import {
+  getPhoneCountryTemplate,
+  hydratePhoneFieldFromE164,
+  normalizePhoneToE164,
+  normalizeToE164Phone,
+  PHONE_COUNTRY_TEMPLATES,
+} from '../src/services/phoneFormat.ts';
+import {
+  createLocalUserRecord,
+  updateLocalUserProfileAndSession,
+  type StorageLike,
+} from '../src/services/userStore.ts';
 import {
   checkPasswordRules,
   normalizeAuthUsername,
@@ -397,5 +408,154 @@ test('auth box language key buna_bolt_lang and translations cover en, am, and es
     assert.ok(TRANSLATIONS[code].telegramGateCopyBtn.length > 0);
     assert.ok(TRANSLATIONS[code].telegramGateCopied.length > 0);
     assert.ok(TRANSLATIONS[code].telegramGateHint.length > 0);
+  }
+});
+
+test('230+ country phone templates hydrate, format, and update cleanly in Profile and Sign-Up without coupling Country', () => {
+  assert.ok(
+    PHONE_COUNTRY_TEMPLATES.length >= 230,
+    `Expected at least 230 countries/territories, got ${PHONE_COUNTRY_TEMPLATES.length}`,
+  );
+  assert.equal(PHONE_COUNTRY_TEMPLATES[0].iso, 'ET');
+
+  // Empty/missing phone defaults cleanly to Ethiopia (+251)
+  const emptyHydrated = hydratePhoneFieldFromE164(null);
+  assert.equal(emptyHydrated.iso, 'ET');
+  assert.equal(emptyHydrated.digitsDisplay, '');
+
+  // Stored E.164 numbers hydrate back with accurate country template and formatting
+  const etHydrated = hydratePhoneFieldFromE164('+251911223344');
+  assert.equal(etHydrated.iso, 'ET');
+  assert.equal(etHydrated.digitsDisplay, '911 223 344');
+
+  const usHydrated = hydratePhoneFieldFromE164('+14155550199');
+  assert.equal(usHydrated.iso, 'US');
+  assert.equal(usHydrated.digitsDisplay, '(415) 555-0199');
+
+  const keParsed = normalizeToE164Phone('0712 345 678', getPhoneCountryTemplate('KE'));
+  assert.equal(keParsed.ok, true);
+  if (keParsed.ok) {
+    assert.equal(keParsed.e164, '+254712345678');
+  }
+
+  // Local profile update allows supplying missing phoneNumber & keeps Country independent
+  const mem = new Map<string, string>();
+  const storage: StorageLike = {
+    getItem: (k) => mem.get(k) ?? null,
+    setItem: (k, v) => { mem.set(k, v); },
+    removeItem: (k) => { mem.delete(k); },
+  };
+  createLocalUserRecord(
+    {
+      telegramId: '980001',
+      displayName: 'Heni Martin',
+      username: 'heni_martin',
+      photoUrl: null,
+      age: 24,
+      gender: 'Male',
+      country: 'Ethiopia',
+    },
+    storage,
+  );
+  createLocalUserRecord(
+    {
+      telegramId: '980002',
+      displayName: 'Other Runner',
+      username: 'other_runner',
+      photoUrl: null,
+      phoneNumber: '+447911123456',
+      age: 28,
+      gender: 'Female',
+      country: 'United Kingdom',
+    },
+    storage,
+  );
+
+  // Updating heni_martin's missing phone with a US number keeps Country = 'Ethiopia'
+  const repaired = updateLocalUserProfileAndSession(
+    {
+      telegramId: '980001',
+      name: 'Heni Martin',
+      username: 'heni_martin',
+      phoneNumber: '+14155550199',
+      photoUrl: null,
+      age: 24,
+      gender: 'Male',
+      country: 'Ethiopia',
+    },
+    storage,
+  );
+  assert.equal(repaired.account.phoneNumber, '+14155550199');
+  assert.equal(repaired.session.phoneNumber, '+14155550199');
+  assert.equal(repaired.account.country, 'Ethiopia');
+
+  // Claiming another account's phone rejects duplicate
+  assert.throws(() =>
+    updateLocalUserProfileAndSession(
+      {
+        telegramId: '980001',
+        name: 'Heni Martin',
+        username: 'heni_martin',
+        phoneNumber: '+447911123456',
+        photoUrl: null,
+        age: 24,
+        gender: 'Male',
+        country: 'Ethiopia',
+      },
+      storage,
+    ),
+  );
+});
+
+test('updateServerUserAccount updates phoneNumber while enforcing uniqueness across accounts', () => {
+  const tgA = '96000222001';
+  const tgB = '96000222002';
+  deleteServerAccountCompletely(tgA, `tg_${tgA}`);
+  deleteServerAccountCompletely(tgB, `tg_${tgB}`);
+
+  try {
+    createServerUserAccount({
+      telegramId: tgA,
+      displayName: 'Runner One',
+      username: 'runner_phone_a',
+      photoUrl: null,
+      phoneNumber: '+251911220001',
+      country: 'Ethiopia',
+    });
+    createServerUserAccount({
+      telegramId: tgB,
+      displayName: 'Runner Two',
+      username: 'runner_phone_b',
+      photoUrl: null,
+      phoneNumber: '+251911220002',
+      country: 'Ethiopia',
+    });
+
+    const updatedA = updateServerUserAccount({
+      telegramId: tgA,
+      displayName: 'Runner One',
+      username: 'runner_phone_a',
+      phoneNumber: '+491701234567',
+      photoUrl: null,
+      country: 'Ethiopia',
+    });
+    assert.equal(updatedA.phoneNumber, '+491701234567');
+    assert.equal(updatedA.country, 'Ethiopia');
+
+    assert.throws(
+      () =>
+        updateServerUserAccount({
+          telegramId: tgA,
+          displayName: 'Runner One',
+          username: 'runner_phone_a',
+          phoneNumber: '+251911220002',
+          photoUrl: null,
+          country: 'Ethiopia',
+        }),
+      PhoneConflictError,
+    );
+  } finally {
+    deleteServerAccountCompletely(tgA, `tg_${tgA}`);
+    deleteServerAccountCompletely(tgB, `tg_${tgB}`);
   }
 });

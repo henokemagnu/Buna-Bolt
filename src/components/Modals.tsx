@@ -71,9 +71,24 @@ import {
   TelegramSvgIcon,
   UpgradesTabSvgIcon,
 } from './BunaIcons';
+import {
+  CountryDialCodeOverlay,
+  InternationalPhoneField,
+  type PhoneAvailabilityState,
+} from './InternationalPhoneField';
 import { PasswordRuleChecklist } from './PasswordRuleChecklist';
 import { processAvatarUploadFile } from '../services/avatarUpload';
 import {
+  formatSubscriberDigits,
+  getPhoneCountryTemplate,
+  hydratePhoneFieldFromE164,
+  normalizeToE164Phone,
+  PHONE_AUTH_ERRORS,
+  type PhoneCountryTemplate,
+} from '../services/phoneFormat';
+import {
+  checkAuthAvailability,
+  TelegramAuthError,
   type PendingTelegramRegistration,
   type TelegramUser,
 } from '../services/telegramAuth';
@@ -2990,6 +3005,8 @@ export interface ProfileUpdatePayload {
   country: string;
   username?: string;
   password?: string;
+  phoneNumber?: string;
+  countryDialCode?: string;
 }
 
 interface ProfileModalProps {
@@ -3023,6 +3040,11 @@ export function ProfileModal({
     : telegramUser?.telegramId
       ? getLocalUserByTelegramId(telegramUser.telegramId)
       : null;
+  const initialPhoneE164 =
+    session?.phoneNumber ??
+    telegramUser?.phoneNumber ??
+    localAccountRecord?.phoneNumber ??
+    null;
   const lastNameChangedAt =
     session?.lastNameChangedAt ?? localAccountRecord?.lastNameChangedAt ?? null;
   const nameCooldown = getNameChangeCooldownStatus(lastNameChangedAt);
@@ -3032,6 +3054,15 @@ export function ProfileModal({
   const [usernameInput, setUsernameInput] = useState(initialUsername);
   const [passwordInput, setPasswordInput] = useState('');
   const [showPassword, setShowPassword] = useState(false);
+  const [phoneCountryIso, setPhoneCountryIso] = useState<string>(
+    () => hydratePhoneFieldFromE164(initialPhoneE164).iso,
+  );
+  const [phoneDigitsDisplay, setPhoneDigitsDisplay] = useState<string>(
+    () => hydratePhoneFieldFromE164(initialPhoneE164).digitsDisplay,
+  );
+  const [phoneError, setPhoneError] = useState<string | null>(null);
+  const [phoneAvail, setPhoneAvail] = useState<PhoneAvailabilityState>('idle');
+  const [countryPickerOpen, setCountryPickerOpen] = useState(false);
   const [photoUrl, setPhotoUrl] = useState<string | null>(initialPhoto);
   const [ageInput, setAgeInput] = useState(initialAge);
   const [gender, setGender] = useState<OnboardingGender>(initialGender);
@@ -3050,10 +3081,71 @@ export function ProfileModal({
   const [deleteBusy, setDeleteBusy] = useState(false);
 
   const fileInputRef = useRef<HTMLInputElement | null>(null);
+  const phoneInputRef = useRef<HTMLInputElement | null>(null);
+  const phoneReqIdRef = useRef(0);
+  const phoneTemplate = getPhoneCountryTemplate(phoneCountryIso);
 
   useEffect(() => {
     setImgError(false);
   }, [photoUrl]);
+
+  const handleOpenPhoneCountryPicker = () => {
+    if (saving || uploadingPhoto) return;
+    setCountryPickerOpen(true);
+  };
+
+  const handleClosePhoneCountryPicker = () => {
+    setCountryPickerOpen(false);
+    window.setTimeout(() => phoneInputRef.current?.focus(), 30);
+  };
+
+  const handleSelectPhoneCountryTemplate = (tpl: PhoneCountryTemplate) => {
+    setPhoneCountryIso(tpl.iso);
+    setPhoneDigitsDisplay((prev) => formatSubscriberDigits(prev, tpl));
+    setPhoneError(null);
+    setPhoneAvail('idle');
+    setSavedNotice(false);
+    setErrorMsg(null);
+    phoneReqIdRef.current += 1;
+    setCountryPickerOpen(false);
+    window.setTimeout(() => phoneInputRef.current?.focus(), 30);
+  };
+
+  const handlePhoneBlur = async () => {
+    if (!phoneDigitsDisplay.trim()) {
+      setPhoneAvail('idle');
+      setPhoneError(PHONE_AUTH_ERRORS.REQUIRED);
+      return;
+    }
+    const parsed = normalizeToE164Phone(phoneDigitsDisplay, phoneTemplate);
+    if (!parsed.ok) {
+      setPhoneAvail('idle');
+      setPhoneError(parsed.error);
+      return;
+    }
+    const reqId = ++phoneReqIdRef.current;
+    setPhoneAvail('checking');
+    setPhoneError(null);
+    try {
+      const result = await checkAuthAvailability({
+        phoneNumber: parsed.e164,
+        countryDialCode: `+${phoneTemplate.dialCode}`,
+      });
+      if (reqId !== phoneReqIdRef.current) return;
+      if (result.phone && !result.phone.available) {
+        setPhoneAvail('taken');
+        setPhoneError(result.phone.error || PHONE_AUTH_ERRORS.DUPLICATE_ACCOUNT);
+      } else if (result.phone?.available) {
+        setPhoneAvail('available');
+        setPhoneError(null);
+      } else {
+        setPhoneAvail('idle');
+      }
+    } catch {
+      if (reqId !== phoneReqIdRef.current) return;
+      setPhoneAvail('idle');
+    }
+  };
 
   const handleOpenDeleteWarning = () => {
     audioManager.playMenuClick();
@@ -3172,6 +3264,27 @@ export function ProfileModal({
       return;
     }
 
+    if (!phoneDigitsDisplay.trim()) {
+      setPhoneError(PHONE_AUTH_ERRORS.REQUIRED);
+      setErrorMsg(PHONE_AUTH_ERRORS.REQUIRED);
+      phoneInputRef.current?.focus();
+      return;
+    }
+    const parsedPhone = normalizeToE164Phone(phoneDigitsDisplay, phoneTemplate);
+    if (!parsedPhone.ok) {
+      setPhoneError(parsedPhone.error);
+      setErrorMsg(parsedPhone.error);
+      phoneInputRef.current?.focus();
+      return;
+    }
+    if (phoneAvail === 'taken') {
+      const msg = phoneError || PHONE_AUTH_ERRORS.DUPLICATE_ACCOUNT;
+      setPhoneError(msg);
+      setErrorMsg(msg);
+      phoneInputRef.current?.focus();
+      return;
+    }
+
     const passwordCheck = validateOptionalAuthPassword(passwordInput);
     if (!passwordCheck.valid) {
       setErrorMsg(passwordCheck.error);
@@ -3187,15 +3300,29 @@ export function ProfileModal({
         gender: validGender,
         country: validCountry,
         username: usernameCheck.username,
+        phoneNumber: parsedPhone.e164,
+        countryDialCode: `+${phoneTemplate.dialCode}`,
         ...(passwordCheck.password ? { password: passwordCheck.password } : {}),
       });
       setNameInput(nameToSave);
       setUsernameInput(usernameCheck.username);
+      setPhoneError(null);
+      setPhoneAvail('available');
       setPasswordInput('');
       setShowPassword(false);
       setSavedNotice(true);
     } catch (err) {
-      setErrorMsg(err instanceof Error ? err.message : 'Unable to save profile changes.');
+      const msg = err instanceof Error ? err.message : 'Unable to save profile changes.';
+      const code = err instanceof TelegramAuthError ? err.errorCode : undefined;
+      if (
+        code === 'PHONE_TAKEN' ||
+        code === 'PHONE_REQUIRED' ||
+        code === 'PHONE_INVALID'
+      ) {
+        setPhoneError(msg);
+        if (code === 'PHONE_TAKEN') setPhoneAvail('taken');
+      }
+      setErrorMsg(msg);
     } finally {
       setSaving(false);
     }
@@ -3209,22 +3336,37 @@ export function ProfileModal({
       data-testid="profile-modal"
       className="absolute inset-0 z-30 bg-black/75 backdrop-blur-sm flex items-center justify-center p-4"
     >
-      <div className="w-full max-w-sm max-h-[90vh] overflow-y-auto rounded-3xl bg-[#261409] border-2 border-[#f59e0b] p-5 text-[#fff8eb] shadow-2xl space-y-4">
-        <div className="flex items-center justify-between gap-2">
-          <div className="flex items-center gap-2 min-w-0">
-            <User className="w-5 h-5 text-[#fbbf24] shrink-0" />
-            <h2 className="font-laser uppercase text-xl text-[#fde68a] truncate">Profile</h2>
-          </div>
-          <button
-            type="button"
-            aria-label={t.close}
-            data-testid="profile-modal-close"
-            onClick={onClose}
-            className="min-w-[40px] min-h-[40px] rounded-xl bg-[#1a0d05] hover:bg-[#381d0e] border border-[#78350f] flex items-center justify-center text-[#fde68a] cursor-pointer shrink-0"
-          >
-            <X className="w-4 h-4" />
-          </button>
-        </div>
+      <div
+        className={`w-full max-w-sm rounded-3xl bg-[#261409] border-2 border-[#f59e0b] p-5 text-[#fff8eb] shadow-2xl ${
+          countryPickerOpen
+            ? 'h-[min(86vh,560px)] flex flex-col overflow-hidden'
+            : 'max-h-[90vh] overflow-y-auto space-y-4'
+        }`}
+      >
+        {countryPickerOpen ? (
+          <CountryDialCodeOverlay
+            selectedIso={phoneCountryIso}
+            onSelectTemplate={handleSelectPhoneCountryTemplate}
+            onClose={handleClosePhoneCountryPicker}
+            testIdPrefix="profile-edit-phone-country"
+          />
+        ) : (
+          <>
+            <div className="flex items-center justify-between gap-2">
+              <div className="flex items-center gap-2 min-w-0">
+                <User className="w-5 h-5 text-[#fbbf24] shrink-0" />
+                <h2 className="font-laser uppercase text-xl text-[#fde68a] truncate">Profile</h2>
+              </div>
+              <button
+                type="button"
+                aria-label={t.close}
+                data-testid="profile-modal-close"
+                onClick={onClose}
+                className="min-w-[40px] min-h-[40px] rounded-xl bg-[#1a0d05] hover:bg-[#381d0e] border border-[#78350f] flex items-center justify-center text-[#fde68a] cursor-pointer shrink-0"
+              >
+                <X className="w-4 h-4" />
+              </button>
+            </div>
 
         {/* Circular Avatar & Player Identity */}
         <div className="flex flex-col items-center text-center gap-1.5">
@@ -3508,6 +3650,36 @@ export function ProfileModal({
             </div>
           </div>
 
+          {/* Phone Number (with 230+ Country Dial-Code Picker, independent from Profile Country) */}
+          <InternationalPhoneField
+            id="profile-edit-phone"
+            label={t.authPhoneNumberLabel}
+            required
+            template={phoneTemplate}
+            value={phoneDigitsDisplay}
+            onChange={(formatted) => {
+              setPhoneDigitsDisplay(formatted);
+              phoneReqIdRef.current += 1;
+              setPhoneAvail('idle');
+              setSavedNotice(false);
+              if (phoneError) setPhoneError(null);
+              if (errorMsg) setErrorMsg(null);
+            }}
+            onBlur={() => void handlePhoneBlur()}
+            onOpenCountryPicker={handleOpenPhoneCountryPicker}
+            countryPickerExpanded={countryPickerOpen}
+            disabled={saving}
+            error={phoneError}
+            availability={phoneAvail}
+            checkingLabel={t.authChecking}
+            inputRef={phoneInputRef}
+            labelClassName="block text-[11px] font-bold uppercase tracking-wider text-[#fcd34d]"
+            countryBtnTestId="profile-edit-phone-country-btn"
+            inputTestId="profile-edit-phone"
+            errorTestId="profile-edit-phone-error"
+            availableTestId="profile-edit-phone-available"
+          />
+
           {/* Age & Gender */}
           <div className="grid grid-cols-2 gap-2.5">
             <div>
@@ -3652,6 +3824,8 @@ export function ProfileModal({
             <span>Delete Account</span>
           </button>
         </div>
+          </>
+        )}
       </div>
 
       {/* Step 1: Warning Modal before Account Deletion */}

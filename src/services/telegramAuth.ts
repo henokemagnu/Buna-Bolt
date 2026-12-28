@@ -926,6 +926,7 @@ export async function signInWithUsernamePassword(params: {
 export async function resetPasswordWithPhone(params: {
   username: string;
   phoneNumber: string;
+  countryDialCode?: string;
   newPassword: string;
 }): Promise<{ user: TelegramUser; account: BunaBoltUserRecord; profile?: PlayerProfile }> {
   const cleanUsername = normalizeAuthUsername(params.username);
@@ -936,7 +937,9 @@ export async function resetPasswordWithPhone(params: {
     });
   }
 
-  const cleanPhone = normalizePhoneToE164(params.phoneNumber);
+  const defaultDial = params.countryDialCode?.trim() || '+251';
+  const cleanPhone =
+    normalizePhoneToE164(params.phoneNumber, defaultDial) ?? sanitizeE164Phone(params.phoneNumber);
   if (!cleanPhone) {
     throw new TelegramAuthError(PHONE_AUTH_ERRORS.INVALID_FORMAT, {
       errorCode: 'INVALID_PHONE',
@@ -960,6 +963,7 @@ export async function resetPasswordWithPhone(params: {
       body: JSON.stringify({
         username: usernameCheck.username,
         phoneNumber: cleanPhone,
+        ...(params.countryDialCode ? { countryDialCode: params.countryDialCode } : {}),
         newPassword: pwCheck.password,
       }),
     },
@@ -1247,6 +1251,8 @@ export async function completeTelegramAccountCreation(params: {
 export async function updateTelegramAccountProfile(params: {
   name: string;
   username?: string;
+  phoneNumber?: string;
+  countryDialCode?: string;
   password?: string;
   photoUrl: string | null;
   age: number;
@@ -1270,6 +1276,25 @@ export async function updateTelegramAccountProfile(params: {
     validatedUsername = usernameCheck.username;
   }
 
+  let validatedPhone: string | undefined;
+  if (params.phoneNumber !== undefined) {
+    const rawPhone = typeof params.phoneNumber === 'string' ? params.phoneNumber.trim() : '';
+    if (!rawPhone) {
+      throw new TelegramAuthError(PHONE_AUTH_ERRORS.REQUIRED, {
+        errorCode: 'PHONE_REQUIRED',
+      });
+    }
+    const defaultDial = params.countryDialCode?.trim() || '+251';
+    const cleanPhone =
+      normalizePhoneToE164(rawPhone, defaultDial) ?? sanitizeE164Phone(rawPhone);
+    if (!cleanPhone) {
+      throw new TelegramAuthError(PHONE_AUTH_ERRORS.INVALID_FORMAT, {
+        errorCode: 'PHONE_INVALID',
+      });
+    }
+    validatedPhone = cleanPhone;
+  }
+
   const resp = await fetchWithTimeout(
     '/api/auth/telegram/profile',
     {
@@ -1283,6 +1308,8 @@ export async function updateTelegramAccountProfile(params: {
         name: cleanName,
         displayName: cleanName,
         ...(validatedUsername !== undefined ? { username: validatedUsername } : {}),
+        ...(validatedPhone !== undefined ? { phoneNumber: validatedPhone } : {}),
+        ...(params.countryDialCode ? { countryDialCode: params.countryDialCode } : {}),
         ...(params.password ? { password: params.password } : {}),
         photoUrl: params.photoUrl,
         age: params.age,

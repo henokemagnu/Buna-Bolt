@@ -11,7 +11,6 @@ import {
   KeyRound,
   Loader2,
   LogIn,
-  Search,
   UserPlus,
   X,
 } from 'lucide-react';
@@ -20,10 +19,9 @@ import type { PlayerProfile } from '../game/types';
 import { processAvatarUploadFile } from '../services/avatarUpload';
 import {
   DEFAULT_PHONE_COUNTRY_ISO,
-  filterPhoneCountries,
   formatSubscriberDigits,
   getPhoneCountryTemplate,
-  normalizePhoneToE164,
+  hydratePhoneFieldFromE164,
   normalizeToE164Phone,
   PHONE_AUTH_ERRORS,
   type PhoneCountryTemplate,
@@ -62,6 +60,11 @@ import {
   type BunaBoltUserRecord,
 } from '../services/userStore';
 import { SiniSvgIcon } from './BunaIcons';
+import {
+  CountryDialCodeOverlay,
+  InternationalPhoneField,
+  type PhoneAvailabilityState,
+} from './InternationalPhoneField';
 import { useLanguage } from './LanguageContext';
 import { PasswordRuleChecklist } from './PasswordRuleChecklist';
 
@@ -113,7 +116,9 @@ export function OnboardingAuthModal({ onAuthenticated }: OnboardingAuthModalProp
 
   // Forgot Password recovery sub-view state (Username + Registered Phone + New Password)
   const [forgotUsername, setForgotUsername] = useState('');
-  const [forgotPhone, setForgotPhone] = useState('');
+  const [forgotCountryIso, setForgotCountryIso] = useState<string>(DEFAULT_PHONE_COUNTRY_ISO);
+  const [forgotPhoneDigits, setForgotPhoneDigits] = useState('');
+  const [forgotPhoneError, setForgotPhoneError] = useState<string | null>(null);
   const [forgotNewPassword, setForgotNewPassword] = useState('');
   const [showForgotNewPassword, setShowForgotNewPassword] = useState(false);
   const [forgotError, setForgotError] = useState<string | null>(null);
@@ -121,32 +126,33 @@ export function OnboardingAuthModal({ onAuthenticated }: OnboardingAuthModalProp
   // Sign-Up mandatory Username + Phone Number + Password state
   const [signUpUsername, setSignUpUsername] = useState('');
   const [signUpUsernameError, setSignUpUsernameError] = useState<string | null>(null);
-  const [signUpUsernameAvail, setSignUpUsernameAvail] = useState<
-    'idle' | 'checking' | 'available' | 'taken'
-  >('idle');
+  const [signUpUsernameAvail, setSignUpUsernameAvail] =
+    useState<PhoneAvailabilityState>('idle');
   const [signUpPassword, setSignUpPassword] = useState('');
   const [showSignUpPassword, setShowSignUpPassword] = useState(false);
   const [signUpPasswordError, setSignUpPasswordError] = useState<string | null>(null);
   const [signUpGeneralError, setSignUpGeneralError] = useState<string | null>(null);
   const [signUpSubmitAttempted, setSignUpSubmitAttempted] = useState(false);
 
+  // Shared 230+ Country Overlay target across Sign-Up, Forgot Password & Complete Profile
+  const [countryPickerTarget, setCountryPickerTarget] = useState<
+    'signup' | 'forgot-password' | 'complete-profile' | null
+  >(null);
+
   // International phone entry state (Sign-Up)
   const [selectedCountryIso, setSelectedCountryIso] = useState<string>(DEFAULT_PHONE_COUNTRY_ISO);
-  const [countryPickerOpen, setCountryPickerOpen] = useState(false);
-  const [countrySearchQuery, setCountrySearchQuery] = useState('');
   const [phoneDigitsDisplay, setPhoneDigitsDisplay] = useState('');
   const [phoneError, setPhoneError] = useState<string | null>(null);
-  const [phoneAvail, setPhoneAvail] = useState<
-    'idle' | 'checking' | 'available' | 'taken'
-  >('idle');
-  const [verifiedPhoneFormatted, setVerifiedPhoneFormatted] = useState<string>('');
-  const searchInputRef = useRef<HTMLInputElement | null>(null);
+  const [phoneAvail, setPhoneAvail] = useState<PhoneAvailabilityState>('idle');
   const signUpUsernameInputRef = useRef<HTMLInputElement | null>(null);
   const phoneInputRef = useRef<HTMLInputElement | null>(null);
+  const forgotPhoneInputRef = useRef<HTMLInputElement | null>(null);
+  const profilePhoneInputRef = useRef<HTMLInputElement | null>(null);
   const signUpPasswordInputRef = useRef<HTMLInputElement | null>(null);
   const signUpUsernameReqIdRef = useRef(0);
   const signUpPhoneReqIdRef = useRef(0);
   const profileUsernameReqIdRef = useRef(0);
+  const profilePhoneReqIdRef = useRef(0);
 
   // Created account & Profile Adjusting fields
   const [createdAccount, setCreatedAccount] = useState<{
@@ -157,9 +163,13 @@ export function OnboardingAuthModal({ onAuthenticated }: OnboardingAuthModalProp
   const [fullName, setFullName] = useState('');
   const [profileUsername, setProfileUsername] = useState('');
   const [profileUsernameError, setProfileUsernameError] = useState<string | null>(null);
-  const [profileUsernameAvail, setProfileUsernameAvail] = useState<
-    'idle' | 'checking' | 'available' | 'taken'
-  >('idle');
+  const [profileUsernameAvail, setProfileUsernameAvail] =
+    useState<PhoneAvailabilityState>('idle');
+  const [profilePhoneCountryIso, setProfilePhoneCountryIso] =
+    useState<string>(DEFAULT_PHONE_COUNTRY_ISO);
+  const [profilePhoneDigits, setProfilePhoneDigits] = useState('');
+  const [profilePhoneError, setProfilePhoneError] = useState<string | null>(null);
+  const [profilePhoneAvail, setProfilePhoneAvail] = useState<PhoneAvailabilityState>('idle');
   const [photoUrl, setPhotoUrl] = useState<string | null>(null);
   const [ageInput, setAgeInput] = useState('');
   const [gender, setGender] = useState<OnboardingGender>('Male');
@@ -174,32 +184,14 @@ export function OnboardingAuthModal({ onAuthenticated }: OnboardingAuthModalProp
     () => getPhoneCountryTemplate(selectedCountryIso),
     [selectedCountryIso],
   );
-
-  const filteredCountries = useMemo(
-    () => filterPhoneCountries(countrySearchQuery),
-    [countrySearchQuery],
+  const forgotTemplate = useMemo(
+    () => getPhoneCountryTemplate(forgotCountryIso),
+    [forgotCountryIso],
   );
-
-  // Manage full-card country overlay focus & Escape close
-  useEffect(() => {
-    if (!countryPickerOpen) return;
-    const focusTimer = window.setTimeout(() => {
-      searchInputRef.current?.focus();
-    }, 30);
-    const handleKeyDown = (e: KeyboardEvent) => {
-      if (e.key === 'Escape') {
-        e.preventDefault();
-        setCountryPickerOpen(false);
-        setCountrySearchQuery('');
-        window.setTimeout(() => phoneInputRef.current?.focus(), 30);
-      }
-    };
-    window.addEventListener('keydown', handleKeyDown);
-    return () => {
-      window.clearTimeout(focusTimer);
-      window.removeEventListener('keydown', handleKeyDown);
-    };
-  }, [countryPickerOpen]);
+  const profilePhoneTemplate = useMemo(
+    () => getPhoneCountryTemplate(profilePhoneCountryIso),
+    [profilePhoneCountryIso],
+  );
 
   const handleLanguageChange = (nextLang: LanguageCode) => {
     languageChangedInModalRef.current = true;
@@ -214,39 +206,62 @@ export function OnboardingAuthModal({ onAuthenticated }: OnboardingAuthModalProp
     setPhoneError(null);
     setSignUpPasswordError(null);
     setSignUpGeneralError(null);
-    setCountryPickerOpen(false);
-    setCountrySearchQuery('');
+    setCountryPickerTarget(null);
     if (tab === 'signup') {
       window.setTimeout(() => signUpUsernameInputRef.current?.focus(), 60);
     }
   };
 
-  const handleOpenCountryPicker = () => {
+  const focusPhoneInputForTarget = (
+    target: 'signup' | 'forgot-password' | 'complete-profile' | null,
+  ) => {
+    window.setTimeout(() => {
+      if (target === 'signup') phoneInputRef.current?.focus();
+      else if (target === 'forgot-password') forgotPhoneInputRef.current?.focus();
+      else if (target === 'complete-profile') profilePhoneInputRef.current?.focus();
+    }, 30);
+  };
+
+  const handleOpenCountryPicker = (
+    target: 'signup' | 'forgot-password' | 'complete-profile',
+  ) => {
     if (busyAction) return;
-    setCountrySearchQuery('');
-    setCountryPickerOpen(true);
+    setCountryPickerTarget(target);
   };
 
   const handleCloseCountryPicker = () => {
-    setCountryPickerOpen(false);
-    setCountrySearchQuery('');
-    window.setTimeout(() => phoneInputRef.current?.focus(), 30);
+    const returningTo = countryPickerTarget;
+    setCountryPickerTarget(null);
+    focusPhoneInputForTarget(returningTo);
   };
 
   const handleSelectCountryTemplate = (tpl: PhoneCountryTemplate) => {
-    setSelectedCountryIso(tpl.iso);
-    setPhoneDigitsDisplay((prev) => formatSubscriberDigits(prev, tpl));
-    setPhoneError(null);
-    setPhoneAvail('idle');
-    setSignUpGeneralError(null);
-    signUpPhoneReqIdRef.current += 1;
-    setCountryPickerOpen(false);
-    setCountrySearchQuery('');
-    window.setTimeout(() => phoneInputRef.current?.focus(), 30);
+    const activeTarget = countryPickerTarget;
+    if (activeTarget === 'signup') {
+      setSelectedCountryIso(tpl.iso);
+      setPhoneDigitsDisplay((prev) => formatSubscriberDigits(prev, tpl));
+      setPhoneError(null);
+      setPhoneAvail('idle');
+      setSignUpGeneralError(null);
+      signUpPhoneReqIdRef.current += 1;
+    } else if (activeTarget === 'forgot-password') {
+      setForgotCountryIso(tpl.iso);
+      setForgotPhoneDigits((prev) => formatSubscriberDigits(prev, tpl));
+      setForgotPhoneError(null);
+      setForgotError(null);
+    } else if (activeTarget === 'complete-profile') {
+      setProfilePhoneCountryIso(tpl.iso);
+      setProfilePhoneDigits((prev) => formatSubscriberDigits(prev, tpl));
+      setProfilePhoneError(null);
+      setProfilePhoneAvail('idle');
+      setProfileError(null);
+      profilePhoneReqIdRef.current += 1;
+    }
+    setCountryPickerTarget(null);
+    focusPhoneInputForTarget(activeTarget);
   };
 
-  const handlePhoneInputChange = (e: React.ChangeEvent<HTMLInputElement>) => {
-    const formatted = formatSubscriberDigits(e.target.value, selectedTemplate);
+  const handlePhoneInputChange = (formatted: string) => {
     setPhoneDigitsDisplay(formatted);
     signUpPhoneReqIdRef.current += 1;
     setPhoneAvail('idle');
@@ -367,6 +382,43 @@ export function OnboardingAuthModal({ onAuthenticated }: OnboardingAuthModalProp
     }
   };
 
+  const handleProfilePhoneBlur = async () => {
+    if (!profilePhoneDigits.trim()) {
+      setProfilePhoneAvail('idle');
+      setProfilePhoneError(PHONE_AUTH_ERRORS.REQUIRED);
+      return;
+    }
+    const parsed = normalizeToE164Phone(profilePhoneDigits, profilePhoneTemplate);
+    if (!parsed.ok) {
+      setProfilePhoneAvail('idle');
+      setProfilePhoneError(parsed.error);
+      return;
+    }
+
+    const reqId = ++profilePhoneReqIdRef.current;
+    setProfilePhoneAvail('checking');
+    setProfilePhoneError(null);
+    try {
+      const result = await checkAuthAvailability({
+        phoneNumber: parsed.e164,
+        countryDialCode: `+${profilePhoneTemplate.dialCode}`,
+      });
+      if (reqId !== profilePhoneReqIdRef.current) return;
+      if (result.phone && !result.phone.available) {
+        setProfilePhoneAvail('taken');
+        setProfilePhoneError(result.phone.error || PHONE_AUTH_ERRORS.DUPLICATE_ACCOUNT);
+      } else if (result.phone?.available) {
+        setProfilePhoneAvail('available');
+        setProfilePhoneError(null);
+      } else {
+        setProfilePhoneAvail('idle');
+      }
+    } catch {
+      if (reqId !== profilePhoneReqIdRef.current) return;
+      setProfilePhoneAvail('idle');
+    }
+  };
+
   const signInUsernameValidation = useMemo(() => {
     if (!signInUsername.trim()) return { valid: true as const };
     return validateStrictAuthUsername(signInUsername);
@@ -471,9 +523,12 @@ export function OnboardingAuthModal({ onAuthenticated }: OnboardingAuthModalProp
     if (busyAction) return;
     setForgotError(null);
     setForgotUsername(normalizeAuthUsername(signInUsername));
-    setForgotPhone('');
+    setForgotCountryIso(DEFAULT_PHONE_COUNTRY_ISO);
+    setForgotPhoneDigits('');
+    setForgotPhoneError(null);
     setForgotNewPassword('');
     setShowForgotNewPassword(false);
+    setCountryPickerTarget(null);
     setStep('forgot-password');
   };
 
@@ -481,6 +536,7 @@ export function OnboardingAuthModal({ onAuthenticated }: OnboardingAuthModalProp
     e.preventDefault();
     if (busyAction) return;
     setForgotError(null);
+    setForgotPhoneError(null);
 
     const usernameCheck = validateStrictAuthUsername(forgotUsername);
     if (!usernameCheck.valid) {
@@ -488,9 +544,17 @@ export function OnboardingAuthModal({ onAuthenticated }: OnboardingAuthModalProp
       return;
     }
 
-    const cleanPhone = normalizePhoneToE164(forgotPhone);
-    if (!cleanPhone) {
-      setForgotError(PHONE_AUTH_ERRORS.INVALID_FORMAT);
+    if (!forgotPhoneDigits.trim()) {
+      setForgotPhoneError(PHONE_AUTH_ERRORS.REQUIRED);
+      setForgotError(PHONE_AUTH_ERRORS.REQUIRED);
+      forgotPhoneInputRef.current?.focus();
+      return;
+    }
+    const parsedPhone = normalizeToE164Phone(forgotPhoneDigits, forgotTemplate);
+    if (!parsedPhone.ok) {
+      setForgotPhoneError(parsedPhone.error);
+      setForgotError(parsedPhone.error);
+      forgotPhoneInputRef.current?.focus();
       return;
     }
 
@@ -505,7 +569,8 @@ export function OnboardingAuthModal({ onAuthenticated }: OnboardingAuthModalProp
     try {
       const result = await resetPasswordWithPhone({
         username: usernameCheck.username,
-        phoneNumber: cleanPhone,
+        phoneNumber: parsedPhone.e164,
+        countryDialCode: `+${forgotTemplate.dialCode}`,
         newPassword: pwCheck.password,
       });
       if (
@@ -593,12 +658,19 @@ export function OnboardingAuthModal({ onAuthenticated }: OnboardingAuthModalProp
       });
 
       const session = saveSessionFromUserRecord(created.account);
+      const hydratedPhone = hydratePhoneFieldFromE164(
+        created.account.phoneNumber ?? parsedPhone.e164,
+        selectedCountryIso,
+      );
       setCreatedAccount({
         user: created.user,
         account: created.account,
         session,
       });
-      setVerifiedPhoneFormatted(parsedPhone.formatted);
+      setProfilePhoneCountryIso(hydratedPhone.iso);
+      setProfilePhoneDigits(hydratedPhone.digitsDisplay);
+      setProfilePhoneError(null);
+      setProfilePhoneAvail('available');
       setFullName(prefilledName || created.account.displayName || '');
       setPhotoUrl(sanitizeAvatarPhotoUrl(created.account.photoUrl) ?? prefilledPhoto);
       setProfileUsername(created.account.username ?? usernameCheck.username);
@@ -674,6 +746,27 @@ export function OnboardingAuthModal({ onAuthenticated }: OnboardingAuthModalProp
       return;
     }
 
+    if (!profilePhoneDigits.trim()) {
+      setProfilePhoneError(PHONE_AUTH_ERRORS.REQUIRED);
+      setProfileError(PHONE_AUTH_ERRORS.REQUIRED);
+      profilePhoneInputRef.current?.focus();
+      return;
+    }
+    const parsedProfilePhone = normalizeToE164Phone(profilePhoneDigits, profilePhoneTemplate);
+    if (!parsedProfilePhone.ok) {
+      setProfilePhoneError(parsedProfilePhone.error);
+      setProfileError(parsedProfilePhone.error);
+      profilePhoneInputRef.current?.focus();
+      return;
+    }
+    if (profilePhoneAvail === 'taken') {
+      const msg = profilePhoneError || PHONE_AUTH_ERRORS.DUPLICATE_ACCOUNT;
+      setProfilePhoneError(msg);
+      setProfileError(msg);
+      profilePhoneInputRef.current?.focus();
+      return;
+    }
+
     const ageCheck = validateOnboardingAge(ageInput);
     if (!ageCheck.valid) {
       setProfileError(ageCheck.error);
@@ -685,6 +778,8 @@ export function OnboardingAuthModal({ onAuthenticated }: OnboardingAuthModalProp
       const serverResult = await updateTelegramAccountProfile({
         name: cleanName,
         username: usernameCheck.username,
+        phoneNumber: parsedProfilePhone.e164,
+        countryDialCode: `+${profilePhoneTemplate.dialCode}`,
         photoUrl,
         age: ageCheck.age,
         gender,
@@ -703,6 +798,7 @@ export function OnboardingAuthModal({ onAuthenticated }: OnboardingAuthModalProp
         uid: createdAccount.account.uid,
         name: cleanName,
         username: usernameCheck.username,
+        phoneNumber: parsedProfilePhone.e164,
         photoUrl,
         age: ageCheck.age,
         gender,
@@ -715,20 +811,30 @@ export function OnboardingAuthModal({ onAuthenticated }: OnboardingAuthModalProp
         displayName: fallbackLocal.account.displayName,
         username: fallbackLocal.account.username,
         photoUrl: fallbackLocal.account.photoUrl,
+        ...(fallbackLocal.account.phoneNumber
+          ? { phoneNumber: fallbackLocal.account.phoneNumber }
+          : {}),
       });
     } catch (err) {
       const msg =
         err instanceof Error
           ? err.message
           : 'Unable to finish updating your profile. Please try again.';
+      const code = err instanceof TelegramAuthError ? err.errorCode : undefined;
       if (
-        err instanceof TelegramAuthError &&
-        (err.errorCode === 'USERNAME_TAKEN' ||
-          err.errorCode === 'USERNAME_REQUIRED' ||
-          err.errorCode === 'USERNAME_INVALID')
+        code === 'USERNAME_TAKEN' ||
+        code === 'USERNAME_REQUIRED' ||
+        code === 'USERNAME_INVALID'
       ) {
         setProfileUsernameError(msg);
-        if (err.errorCode === 'USERNAME_TAKEN') setProfileUsernameAvail('taken');
+        if (code === 'USERNAME_TAKEN') setProfileUsernameAvail('taken');
+      } else if (
+        code === 'PHONE_TAKEN' ||
+        code === 'PHONE_REQUIRED' ||
+        code === 'PHONE_INVALID'
+      ) {
+        setProfilePhoneError(msg);
+        if (code === 'PHONE_TAKEN') setProfilePhoneAvail('taken');
       }
       setProfileError(msg);
     } finally {
@@ -738,10 +844,10 @@ export function OnboardingAuthModal({ onAuthenticated }: OnboardingAuthModalProp
 
   const handleBackNavigation = () => {
     if (busyAction) return;
-    setCountryPickerOpen(false);
-    setCountrySearchQuery('');
+    setCountryPickerTarget(null);
     if (step === 'forgot-password') {
       setForgotError(null);
+      setForgotPhoneError(null);
       setActiveTab('signin');
       setStep('auth');
       return;
@@ -753,6 +859,18 @@ export function OnboardingAuthModal({ onAuthenticated }: OnboardingAuthModalProp
   };
 
   const isBusy = busyAction !== null;
+  const activeOverlayIso =
+    countryPickerTarget === 'forgot-password'
+      ? forgotCountryIso
+      : countryPickerTarget === 'complete-profile'
+        ? profilePhoneCountryIso
+        : selectedCountryIso;
+  const activeOverlayTestIdPrefix =
+    countryPickerTarget === 'forgot-password'
+      ? 'auth-forgot-phone-country'
+      : countryPickerTarget === 'complete-profile'
+        ? 'auth-profile-phone-country'
+        : 'auth-phone-country';
 
   return (
     <div
@@ -766,117 +884,16 @@ export function OnboardingAuthModal({ onAuthenticated }: OnboardingAuthModalProp
         dir={languageMeta.dir}
         data-testid="onboarding-auth-modal"
         className={`relative w-full max-w-sm rounded-3xl bg-[#261409] border-2 border-[#f59e0b] p-4 sm:p-5 shadow-2xl animate-modal-pop-in ${
-          countryPickerOpen ? 'h-[min(86vh,560px)] flex flex-col overflow-hidden' : 'max-h-[92vh] overflow-y-auto'
+          countryPickerTarget ? 'h-[min(86vh,560px)] flex flex-col overflow-hidden' : 'max-h-[92vh] overflow-y-auto'
         }`}
       >
-        {countryPickerOpen && step === 'auth' && activeTab === 'signup' ? (
-          /* Full-Card Searchable Country Dial-Code Overlay (230+ Countries, Ethiopia pinned first) */
-          <div
-            data-testid="auth-phone-country-overlay"
-            className="flex flex-col h-full min-h-0 gap-3"
-          >
-            <div className="flex items-center justify-between gap-2 shrink-0">
-              <button
-                type="button"
-                onClick={handleCloseCountryPicker}
-                aria-label="Back to phone entry"
-                data-testid="auth-phone-country-back-btn"
-                className="w-11 h-11 min-w-[44px] min-h-[44px] rounded-full bg-[#1a0d05] hover:bg-[#381d0e] border border-[#78350f] text-[#fde68a] flex items-center justify-center cursor-pointer transition-colors"
-              >
-                <ArrowLeft className="w-4 h-4" />
-              </button>
-
-              <h2 className="font-laser uppercase text-xl text-[#fde047] leading-none whitespace-nowrap">
-                Select Country
-              </h2>
-
-              <div className="w-11 h-11 shrink-0" />
-            </div>
-
-            {/* Search Input */}
-            <div className="relative shrink-0">
-              <Search
-                aria-hidden="true"
-                className="pointer-events-none absolute left-3 top-1/2 -translate-y-1/2 w-4 h-4 text-[#fde68a]/55"
-              />
-              <input
-                ref={searchInputRef}
-                type="text"
-                inputMode="search"
-                autoComplete="off"
-                autoCorrect="off"
-                spellCheck={false}
-                data-testid="auth-phone-country-search"
-                aria-label="Search country, ISO code, or dial code"
-                placeholder="Search country, ISO, or +code"
-                value={countrySearchQuery}
-                onChange={(e) => setCountrySearchQuery(e.target.value)}
-                className="w-full h-[46px] rounded-xl bg-[#1a0d05] border border-[#78350f] focus:border-[#f59e0b] focus:outline-none pl-9 pr-11 text-sm font-semibold text-[#fff8eb] placeholder:text-[#fde68a]/40"
-              />
-              {countrySearchQuery && (
-                <button
-                  type="button"
-                  onClick={() => {
-                    setCountrySearchQuery('');
-                    searchInputRef.current?.focus();
-                  }}
-                  aria-label="Clear search"
-                  data-testid="auth-phone-country-search-clear"
-                  className="absolute right-0.5 top-1/2 -translate-y-1/2 w-10 h-10 min-w-[40px] min-h-[40px] rounded-lg text-[#fde68a]/65 hover:text-[#fde047] flex items-center justify-center cursor-pointer"
-                >
-                  <X className="w-4 h-4" />
-                </button>
-              )}
-            </div>
-
-            {/* Scrollable 230+ Country List */}
-            <ul
-              role="listbox"
-              aria-label="Select country dial code"
-              data-testid="auth-phone-country-list"
-              className="flex-1 min-h-0 overflow-y-auto overscroll-contain -mx-1 px-1 space-y-1"
-            >
-              {filteredCountries.length === 0 ? (
-                <li
-                  data-testid="auth-phone-country-empty"
-                  className="py-10 px-4 text-center text-sm font-semibold text-[#fde68a]/65"
-                >
-                  No matching countries found
-                </li>
-              ) : (
-                filteredCountries.map((tpl) => {
-                  const isSelected = tpl.iso === selectedTemplate.iso;
-                  return (
-                    <li key={tpl.iso} role="option" aria-selected={isSelected}>
-                      <button
-                        type="button"
-                        data-testid={`auth-phone-country-opt-${tpl.iso}`}
-                        onClick={() => handleSelectCountryTemplate(tpl)}
-                        className={`w-full min-h-[46px] px-3 py-2.5 rounded-xl flex items-center justify-between gap-2 text-left transition-colors cursor-pointer ${
-                          isSelected
-                            ? 'bg-[#381d0e] border border-[#f59e0b]/70 text-[#fde047]'
-                            : 'border border-transparent text-[#fef3c7] hover:bg-[#1a0d05]'
-                        }`}
-                      >
-                        <span className="flex items-center gap-2.5 min-w-0">
-                          <span aria-hidden="true" className="text-lg leading-none shrink-0">
-                            {tpl.flag}
-                          </span>
-                          <span className="text-sm font-semibold truncate">{tpl.name}</span>
-                          <span className="text-[11px] font-medium text-[#fde68a]/45 uppercase shrink-0">
-                            {tpl.iso}
-                          </span>
-                        </span>
-                        <span className="font-mono text-sm font-bold tabular-nums text-[#fcd34d] shrink-0">
-                          +{tpl.dialCode}
-                        </span>
-                      </button>
-                    </li>
-                  );
-                })
-              )}
-            </ul>
-          </div>
+        {countryPickerTarget ? (
+          <CountryDialCodeOverlay
+            selectedIso={activeOverlayIso}
+            onSelectTemplate={handleSelectCountryTemplate}
+            onClose={handleCloseCountryPicker}
+            testIdPrefix={activeOverlayTestIdPrefix}
+          />
         ) : (
           <>
             {/* Top Header: Flush-Left Brand Block and Flush-Right Compact Language Selector */}
@@ -1185,93 +1202,27 @@ export function OnboardingAuthModal({ onAuthenticated }: OnboardingAuthModalProp
                       )}
                     </div>
 
-                    {/* Mandatory Phone Number (with 200+ Country Dial-Code Picker) */}
-                    <div>
-                      <div className="flex items-center justify-between gap-2 mb-1">
-                        <label
-                          htmlFor="buna-phone-input"
-                          className="block text-xs font-bold text-[#fcd34d]"
-                        >
-                          {t.authPhoneNumberLabel}{' '}
-                          <span aria-hidden="true" className="text-[#fbbf24]">
-                            *
-                          </span>
-                        </label>
-                        {phoneAvail === 'checking' && (
-                          <span className="inline-flex items-center gap-1 text-[11px] font-semibold text-[#fde68a]/70">
-                            <Loader2 className="w-3 h-3 animate-spin" />
-                            <span>{t.authChecking}</span>
-                          </span>
-                        )}
-                        {phoneAvail === 'available' && !phoneError && (
-                          <span
-                            data-testid="auth-signup-phone-available"
-                            className="inline-flex items-center gap-1 text-[11px] font-bold text-[#4ade80]"
-                          >
-                            <CheckCircle2 className="w-3 h-3" />
-                          </span>
-                        )}
-                      </div>
-
-                      <div className="relative flex items-stretch gap-2">
-                        {/* Compact Country Dial-Code Trigger (flag + dial code only; opens full-card overlay) */}
-                        <button
-                          type="button"
-                          disabled={isBusy}
-                          data-testid="auth-phone-country-btn"
-                          aria-haspopup="listbox"
-                          aria-expanded={countryPickerOpen}
-                          aria-label={`Selected country code ${selectedTemplate.name} +${selectedTemplate.dialCode}`}
-                          onClick={handleOpenCountryPicker}
-                          className={`shrink-0 h-[46px] px-2.5 rounded-xl bg-[#1a0d05] hover:bg-[#32190b] border ${
-                            phoneError
-                              ? 'border-[#f87171]'
-                              : 'border-[#78350f] focus:border-[#f59e0b]'
-                          } focus:outline-none flex items-center gap-1.5 text-sm font-bold text-[#fff8eb] tabular-nums whitespace-nowrap cursor-pointer disabled:opacity-60`}
-                        >
-                          <span aria-hidden="true" className="text-base leading-none">
-                            {selectedTemplate.flag}
-                          </span>
-                          <span>+{selectedTemplate.dialCode}</span>
-                          <ChevronDown className="w-3.5 h-3.5 text-[#fde68a]/70" />
-                        </button>
-
-                        {/* Auto-Formatted Phone Input */}
-                        <input
-                          ref={phoneInputRef}
-                          id="buna-phone-input"
-                          data-testid="auth-phone-input"
-                          type="tel"
-                          required
-                          inputMode="tel"
-                          autoComplete="tel-national"
-                          aria-invalid={Boolean(phoneError)}
-                          placeholder={selectedTemplate.placeholder}
-                          value={phoneDigitsDisplay}
-                          onChange={handlePhoneInputChange}
-                          onBlur={() => void handleSignUpPhoneBlur()}
-                          disabled={isBusy}
-                          className={`flex-1 min-w-0 h-[46px] rounded-xl bg-[#1a0d05] border ${
-                            phoneError
-                              ? 'border-[#f87171] focus:border-[#f87171]'
-                              : 'border-[#78350f] focus:border-[#f59e0b]'
-                          } focus:outline-none px-3 font-mono text-base font-bold tracking-wide text-[#fff8eb] placeholder:text-[#fde68a]/30 tabular-nums`}
-                        />
-                      </div>
-
-                      <div className="mt-1 text-[11px] font-medium text-[#fde68a]/65 tabular-nums">
-                        +{selectedTemplate.dialCode} {selectedTemplate.placeholder}
-                      </div>
-
-                      {phoneError && (
-                        <div role="alert" data-testid="auth-phone-error" className="mt-1">
-                          <p className="flex items-start gap-1.5 text-xs font-bold text-[#f87171] leading-snug">
-                            <AlertCircle className="w-4 h-4 shrink-0 mt-0.5" />
-                            <span>{phoneError}</span>
-                          </p>
-                        </div>
-                      )}
-                    </div>
+                    {/* Mandatory Phone Number (with 230+ Country Dial-Code Picker) */}
+                    <InternationalPhoneField
+                      id="buna-phone-input"
+                      label={t.authPhoneNumberLabel}
+                      required
+                      template={selectedTemplate}
+                      value={phoneDigitsDisplay}
+                      onChange={handlePhoneInputChange}
+                      onBlur={() => void handleSignUpPhoneBlur()}
+                      onOpenCountryPicker={() => handleOpenCountryPicker('signup')}
+                      countryPickerExpanded={countryPickerTarget === 'signup'}
+                      disabled={isBusy}
+                      error={phoneError}
+                      availability={phoneAvail}
+                      checkingLabel={t.authChecking}
+                      inputRef={phoneInputRef}
+                      countryBtnTestId="auth-phone-country-btn"
+                      inputTestId="auth-phone-input"
+                      errorTestId="auth-phone-error"
+                      availableTestId="auth-signup-phone-available"
+                    />
 
                     {/* Mandatory Password */}
                     <div>
@@ -1437,34 +1388,26 @@ export function OnboardingAuthModal({ onAuthenticated }: OnboardingAuthModalProp
                     )}
                   </div>
 
-                  <div>
-                    <label
-                      htmlFor="buna-forgot-phone"
-                      className="block text-xs font-bold text-[#fcd34d] mb-1"
-                    >
-                      {t.authPhoneNumberLabel}
-                    </label>
-                    <input
-                      id="buna-forgot-phone"
-                      data-testid="auth-forgot-phone-input"
-                      type="tel"
-                      inputMode="tel"
-                      autoComplete="tel"
-                      disabled={isBusy}
-                      aria-invalid={Boolean(forgotError)}
-                      placeholder="+251911223344"
-                      value={forgotPhone}
-                      onChange={(e) => {
-                        setForgotPhone(e.target.value);
-                        if (forgotError) setForgotError(null);
-                      }}
-                      className={`w-full h-[46px] rounded-xl bg-[#1a0d05] border ${
-                        forgotError
-                          ? 'border-[#f87171] focus:border-[#f87171]'
-                          : 'border-[#78350f] focus:border-[#f59e0b]'
-                      } focus:outline-none px-3.5 font-mono text-sm font-bold text-[#fff8eb] placeholder:text-[#fde68a]/35 tabular-nums`}
-                    />
-                  </div>
+                  <InternationalPhoneField
+                    id="buna-forgot-phone"
+                    label={t.authPhoneNumberLabel}
+                    required
+                    template={forgotTemplate}
+                    value={forgotPhoneDigits}
+                    onChange={(formatted) => {
+                      setForgotPhoneDigits(formatted);
+                      if (forgotPhoneError) setForgotPhoneError(null);
+                      if (forgotError) setForgotError(null);
+                    }}
+                    onOpenCountryPicker={() => handleOpenCountryPicker('forgot-password')}
+                    countryPickerExpanded={countryPickerTarget === 'forgot-password'}
+                    disabled={isBusy}
+                    error={forgotPhoneError}
+                    inputRef={forgotPhoneInputRef}
+                    countryBtnTestId="auth-forgot-phone-country-btn"
+                    inputTestId="auth-forgot-phone-input"
+                    errorTestId="auth-forgot-phone-error"
+                  />
 
                   <div>
                     <label
@@ -1542,18 +1485,7 @@ export function OnboardingAuthModal({ onAuthenticated }: OnboardingAuthModalProp
                 className="flex flex-col gap-3"
                 noValidate
               >
-                <div className="text-center space-y-1">
-                  <div
-                    data-testid="auth-profile-verified-phone"
-                    className="flex items-center justify-center gap-1.5 text-[11px] font-bold text-[#4ade80] tabular-nums"
-                  >
-                    <CheckCircle2 className="w-3.5 h-3.5 shrink-0" />
-                    <span>
-                      {verifiedPhoneFormatted
-                        ? `${t.authPhoneVerified} · ${verifiedPhoneFormatted}`
-                        : t.authPhoneVerified}
-                    </span>
-                  </div>
+                <div className="text-center">
                   <h2 className="font-laser uppercase text-2xl text-[#fde047] leading-tight">
                     {t.authCompleteProfileTitle}
                   </h2>
@@ -1746,6 +1678,35 @@ export function OnboardingAuthModal({ onAuthenticated }: OnboardingAuthModalProp
                     </p>
                   )}
                 </div>
+
+                {/* Editable Mandatory Phone Number (pre-filled from Sign-Up, 230+ countries) */}
+                <InternationalPhoneField
+                  id="buna-profile-phone"
+                  label={t.authPhoneNumberLabel}
+                  required
+                  template={profilePhoneTemplate}
+                  value={profilePhoneDigits}
+                  onChange={(formatted) => {
+                    setProfilePhoneDigits(formatted);
+                    profilePhoneReqIdRef.current += 1;
+                    setProfilePhoneAvail('idle');
+                    if (profilePhoneError) setProfilePhoneError(null);
+                    if (profileError) setProfileError(null);
+                  }}
+                  onBlur={() => void handleProfilePhoneBlur()}
+                  onOpenCountryPicker={() => handleOpenCountryPicker('complete-profile')}
+                  countryPickerExpanded={countryPickerTarget === 'complete-profile'}
+                  disabled={isBusy}
+                  error={profilePhoneError}
+                  availability={profilePhoneAvail}
+                  checkingLabel={t.authChecking}
+                  inputRef={profilePhoneInputRef}
+                  labelClassName="block text-[11px] font-bold text-[#fcd34d]"
+                  countryBtnTestId="auth-profile-phone-country-btn"
+                  inputTestId="auth-profile-phone-input"
+                  errorTestId="auth-profile-phone-error"
+                  availableTestId="auth-profile-phone-available"
+                />
 
                 {/* Age & Country */}
                 <div className="grid grid-cols-2 gap-2.5">
