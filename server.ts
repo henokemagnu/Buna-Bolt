@@ -44,6 +44,7 @@ import {
   resetServerProfileAndScore,
   saveServerProfile,
   submitServerLeaderboardRun,
+  syncServerProfileBestToLeaderboard,
   toPublicServerUserRecord,
   updateServerUserAccount,
   UsernameConflictError,
@@ -1323,7 +1324,7 @@ app.get('/api/profile', requireTelegramMiniApp, (req, res) => {
   }
 });
 
-app.put('/api/profile', requireTelegramMiniApp, (req, res) => {
+app.put('/api/profile', requireTelegramMiniApp, async (req, res) => {
   if (!checkOriginIfPresent(req, res)) {
     return;
   }
@@ -1340,9 +1341,12 @@ app.put('/api/profile', requireTelegramMiniApp, (req, res) => {
   const user = auth.user;
   const body = (req.body ?? {}) as Record<string, unknown>;
   try {
-    const saved = saveServerProfile(user.uid, user.displayName, body);
+    const nowMs = Date.now();
+    const saved = saveServerProfile(user.uid, user.displayName, body, nowMs);
+    const entries = await getMergedPublicLeaderboardEntries(nowMs);
     res.json({
       profile: saved,
+      entries,
       ...(auth.recovered ? { sessionToken: auth.sessionToken } : {}),
     });
   } catch (err) {
@@ -1491,21 +1495,73 @@ async function fetchPublicFirestoreLeaderboard(): Promise<LeaderboardEntry[]> {
   }
 }
 
-app.get('/api/leaderboard', requireTelegramMiniApp, async (_req, res) => {
-  const nowMs = Date.now();
+async function getMergedPublicLeaderboardEntries(nowMs: number = Date.now()) {
   const localEntries = listServerLeaderboard(LEADERBOARD_TOP_LIMIT, nowMs);
   const publicEntries = await fetchPublicFirestoreLeaderboard();
   const merged = mergeLeaderboardEntries(localEntries, publicEntries, LEADERBOARD_TOP_LIMIT, nowMs);
-  res.json({
-    entries: merged.map((entry) => ({
-      userId: entry.userId,
-      runnerName: entry.runnerName,
-      photoUrl: entry.photoUrl ?? null,
-      country: entry.country ?? null,
-      score: entry.score,
-      updatedAtMs: entry.updatedAtMs,
-    })),
-  });
+  return merged.map((entry) => ({
+    userId: entry.userId,
+    runnerName: entry.runnerName,
+    photoUrl: entry.photoUrl ?? null,
+    country: entry.country ?? null,
+    score: entry.score,
+    updatedAtMs: entry.updatedAtMs,
+  }));
+}
+
+app.get('/api/leaderboard', requireTelegramMiniApp, async (_req, res) => {
+  const entries = await getMergedPublicLeaderboardEntries(Date.now());
+  res.json({ entries });
+});
+
+app.post('/api/leaderboard/sync-best', requireTelegramMiniApp, async (req, res) => {
+  if (!checkOriginIfPresent(req, res)) {
+    return;
+  }
+
+  const auth = resolveAuthenticatedSession(req, res, { allowVerifiedInitDataSession: true });
+  if (!auth.ok) {
+    res.status(401).json({
+      ok: false,
+      code: 'NOT_SIGNED_IN',
+      reason: auth.primaryReason,
+      error: 'Not signed in with Telegram',
+    });
+    return;
+  }
+  const user = auth.user;
+  try {
+    const nowMs = Date.now();
+    // Derive score strictly from server-persisted profile.bestScore (never trust arbitrary client scores).
+    const syncRes = syncServerProfileBestToLeaderboard(user.uid, user.displayName, nowMs);
+    if (syncRes.synced) {
+      firestoreLeaderboardCache = null;
+    }
+    const entries = await getMergedPublicLeaderboardEntries(nowMs);
+    res.status(200).json({
+      ok: true,
+      synced: syncRes.synced,
+      entry: syncRes.entry
+        ? {
+            userId: syncRes.entry.userId,
+            runnerName: syncRes.entry.runnerName,
+            photoUrl: syncRes.entry.photoUrl ?? null,
+            country: syncRes.entry.country ?? null,
+            score: syncRes.entry.score,
+            updatedAtMs: syncRes.entry.updatedAtMs,
+          }
+        : null,
+      entries,
+      ...(auth.recovered ? { sessionToken: auth.sessionToken } : {}),
+    });
+  } catch (err) {
+    console.error('[leaderboard:sync-best] Failed to reconcile best score:', err);
+    res.status(500).json({
+      ok: false,
+      code: 'LEADERBOARD_SYNC_FAILED',
+      error: 'Unable to sync best score to leaderboard.',
+    });
+  }
 });
 
 app.post('/api/leaderboard', requireTelegramMiniApp, async (req, res) => {
@@ -1552,17 +1608,7 @@ app.post('/api/leaderboard', requireTelegramMiniApp, async (req, res) => {
     if (result.submitted) {
       firestoreLeaderboardCache = null;
     }
-    const localEntries = listServerLeaderboard(LEADERBOARD_TOP_LIMIT, nowMs);
-    const publicEntries = result.submitted ? await fetchPublicFirestoreLeaderboard() : (firestoreLeaderboardCache?.entries ?? []);
-    const merged = mergeLeaderboardEntries(localEntries, publicEntries, LEADERBOARD_TOP_LIMIT, nowMs);
-    const entries = merged.map((entry) => ({
-      userId: entry.userId,
-      runnerName: entry.runnerName,
-      photoUrl: entry.photoUrl ?? null,
-      country: entry.country ?? null,
-      score: entry.score,
-      updatedAtMs: entry.updatedAtMs,
-    }));
+    const entries = await getMergedPublicLeaderboardEntries(nowMs);
     res.status(200).json({ ok: true, ...result, entries });
   } catch (err) {
     console.error('[leaderboard:post] Failed to persist run score:', err);

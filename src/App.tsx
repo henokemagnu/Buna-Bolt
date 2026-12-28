@@ -80,6 +80,7 @@ import {
   resetProgressProfile,
   saveCloudProfileWithQueue,
   saveLocalProfile,
+  syncBestScoreToLeaderboard,
   syncRunScore,
   upgradePowerUp,
   type UpgradeTrackKey,
@@ -301,14 +302,95 @@ function BunaBoltApp() {
     return () => window.clearTimeout(timer);
   }, []);
 
-  // Quietly flush queued offline cloud saves & scores whenever connection returns
+  const leaderboardSyncInFlightRef = useRef(false);
+
+  const refreshLeaderboard = useCallback(async () => {
+    setLeaderboardLoading(leaderboardEntriesRef.current.length === 0);
+    setLeaderboardError(null);
+    try {
+      const list = await fetchGlobalLeaderboard();
+      setLeaderboardEntries(list);
+    } catch (err) {
+      if (leaderboardEntriesRef.current.length === 0) {
+        setLeaderboardError(err instanceof Error ? err.message : 'Unable to load leaderboard.');
+      }
+    } finally {
+      setLeaderboardLoading(false);
+    }
+  }, []);
+
+  const reconcileAndRefreshLeaderboard = useCallback(
+    async (uidOverride?: string) => {
+      if (leaderboardSyncInFlightRef.current) return;
+      if (typeof navigator !== 'undefined' && navigator.onLine === false) return;
+      leaderboardSyncInFlightRef.current = true;
+      try {
+        const uid = uidOverride ?? telegramUserRef.current?.uid ?? activeSessionRef.current?.uid;
+        if (uid && uid.startsWith('tg_')) {
+          await flushPendingCloudSync(uid);
+          try {
+            const syncRes = await syncBestScoreToLeaderboard(uid);
+            if (Array.isArray(syncRes.entries)) {
+              setLeaderboardEntries(syncRes.entries);
+              setLeaderboardError(null);
+              setLeaderboardLoading(false);
+              return;
+            }
+          } catch {
+            // Fall through to read-only public leaderboard refresh
+          }
+        }
+        await refreshLeaderboard();
+      } finally {
+        leaderboardSyncInFlightRef.current = false;
+      }
+    },
+    [refreshLeaderboard],
+  );
+
+  // Keep Global Leaderboard always synced on app open/reopen, online/focus/visibility,
+  // and gently in the background whenever not actively playing.
   useEffect(() => {
+    void reconcileAndRefreshLeaderboard();
+
     const onOnline = () => {
+      void reconcileAndRefreshLeaderboard();
+    };
+    const onFocus = () => {
+      void reconcileAndRefreshLeaderboard();
+    };
+    const onVisibilityChange = () => {
+      if (document.visibilityState === 'hidden') {
+        void flushPendingCloudSync(telegramUserRef.current?.uid);
+      } else if (document.visibilityState === 'visible') {
+        void reconcileAndRefreshLeaderboard();
+      }
+    };
+    const onPageHide = () => {
       void flushPendingCloudSync(telegramUserRef.current?.uid);
     };
+
     window.addEventListener('online', onOnline);
-    return () => window.removeEventListener('online', onOnline);
-  }, []);
+    window.addEventListener('focus', onFocus);
+    window.addEventListener('pagehide', onPageHide);
+    document.addEventListener('visibilitychange', onVisibilityChange);
+    return () => {
+      window.removeEventListener('online', onOnline);
+      window.removeEventListener('focus', onFocus);
+      window.removeEventListener('pagehide', onPageHide);
+      document.removeEventListener('visibilitychange', onVisibilityChange);
+    };
+  }, [reconcileAndRefreshLeaderboard]);
+
+  useEffect(() => {
+    if (gameState === 'playing') return;
+    const intervalMs = openModal === 'leaderboard' ? 10_000 : 15_000;
+    const timer = window.setInterval(() => {
+      if (document.visibilityState !== 'visible') return;
+      void reconcileAndRefreshLeaderboard();
+    }, intervalMs);
+    return () => window.clearInterval(timer);
+  }, [gameState, openModal, reconcileAndRefreshLeaderboard]);
 
   const persistTelegramSession = useCallback((user: TelegramUser) => {
     const existing = getLocalSession();
@@ -350,11 +432,12 @@ function BunaBoltApp() {
           getMultiplierForCompletedMissions(merged.completedMissionIds),
         );
       }
-      void flushPendingCloudSync(user.uid);
+      await flushPendingCloudSync(user.uid);
+      await reconcileAndRefreshLeaderboard(user.uid);
     } catch (err) {
       console.error('Failed to sync Telegram profile:', err);
     }
-  }, []);
+  }, [reconcileAndRefreshLeaderboard]);
 
   // Telegram Mini App init + session status check (strictly honors buna_bolt_session)
   useEffect(() => {
@@ -404,20 +487,6 @@ function BunaBoltApp() {
     };
   }, [persistTelegramSession, syncTelegramProfile]);
 
-  const refreshLeaderboard = useCallback(async () => {
-    setLeaderboardLoading(leaderboardEntriesRef.current.length === 0);
-    setLeaderboardError(null);
-    try {
-      const list = await fetchGlobalLeaderboard();
-      setLeaderboardEntries(list);
-    } catch (err) {
-      if (leaderboardEntriesRef.current.length === 0) {
-        setLeaderboardError(err instanceof Error ? err.message : 'Unable to load leaderboard.');
-      }
-    } finally {
-      setLeaderboardLoading(false);
-    }
-  }, []);
 
   const clearMissionToastState = useCallback(() => {
     if (missionGapTimerRef.current !== null) {
@@ -589,8 +658,18 @@ function BunaBoltApp() {
       });
       if (Array.isArray(scoreRes.entries)) {
         setLeaderboardEntries(scoreRes.entries);
-      } else if (scoreRes.isNewBest || isNewBest) {
-        void refreshLeaderboard();
+        const lowestTop = scoreRes.entries.length >= 10
+          ? scoreRes.entries[scoreRes.entries.length - 1]?.score ?? 0
+          : 0;
+        const myRow = scoreRes.entries.find((e) => e.userId === user.uid);
+        if (
+          savedLocal.bestScore > 0 &&
+          (!myRow ? savedLocal.bestScore > lowestTop : myRow.score < savedLocal.bestScore)
+        ) {
+          void reconcileAndRefreshLeaderboard(user.uid);
+        }
+      } else {
+        void reconcileAndRefreshLeaderboard(user.uid);
       }
       if (isNewBest || scoreRes.isNewBest) {
         if (scoreRes.queued) {
@@ -607,7 +686,7 @@ function BunaBoltApp() {
       console.error('Cloud sync failed:', err);
       setLeaderboardSyncStatus(isNewBest ? 'queued' : 'idle');
     }
-  }, [clearMissionToastState, refreshLeaderboard]);
+  }, [clearMissionToastState, reconcileAndRefreshLeaderboard]);
 
   // Mount Three.js WebGL world once
   useEffect(() => {
@@ -968,6 +1047,7 @@ function BunaBoltApp() {
         worldRef.current?.setBaseMultiplier(
           getMultiplierForCompletedMissions(synced.completedMissionIds),
         );
+        void reconcileAndRefreshLeaderboard(user.uid);
       } else {
         if (cleanName && profileRef.current.displayName !== cleanName) {
           const updated = saveLocalProfile({
@@ -990,7 +1070,7 @@ function BunaBoltApp() {
         });
       }
     },
-    [syncTelegramProfile],
+    [reconcileAndRefreshLeaderboard, syncTelegramProfile],
   );
 
   const handleSaveProfile = useCallback(
@@ -1120,8 +1200,18 @@ function BunaBoltApp() {
       });
       if (Array.isArray(scoreRes.entries)) {
         setLeaderboardEntries(scoreRes.entries);
-      } else if (scoreRes.isNewBest || finished.isNewBest) {
-        void refreshLeaderboard();
+        const lowestTop = scoreRes.entries.length >= 10
+          ? scoreRes.entries[scoreRes.entries.length - 1]?.score ?? 0
+          : 0;
+        const myRow = scoreRes.entries.find((e) => e.userId === user.uid);
+        if (
+          saved.bestScore > 0 &&
+          (!myRow ? saved.bestScore > lowestTop : myRow.score < saved.bestScore)
+        ) {
+          void reconcileAndRefreshLeaderboard(user.uid);
+        }
+      } else {
+        void reconcileAndRefreshLeaderboard(user.uid);
       }
       void flushPendingCloudSync(user.uid);
       if (finished.isNewBest || scoreRes.isNewBest) {
@@ -1136,7 +1226,7 @@ function BunaBoltApp() {
         setLeaderboardSyncStatus('idle');
       }
     },
-    [refreshLeaderboard],
+    [reconcileAndRefreshLeaderboard],
   );
 
   const handleSignInAndSubmit = useCallback(async () => {
@@ -1526,7 +1616,7 @@ function BunaBoltApp() {
           onOpenLeaderboard={() => {
             audioManager.playMenuClick();
             setOpenModal('leaderboard');
-            refreshLeaderboard();
+            void reconcileAndRefreshLeaderboard();
           }}
           onOpenAudio={() => {
             audioManager.playMenuClick();
@@ -1640,7 +1730,9 @@ function BunaBoltApp() {
             profile={profile}
             isSignedIn={Boolean(telegramUser)}
             onSignIn={handleSignIn}
-            onRefresh={refreshLeaderboard}
+            onRefresh={() => {
+              void reconcileAndRefreshLeaderboard();
+            }}
             onClose={() => setOpenModal(null)}
           />
         )}

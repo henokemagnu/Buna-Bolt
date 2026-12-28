@@ -393,6 +393,10 @@ export async function saveCloudProfile(profile: PlayerProfile): Promise<void> {
   if (!resp.ok) {
     throw new Error('Failed to save Telegram cloud profile');
   }
+  const data = (await resp.json().catch(() => null)) as { entries?: LeaderboardEntry[] } | null;
+  if (data && Array.isArray(data.entries)) {
+    saveCachedLeaderboard(data.entries.slice(0, LEADERBOARD_TOP_LIMIT));
+  }
 }
 
 export async function saveCloudProfileWithQueue(
@@ -564,6 +568,41 @@ export async function fetchGlobalLeaderboard(): Promise<LeaderboardEntry[]> {
   const entries = (Array.isArray(data.entries) ? data.entries : []).slice(0, LEADERBOARD_TOP_LIMIT);
   saveCachedLeaderboard(entries);
   return entries;
+}
+
+export async function syncBestScoreToLeaderboard(
+  uid?: string,
+): Promise<{ synced: boolean; entries?: LeaderboardEntry[] }> {
+  if (!uid || !uid.startsWith('tg_') || isBrowserOffline()) {
+    return { synced: false };
+  }
+  const resp = await fetchWithTimeout(
+    '/api/leaderboard/sync-best',
+    {
+      method: 'POST',
+      credentials: 'include',
+      headers: {
+        'Content-Type': 'application/json',
+        'X-Requested-With': 'BunaBolt',
+      },
+      body: JSON.stringify({}),
+    },
+    4500,
+  );
+  if (!resp.ok) {
+    throw new Error('Unable to sync best score to leaderboard.');
+  }
+  const data = (await resp.json()) as {
+    synced?: boolean;
+    entries?: LeaderboardEntry[];
+  };
+  const entries = Array.isArray(data.entries)
+    ? data.entries.slice(0, LEADERBOARD_TOP_LIMIT)
+    : undefined;
+  if (entries) {
+    saveCachedLeaderboard(entries);
+  }
+  return { synced: Boolean(data.synced), entries };
 }
 
 function buildPendingRunPayload(

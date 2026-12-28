@@ -1297,11 +1297,140 @@ export function deleteServerAccountCompletely(telegramId: string, uid?: string):
 }
 
 
-export function getOrInitServerProfile(uid: string, displayName: string): PlayerProfile {
+function lookupPublicUserLeaderboardMeta(
+  store: StoreData,
+  uid: string,
+): { displayName: string | null; photoUrl: string | null; country: string | null } {
+  const users = store.users ?? {};
+  const tgKey = uid.startsWith('tg_') ? uid.slice(3) : uid;
+  let user: BunaBoltUserRecord | undefined = users[tgKey];
+  if (!user) {
+    user = Object.values(users).find((u) => u?.uid === uid);
+  }
+  const rawName = typeof user?.displayName === 'string' && user.displayName.trim()
+    ? user.displayName
+    : typeof user?.name === 'string' && user.name.trim()
+      ? user.name
+      : null;
+  return {
+    displayName: rawName ? sanitizeDisplayName(rawName, 32) : null,
+    photoUrl: sanitizeAvatarOrPresetUrl(user?.photoUrl ?? null),
+    country: validateOnboardingCountry(user?.country ?? null),
+  };
+}
+
+function applyProfileBestToLeaderboardEntry(
+  store: StoreData,
+  uid: string,
+  profile: PlayerProfile,
+  displayNameFallback: string,
+  nowMs: number,
+  options?: { onlyIfCurrentWeekExists?: boolean },
+): boolean {
+  const bestScore = Math.max(0, Math.floor(profile.bestScore));
+  if (bestScore <= 0) {
+    return false;
+  }
+  const weekStartMs = getUtcWeekStartMs(nowMs);
+  const existing = store.leaderboard[uid];
+  const existingInCurrentWeek = existing ? isTimestampInUtcWeek(existing.updatedAtMs, weekStartMs) : false;
+
+  if (options?.onlyIfCurrentWeekExists && !existingInCurrentWeek) {
+    return false;
+  }
+  if (existing && existingInCurrentWeek && existing.score >= bestScore) {
+    return false;
+  }
+
+  const publicMeta = lookupPublicUserLeaderboardMeta(store, uid);
+  const runnerName =
+    publicMeta.displayName ??
+    sanitizeDisplayName(existing?.runnerName || profile.displayName || displayNameFallback, 32);
+  const photoUrl = publicMeta.photoUrl ?? sanitizeAvatarOrPresetUrl(existing?.photoUrl ?? null);
+  const country = publicMeta.country ?? validateOnboardingCountry(existing?.country ?? null);
+  const distance = Math.max(existing?.distance ?? 0, Math.max(0, Math.floor(profile.bestDistance)));
+
+  store.leaderboard[uid] = {
+    userId: uid,
+    runnerName,
+    photoUrl,
+    country,
+    score: bestScore,
+    distance,
+    multiplier: Math.max(1, existing?.multiplier ?? 1),
+    sini: Math.max(0, existing?.sini ?? 0),
+    powerups: Math.max(0, existing?.powerups ?? 0),
+    rekebots: Math.max(0, existing?.rekebots ?? 0),
+    characterId: VALID_RUNNERS.includes(profile.selectedRunner)
+      ? profile.selectedRunner
+      : existing?.characterId ?? 'abebe',
+    updatedAtMs: nowMs,
+    ...(existing?.lastRunId ? { lastRunId: existing.lastRunId } : {}),
+  };
+  return true;
+}
+
+export function syncServerProfileBestToLeaderboard(
+  uid: string,
+  displayNameFallback: string,
+  nowMs: number = Date.now(),
+): { synced: boolean; entry: LeaderboardEntry | null } {
+  const store = getStore();
+  const profile = store.profiles[uid];
+  if (!profile || profile.bestScore <= 0) {
+    return { synced: false, entry: store.leaderboard[uid] ?? null };
+  }
+  const hadLeaderboard = Object.prototype.hasOwnProperty.call(store.leaderboard, uid);
+  const prevLeaderboard = hadLeaderboard ? store.leaderboard[uid] : undefined;
+  const changed = applyProfileBestToLeaderboardEntry(
+    store,
+    uid,
+    profile,
+    displayNameFallback,
+    nowMs,
+  );
+  if (changed) {
+    try {
+      persistStore(true);
+    } catch (err) {
+      if (hadLeaderboard && prevLeaderboard) {
+        store.leaderboard[uid] = prevLeaderboard;
+      } else {
+        delete store.leaderboard[uid];
+      }
+      throw err;
+    }
+  }
+  return { synced: changed, entry: store.leaderboard[uid] ?? null };
+}
+
+export function getOrInitServerProfile(
+  uid: string,
+  displayName: string,
+  nowMs: number = Date.now(),
+): PlayerProfile {
   const store = getStore();
   const existing = store.profiles[uid];
   if (existing) {
-    return sanitizeServerProfile(uid, displayName, existing);
+    const clean = sanitizeServerProfile(uid, displayName, existing);
+    if (clean.bestScore > 0) {
+      const hadLeaderboard = Object.prototype.hasOwnProperty.call(store.leaderboard, uid);
+      const prevLeaderboard = hadLeaderboard ? store.leaderboard[uid] : undefined;
+      const synced = applyProfileBestToLeaderboardEntry(store, uid, clean, displayName, nowMs);
+      if (synced) {
+        try {
+          persistStore(true);
+        } catch (err) {
+          if (hadLeaderboard && prevLeaderboard) {
+            store.leaderboard[uid] = prevLeaderboard;
+          } else {
+            delete store.leaderboard[uid];
+          }
+          throw err;
+        }
+      }
+    }
+    return clean;
   }
   const fresh = createServerDefaultProfile(uid, displayName);
   store.profiles[uid] = fresh;
@@ -1318,12 +1447,25 @@ export function saveServerProfile(
   uid: string,
   displayNameFallback: string,
   incoming: Partial<PlayerProfile>,
+  nowMs: number = Date.now(),
 ): PlayerProfile {
   const store = getStore();
   const hadProfile = Object.prototype.hasOwnProperty.call(store.profiles, uid);
   const prevProfile = hadProfile ? store.profiles[uid] : undefined;
-  const clean = sanitizeServerProfile(uid, displayNameFallback, incoming);
+  const hadLeaderboard = Object.prototype.hasOwnProperty.call(store.leaderboard, uid);
+  const prevLeaderboard = hadLeaderboard ? store.leaderboard[uid] : undefined;
+
+  const sanitizedIncoming = sanitizeServerProfile(uid, displayNameFallback, incoming);
+  // Preserve highest achieved score & distance so stale client saves can never downgrade a high score.
+  const clean: PlayerProfile = {
+    ...sanitizedIncoming,
+    bestScore: Math.max(prevProfile?.bestScore ?? 0, sanitizedIncoming.bestScore),
+    bestDistance: Math.max(prevProfile?.bestDistance ?? 0, sanitizedIncoming.bestDistance),
+  };
+
   store.profiles[uid] = clean;
+  applyProfileBestToLeaderboardEntry(store, uid, clean, displayNameFallback, nowMs);
+
   try {
     persistStore(true);
   } catch (err) {
@@ -1331,6 +1473,11 @@ export function saveServerProfile(
       store.profiles[uid] = prevProfile;
     } else {
       delete store.profiles[uid];
+    }
+    if (hadLeaderboard && prevLeaderboard) {
+      store.leaderboard[uid] = prevLeaderboard;
+    } else {
+      delete store.leaderboard[uid];
     }
     throw err;
   }
@@ -1366,22 +1513,6 @@ export function resetServerProfileAndScore(uid: string, displayName: string): Pl
   }
 
   return fresh;
-}
-
-function lookupPublicUserLeaderboardMeta(
-  store: StoreData,
-  uid: string,
-): { photoUrl: string | null; country: string | null } {
-  const users = store.users ?? {};
-  const tgKey = uid.startsWith('tg_') ? uid.slice(3) : uid;
-  let user: BunaBoltUserRecord | undefined = users[tgKey];
-  if (!user) {
-    user = Object.values(users).find((u) => u?.uid === uid);
-  }
-  return {
-    photoUrl: sanitizeAvatarOrPresetUrl(user?.photoUrl ?? null),
-    country: validateOnboardingCountry(user?.country ?? null),
-  };
 }
 
 export function submitServerLeaderboardRun(
@@ -1427,6 +1558,8 @@ export function submitServerLeaderboardRun(
 
   const hadProfile = Object.prototype.hasOwnProperty.call(store.profiles, uid);
   const prevProfile = hadProfile ? store.profiles[uid] : undefined;
+  const hadLeaderboard = Object.prototype.hasOwnProperty.call(store.leaderboard, uid);
+  const prevLeaderboard = hadLeaderboard ? store.leaderboard[uid] : undefined;
   const existingProfileBest = prevProfile?.bestScore ?? 0;
   const existingProfileBestDistance = prevProfile?.bestDistance ?? 0;
   const nextProfileBest = Math.max(existingProfileBest, score);
@@ -1437,6 +1570,7 @@ export function submitServerLeaderboardRun(
   // Only overwrite the leaderboard entry when no current-week entry exists or the score is strictly higher.
   const shouldUpdateLeaderboard = !existing || !existingInCurrentWeek || score > existing.score;
   if (!shouldUpdateLeaderboard) {
+    let mutated = false;
     if (profileNeedsBestUpdate) {
       const updatedProfile = sanitizeServerProfile(uid, cleanName, {
         ...(prevProfile ?? createServerDefaultProfile(uid, cleanName)),
@@ -1444,6 +1578,19 @@ export function submitServerLeaderboardRun(
         bestDistance: nextProfileBestDistance,
       });
       store.profiles[uid] = updatedProfile;
+      mutated = true;
+    }
+    // If a current-week leaderboard row somehow lagged behind profile.bestScore, heal it automatically.
+    const activeProfile = store.profiles[uid];
+    if (
+      activeProfile &&
+      applyProfileBestToLeaderboardEntry(store, uid, activeProfile, cleanName, nowMs, {
+        onlyIfCurrentWeekExists: true,
+      })
+    ) {
+      mutated = true;
+    }
+    if (mutated) {
       try {
         persistStore(true);
       } catch (err) {
@@ -1452,10 +1599,15 @@ export function submitServerLeaderboardRun(
         } else {
           delete store.profiles[uid];
         }
+        if (hadLeaderboard && prevLeaderboard) {
+          store.leaderboard[uid] = prevLeaderboard;
+        } else {
+          delete store.leaderboard[uid];
+        }
         throw err;
       }
     }
-    return { submitted: false, isNewBest: false, entry: existing };
+    return { submitted: false, isNewBest: false, entry: store.leaderboard[uid] ?? existing };
   }
 
   const publicMeta = lookupPublicUserLeaderboardMeta(store, uid);
@@ -1483,9 +1635,6 @@ export function submitServerLeaderboardRun(
     updatedAtMs: nowMs,
     ...(cleanRunId ? { lastRunId: cleanRunId } : {}),
   };
-
-  const hadLeaderboard = Object.prototype.hasOwnProperty.call(store.leaderboard, uid);
-  const prevLeaderboard = hadLeaderboard ? store.leaderboard[uid] : undefined;
 
   store.leaderboard[uid] = nextEntry;
   if (profileNeedsBestUpdate || !hadProfile) {
@@ -1556,6 +1705,7 @@ export function listServerLeaderboard(
       const publicMeta = lookupPublicUserLeaderboardMeta(store, entry.userId);
       return {
         ...entry,
+        runnerName: publicMeta.displayName ?? sanitizeDisplayName(entry.runnerName, 32),
         photoUrl: sanitizeAvatarOrPresetUrl(entry.photoUrl ?? null) ?? publicMeta.photoUrl,
         country: validateOnboardingCountry(entry.country ?? null) ?? publicMeta.country,
       };

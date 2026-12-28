@@ -47,7 +47,9 @@ import {
   PhoneConflictError,
   recordBotChatStart,
   resetServerProfileAndScore,
+  saveServerProfile,
   submitServerLeaderboardRun,
+  syncServerProfileBestToLeaderboard,
   updateServerUserAccount,
 } from './store.ts';
 import {
@@ -1152,5 +1154,103 @@ test('resolveLiveMiniAppUrl selects non-local HTTPS APP_URL or forwarded host cl
   } finally {
     if (prevAppUrl === undefined) delete process.env['APP_URL'];
     else process.env['APP_URL'] = prevAppUrl;
+  }
+});
+
+test('always-synced leaderboard reconciles bestScore on save/reopen, blocks stale downgrades, updates live name, and respects reset', () => {
+  const tgId = '99000112233';
+  const uid = `tg_${tgId}`;
+  const baseMs = Date.UTC(2026, 4, 13, 12, 0, 0); // Wednesday inside one UTC week
+  const nextWeekMs = baseMs + 7 * 24 * 60 * 60 * 1000;
+
+  try {
+    deleteServerAccountCompletely(tgId, uid);
+    createServerUserAccount({
+      telegramId: tgId,
+      displayName: 'Original Name',
+      username: 'orig_sync_user',
+      phoneNumber: '+251911001199',
+      photoUrl: 'https://t.me/i/userpic/320/orig.jpg',
+      age: 25,
+      gender: 'Female',
+      country: 'Ethiopia',
+    });
+
+    // 1. Saving a profile with bestScore automatically syncs leaderboard even if /api/leaderboard dropped
+    const savedHigh = saveServerProfile(
+      uid,
+      'Original Name',
+      {
+        uid,
+        displayName: 'Original Name',
+        bestScore: 2450,
+        bestDistance: 610,
+        runsCompleted: 2,
+      },
+      baseMs,
+    );
+    assert.equal(savedHigh.bestScore, 2450);
+    const board1 = listServerLeaderboard(LEADERBOARD_TOP_LIMIT, baseMs);
+    const row1 = board1.find((e) => e.userId === uid);
+    assert.equal(row1?.score, 2450);
+    assert.equal(row1?.runnerName, 'Original Name');
+
+    // 2. Stale lower PUT /api/profile MUST NOT downgrade profile.bestScore or leaderboard
+    const savedStale = saveServerProfile(
+      uid,
+      'Original Name',
+      {
+        uid,
+        displayName: 'Original Name',
+        bestScore: 400,
+        bestDistance: 120,
+        runsCompleted: 3,
+      },
+      baseMs + 5000,
+    );
+    assert.equal(savedStale.bestScore, 2450);
+    assert.equal(savedStale.bestDistance, 610);
+    assert.equal(listServerLeaderboard(LEADERBOARD_TOP_LIMIT, baseMs + 5000).find((e) => e.userId === uid)?.score, 2450);
+
+    // 3. Updating displayName/country reflects live on leaderboard without needing a new run
+    updateServerUserAccount({
+      telegramId: tgId,
+      displayName: 'Renamed Legend',
+      photoUrl: 'https://t.me/i/userpic/320/orig.jpg',
+      country: 'Kenya',
+    });
+    const rowRenamed = listServerLeaderboard(LEADERBOARD_TOP_LIMIT, baseMs + 10_000).find((e) => e.userId === uid);
+    assert.equal(rowRenamed?.runnerName, 'Renamed Legend');
+    assert.equal(rowRenamed?.country, 'Kenya');
+    assert.equal(rowRenamed?.score, 2450);
+    assert.equal('username' in (rowRenamed ?? {}), false);
+    assert.equal('phoneNumber' in (rowRenamed ?? {}), false);
+
+    // 4. Reopening in a later week reconciles the player's highest score via sync-best / getOrInitServerProfile
+    const syncRes = syncServerProfileBestToLeaderboard(uid, 'Renamed Legend', nextWeekMs);
+    assert.equal(syncRes.synced, true);
+    assert.equal(syncRes.entry?.score, 2450);
+    const rowReopened = listServerLeaderboard(LEADERBOARD_TOP_LIMIT, nextWeekMs).find((e) => e.userId === uid);
+    assert.equal(rowReopened?.score, 2450);
+    assert.equal(rowReopened?.runnerName, 'Renamed Legend');
+
+    // 5. Resetting progress clears leaderboard and sync-best MUST NOT resurrect a reset player
+    const resetProfile = resetServerProfileAndScore(uid, 'Renamed Legend');
+    assert.equal(resetProfile.bestScore, 0);
+    assert.equal(listServerLeaderboard(LEADERBOARD_TOP_LIMIT, nextWeekMs + 1000).some((e) => e.userId === uid), false);
+    const afterResetSync = syncServerProfileBestToLeaderboard(uid, 'Renamed Legend', nextWeekMs + 2000);
+    assert.equal(afterResetSync.synced, false);
+    assert.equal(listServerLeaderboard(LEADERBOARD_TOP_LIMIT, nextWeekMs + 2000).some((e) => e.userId === uid), false);
+
+    // 6. getOrInitServerProfile also reconciles an existing positive bestScore automatically
+    saveServerProfile(uid, 'Renamed Legend', { uid, bestScore: 3100, bestDistance: 800 }, nextWeekMs + 3000);
+    const loaded = getOrInitServerProfile(uid, 'Renamed Legend', nextWeekMs + 10 * 24 * 60 * 60 * 1000);
+    assert.equal(loaded.bestScore, 3100);
+    assert.equal(
+      listServerLeaderboard(LEADERBOARD_TOP_LIMIT, nextWeekMs + 10 * 24 * 60 * 60 * 1000).find((e) => e.userId === uid)?.score,
+      3100,
+    );
+  } finally {
+    deleteServerAccountCompletely(tgId, uid);
   }
 });
