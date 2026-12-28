@@ -310,6 +310,7 @@ export function sanitizeServerProfile(
     upgrades: {
       multiplierSiniTier: clampUpgradeTier(input.upgrades?.multiplierSiniTier),
       surpriseBoxCadenceTier: clampUpgradeTier(input.upgrades?.surpriseBoxCadenceTier),
+      powerUpAbundanceTier: clampUpgradeTier(input.upgrades?.powerUpAbundanceTier),
     },
     freeSurpriseBoxes: toInt(input.freeSurpriseBoxes, 0),
     missionStats: {

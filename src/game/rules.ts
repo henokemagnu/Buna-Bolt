@@ -104,6 +104,7 @@ export const UPGRADE_COSTS: readonly number[] = [
 export const DEFAULT_PLAYER_UPGRADES: PlayerUpgrades = {
   multiplierSiniTier: 0,
   surpriseBoxCadenceTier: 0,
+  powerUpAbundanceTier: 0,
 };
 
 export function clampUpgradeTier(tier: unknown): number {
@@ -179,6 +180,14 @@ export const SURPRISE_BOX_INTERVALS_METERS: readonly number[] = [
 export function getSurpriseBoxIntervalMeters(tier: number): number {
   const safeTier = clampUpgradeTier(tier);
   return SURPRISE_BOX_INTERVALS_METERS[safeTier] ?? SURPRISE_BOX_INTERVALS_METERS[0];
+}
+
+export const POWERUP_BASE_SPAWN_CHANCE = 0.14;
+export const POWERUP_ABUNDANCE_STEP = 0.05;
+
+export function getPowerUpSpawnChance(tier: number): number {
+  const safeTier = clampUpgradeTier(tier);
+  return Math.min(1, Number((POWERUP_BASE_SPAWN_CHANCE + safeTier * POWERUP_ABUNDANCE_STEP).toFixed(4)));
 }
 
 export interface SurpriseBoxLootEntry {
@@ -1146,6 +1155,8 @@ export interface SpawnedCollectibleSpec {
 
 export interface TrackGenerationOptions {
   multiplierSiniTier?: number;
+  surpriseBoxCadenceTier?: number;
+  powerUpAbundanceTier?: number;
   spawnSurpriseBox?: boolean;
 }
 
@@ -1390,6 +1401,7 @@ export function generateTrackPattern(
   }
 
   // Rare distance-scheduled Rekebot or occasional Power-up clear of Sini ground chain
+  const powerUpSpawnChance = getPowerUpSpawnChance(options?.powerUpAbundanceTier ?? 0);
   if (spawnRekebot) {
     collectibles.push({
       lane: safeExtraLane,
@@ -1397,7 +1409,7 @@ export function generateTrackPattern(
       y: REKEBOT_AIR_Y,
       zOffset: 5.0,
     });
-  } else if (rng() < 0.14) {
+  } else if (rng() < powerUpSpawnChance) {
     const powerTypes: PowerUpType[] = ['buna_magnet', 'jebena_boost', 'teff_shield'];
     const powerUpType = powerTypes[Math.floor(rng() * powerTypes.length)];
     collectibles.push({

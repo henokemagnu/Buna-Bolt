@@ -89,6 +89,7 @@ export type SiniMultiplierValue = 1 | 2 | 3;
 export interface PlayerUpgrades {
   multiplierSiniTier: number;
   surpriseBoxCadenceTier: number;
+  powerUpAbundanceTier: number;
 }
 
 export type IdleEmoteId =

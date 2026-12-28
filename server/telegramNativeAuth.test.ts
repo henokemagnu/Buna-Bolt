@@ -766,7 +766,7 @@ test('resetServerProfileAndScore resets all gameplay progress and upgrades while
       unlockedRunners: ['abebe', 'selam', 'dawit'],
       completedMissionIds: ['m1_distance'],
       powerUpLevels: { buna_magnet: 3, jebena_boost: 2, teff_shield: 4 },
-      upgrades: { multiplierSiniTier: 4, surpriseBoxCadenceTier: 3 },
+      upgrades: { multiplierSiniTier: 4, surpriseBoxCadenceTier: 3, powerUpAbundanceTier: 5 },
       freeSurpriseBoxes: 5,
       missionStats: {
         totalDistance: 3200,
@@ -797,7 +797,11 @@ test('resetServerProfileAndScore resets all gameplay progress and upgrades while
     assert.deepEqual(reset.unlockedRunners, ['abebe']);
     assert.deepEqual(reset.completedMissionIds, []);
     assert.deepEqual(reset.powerUpLevels, { buna_magnet: 0, jebena_boost: 0, teff_shield: 0 });
-    assert.deepEqual(reset.upgrades, { multiplierSiniTier: 0, surpriseBoxCadenceTier: 0 });
+    assert.deepEqual(reset.upgrades, {
+      multiplierSiniTier: 0,
+      surpriseBoxCadenceTier: 0,
+      powerUpAbundanceTier: 0,
+    });
     assert.equal(reset.freeSurpriseBoxes, 0);
     assert.equal(
       listServerLeaderboard(10).some((entry) => entry.userId === uid),
@@ -898,7 +902,7 @@ test('resetProgressProfile preserves local state on server failure and clears on
               bestRunScore: 0,
             },
             powerUpLevels: { buna_magnet: 0, jebena_boost: 0, teff_shield: 0 },
-            upgrades: { multiplierSiniTier: 0, surpriseBoxCadenceTier: 0 },
+            upgrades: { multiplierSiniTier: 0, surpriseBoxCadenceTier: 0, powerUpAbundanceTier: 0 },
             freeSurpriseBoxes: 0,
           },
         }),
@@ -908,7 +912,11 @@ test('resetProgressProfile preserves local state on server failure and clears on
     const fresh = await resetProgressProfile('tg_777', 'Tester');
     assert.equal(fresh.totalSini, 0);
     assert.equal(fresh.bestScore, 0);
-    assert.deepEqual(fresh.upgrades, { multiplierSiniTier: 0, surpriseBoxCadenceTier: 0 });
+    assert.deepEqual(fresh.upgrades, {
+      multiplierSiniTier: 0,
+      surpriseBoxCadenceTier: 0,
+      powerUpAbundanceTier: 0,
+    });
     assert.equal(JSON.parse(mem.get('buna_bolt_profile_v1')!).bestScore, 0);
     assert.equal(mem.has('buna_bolt_pending_profile_v1'), false);
     assert.equal(mem.has('buna_bolt_pending_runs_v1'), false);
@@ -968,14 +976,14 @@ test('DB profile persistence: Sign-Up, Profile Update, Sign-Out/Sign-In round-tr
       runsCompleted: 6,
       selectedRunner: 'selam',
       unlockedRunners: ['abebe', 'selam'],
-      upgrades: { multiplierSiniTier: 2, surpriseBoxCadenceTier: 1 },
+      upgrades: { multiplierSiniTier: 2, surpriseBoxCadenceTier: 1, powerUpAbundanceTier: 3 },
     });
 
     // Confirm atomic write actually landed on disk
     assert.ok(fs.existsSync(storePath));
     const disk = JSON.parse(fs.readFileSync(storePath, 'utf8')) as {
       users?: Record<string, { username?: string; phoneNumber?: string; passwordHash?: string; displayName?: string; language?: string }>;
-      profiles?: Record<string, { bestScore?: number; totalSini?: number; upgrades?: { multiplierSiniTier?: number; surpriseBoxCadenceTier?: number } }>;
+      profiles?: Record<string, { bestScore?: number; totalSini?: number; upgrades?: { multiplierSiniTier?: number; surpriseBoxCadenceTier?: number; powerUpAbundanceTier?: number } }>;
     };
     assert.equal(disk.users?.[testTgId]?.username, 'abel_test');
     assert.equal(disk.users?.[testTgId]?.phoneNumber, '+251911991100');
@@ -987,6 +995,7 @@ test('DB profile persistence: Sign-Up, Profile Update, Sign-Out/Sign-In round-tr
     assert.deepEqual(disk.profiles?.[testUid]?.upgrades, {
       multiplierSiniTier: 2,
       surpriseBoxCadenceTier: 1,
+      powerUpAbundanceTier: 3,
     });
 
     // Simulate Sign-In lookup by normalized username + password verification
@@ -999,7 +1008,11 @@ test('DB profile persistence: Sign-Up, Profile Update, Sign-Out/Sign-In round-tr
     assert.equal(hydrated.bestScore, 15800);
     assert.equal(hydrated.totalSini, 420);
     assert.equal(hydrated.selectedRunner, 'selam');
-    assert.deepEqual(hydrated.upgrades, { multiplierSiniTier: 2, surpriseBoxCadenceTier: 1 });
+    assert.deepEqual(hydrated.upgrades, {
+      multiplierSiniTier: 2,
+      surpriseBoxCadenceTier: 1,
+      powerUpAbundanceTier: 3,
+    });
   } finally {
     deleteServerAccountCompletely(testTgId, testUid);
   }
@@ -1138,7 +1151,7 @@ test('fetchWithTimeout attaches Bearer, credentials, initData, and resetProgress
             completedMissionIds: [],
             missionStats: { totalDistance: 0, totalSini: 0, totalRekebots: 0, totalPowerups: 0, totalSlides: 0, totalJumps: 0, bestRunScore: 0 },
             powerUpLevels: { buna_magnet: 0, jebena_boost: 0, teff_shield: 0 },
-            upgrades: { multiplierSiniTier: 0, surpriseBoxCadenceTier: 0 },
+            upgrades: { multiplierSiniTier: 0, surpriseBoxCadenceTier: 0, powerUpAbundanceTier: 0 },
             freeSurpriseBoxes: 0,
           },
         }), { status: 200, headers: { 'Content-Type': 'application/json' } });
@@ -1158,7 +1171,11 @@ test('fetchWithTimeout attaches Bearer, credentials, initData, and resetProgress
     assert.equal(fresh.totalSini, 0);
     assert.equal(fresh.totalRekebots, 0);
     assert.equal(fresh.runsCompleted, 0);
-    assert.deepEqual(fresh.upgrades, { multiplierSiniTier: 0, surpriseBoxCadenceTier: 0 });
+    assert.deepEqual(fresh.upgrades, {
+      multiplierSiniTier: 0,
+      surpriseBoxCadenceTier: 0,
+      powerUpAbundanceTier: 0,
+    });
     assert.deepEqual(calls.slice(1).map((c) => c.url), [
       '/api/profile/reset',
       '/api/auth/telegram/verify',
@@ -1316,7 +1333,7 @@ test('resetProgressProfile re-hydrates Bearer token via /api/auth/status after r
               completedMissionIds: [],
               missionStats: { totalDistance: 0, totalSini: 0, totalRekebots: 0, totalPowerups: 0, totalSlides: 0, totalJumps: 0, bestRunScore: 0 },
               powerUpLevels: { buna_magnet: 0, jebena_boost: 0, teff_shield: 0 },
-              upgrades: { multiplierSiniTier: 0, surpriseBoxCadenceTier: 0 },
+              upgrades: { multiplierSiniTier: 0, surpriseBoxCadenceTier: 0, powerUpAbundanceTier: 0 },
               freeSurpriseBoxes: 0,
             },
           }),

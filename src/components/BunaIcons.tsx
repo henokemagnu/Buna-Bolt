@@ -384,4 +384,31 @@ export function SurpriseBoxCadenceSvgIcon({ className = 'w-8 h-8' }: { className
   );
 }
 
+export function PowerUpAbundanceSvgIcon({ className = 'w-8 h-8' }: { className?: string }) {
+  return (
+    <svg viewBox="0 0 36 36" className={className} aria-hidden="true">
+      {/* Espresso medallion & radiant abundance ring */}
+      <circle cx="18" cy="18" r="16" fill="#1a0d05" stroke="#78350f" strokeWidth="1.3" />
+      <circle cx="18" cy="18" r="12.2" fill="none" stroke="#f59e0b" strokeWidth="0.9" strokeDasharray="3 2.5" opacity="0.65" />
+
+      {/* Top-left: Tena Adam Magnet sprout */}
+      <circle cx="11.5" cy="13.5" r="5.3" fill="#14532d" stroke="#facc15" strokeWidth="1.2" />
+      <path d="M11.5 16.6V10.6M11.5 13.6l-2.3-1.6M11.5 12.8l2.2-1.5" stroke="#86efac" strokeWidth="1.3" strokeLinecap="round" />
+      <circle cx="11.5" cy="10.2" r="1.15" fill="#fde047" />
+
+      {/* Top-right: Gasha Shield */}
+      <circle cx="24.5" cy="13.5" r="5.3" fill="#0369a1" stroke="#fbbf24" strokeWidth="1.3" />
+      <circle cx="24.5" cy="13.5" r="1.8" fill="#fbbf24" />
+
+      {/* Bottom-center: Jebena Nitro */}
+      <circle cx="18" cy="24" r="4.4" fill="#1c1917" stroke="#facc15" strokeWidth="1.4" />
+      <rect x="16.9" y="16.8" width="2.2" height="3.2" rx="0.7" fill="#1c1917" stroke="#facc15" strokeWidth="1.1" />
+      <path d="M10.8 23.2l2.8.9-1.4 1.8zM25.2 23.2l-2.8.9 1.4 1.8z" fill="#facc15" />
+
+      {/* Top crown upward spark */}
+      <path d="M18 4.6l1.3 2.1h-2.6z" fill="#4ade80" />
+    </svg>
+  );
+}
+
 

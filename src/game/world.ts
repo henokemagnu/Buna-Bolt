@@ -1200,6 +1200,7 @@ export function mountBunaWorld(
       runElapsedSeconds,
       {
         multiplierSiniTier: upgradeState.multiplierSiniTier,
+        powerUpAbundanceTier: upgradeState.powerUpAbundanceTier,
         spawnSurpriseBox: shouldSpawnSurpriseBox,
       },
     );
@@ -1591,6 +1592,10 @@ export function mountBunaWorld(
       surpriseBoxCadenceTier: Math.max(
         0,
         Math.min(5, Math.floor(upgrades?.surpriseBoxCadenceTier ?? 0)),
+      ),
+      powerUpAbundanceTier: Math.max(
+        0,
+        Math.min(5, Math.floor(upgrades?.powerUpAbundanceTier ?? 0)),
       ),
     };
   }

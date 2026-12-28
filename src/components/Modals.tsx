@@ -39,6 +39,7 @@ import {
   clampUpgradeTier,
   getMultiplierSiniRule,
   getPowerUpDuration,
+  getPowerUpSpawnChance,
   getPowerUpUpgradeCost,
   getSurpriseBoxIntervalMeters,
   getUpgradeCost,
@@ -62,6 +63,7 @@ import {
 import {
   MissionSetSvgIcon,
   MultiplierSiniSvgIcon,
+  PowerUpAbundanceSvgIcon,
   PowerUpSvgIcon,
   RekebotSvgIcon,
   SiniSvgIcon,
@@ -1987,6 +1989,22 @@ export function MeModal({
         const boxCanAfford = boxCost !== null && profile.totalSini >= boxCost;
         const boxCurrentLabel = boxTier > 0 ? `Every ${boxInterval}m` : null;
 
+        const abundanceTier = clampUpgradeTier(profile.upgrades?.powerUpAbundanceTier ?? 0);
+        const abundanceChancePct = Math.round(getPowerUpSpawnChance(abundanceTier) * 100);
+        const abundanceNextChancePct =
+          abundanceTier < UPGRADE_MAX_TIER
+            ? Math.round(getPowerUpSpawnChance(abundanceTier + 1) * 100)
+            : null;
+        const abundanceCost = getUpgradeCost(abundanceTier);
+        const abundanceMaxed = abundanceTier >= UPGRADE_MAX_TIER || abundanceCost === null;
+        const abundanceCanAfford = abundanceCost !== null && profile.totalSini >= abundanceCost;
+        const abundanceCurrentLabel =
+          abundanceTier > 0 ? `+${abundanceTier * 5}% (${abundanceChancePct}%)` : null;
+        const abundanceNextLabel =
+          abundanceTier < UPGRADE_MAX_TIER && abundanceNextChancePct !== null
+            ? `+${(abundanceTier + 1) * 5}% (${abundanceNextChancePct}%)`
+            : null;
+
         return (
           <div
             dir={languageMeta.dir}
@@ -2224,6 +2242,118 @@ export function MeModal({
                       <span className="inline-flex items-center gap-1 font-extrabold text-[#fde047] tabular-nums">
                         <SiniSvgIcon className="w-3.5 h-3.5" />
                         <span>{boxCost}</span>
+                      </span>
+                    </button>
+                  )}
+                </div>
+              </div>
+
+              {/* Upgrade #3: Power-Up Abundance */}
+              <div
+                data-testid="upgrade-card-powerUpAbundanceTier"
+                className="rounded-xl bg-[#1a0d05] border border-[#78350f] p-3 space-y-2"
+              >
+                <div className="flex items-start justify-between gap-2">
+                  <div className="flex items-center gap-2.5 min-w-0">
+                    <div className="w-11 h-11 rounded-xl bg-[#261409] border border-[#d97706]/70 flex items-center justify-center shrink-0">
+                      <PowerUpAbundanceSvgIcon className="w-9 h-9" />
+                    </div>
+                    <div className="min-w-0">
+                      <div className="flex items-center gap-1.5 flex-wrap">
+                        <span className="font-laser text-sm text-[#fff8eb]">
+                          {t.upgradeAbundanceTitle}
+                        </span>
+                        <span className="text-[10px] font-bold text-[#fde047] tabular-nums">
+                          {abundanceTier}/{UPGRADE_MAX_TIER}
+                        </span>
+                      </div>
+                      <p className="text-[10px] text-[#fde68a]/70 leading-snug">
+                        {t.upgradeAbundanceTagline}
+                      </p>
+                    </div>
+                  </div>
+                </div>
+
+                {/* 5-Segment Progress Bar */}
+                <div className="space-y-1">
+                  <div className="flex items-center gap-1" aria-label={`Tier ${abundanceTier} of ${UPGRADE_MAX_TIER}`}>
+                    {Array.from({ length: UPGRADE_MAX_TIER }, (_, i) => (
+                      <div
+                        key={i}
+                        className={`h-2 rounded-full flex-1 transition-all ${
+                          i < abundanceTier
+                            ? 'bg-[#facc15] shadow-[0_0_6px_rgba(250,204,21,0.6)]'
+                            : 'bg-[#3b1c0b] border border-[#78350f]/60'
+                        }`}
+                      />
+                    ))}
+                  </div>
+
+                  <div
+                    className={`flex items-center gap-2 text-[11px] tabular-nums ${
+                      abundanceCurrentLabel && abundanceNextLabel
+                        ? 'justify-between'
+                        : abundanceNextLabel
+                          ? 'justify-end'
+                          : 'justify-start'
+                    }`}
+                  >
+                    {abundanceCurrentLabel && (
+                      <span className="font-semibold text-[#fde047]">
+                        {abundanceCurrentLabel}
+                      </span>
+                    )}
+                    {abundanceNextLabel && (
+                      <span className="text-[#4ade80] font-semibold text-right">
+                        → {abundanceNextLabel}
+                      </span>
+                    )}
+                  </div>
+                </div>
+
+                {/* Upgrade Action */}
+                <div className="pt-0.5 flex flex-col items-end gap-1">
+                  {abundanceMaxed ? (
+                    <span
+                      data-testid="upgrade-maxed-powerUpAbundanceTier"
+                      className="px-3.5 py-1.5 rounded-xl bg-[#292524] border border-[#57534e]/50 text-xs font-extrabold text-[#fde047]"
+                    >
+                      {t.upgradeMaxedBadge}
+                    </span>
+                  ) : (
+                    <button
+                      type="button"
+                      data-testid="upgrade-btn-powerUpAbundanceTier"
+                      onClick={() => {
+                        if (abundanceCost === null) return;
+                        audioManager.playMenuClick();
+                        const nextPct = Math.round(getPowerUpSpawnChance(abundanceTier + 1) * 100);
+                        openPrompt({
+                          mode: abundanceCanAfford ? 'confirm' : 'insufficient',
+                          currency: 'sini',
+                          cost: abundanceCost,
+                          currentBalance: profile.totalSini,
+                          missing: Math.max(0, abundanceCost - profile.totalSini),
+                          target: {
+                            kind: 'upgrade',
+                            key: 'powerUpAbundanceTier',
+                            name: t.upgradeAbundanceTitle,
+                            nextTier: abundanceTier + 1,
+                            ruleLabel: `+${(abundanceTier + 1) * 5}% · ${nextPct}% rate`,
+                          },
+                        });
+                      }}
+                      className={`px-3.5 py-1.5 rounded-xl text-xs font-bold flex items-center gap-1.5 transition-all cursor-pointer ${
+                        abundanceCanAfford
+                          ? 'bg-[#15803d] hover:bg-[#16a34a] border border-[#4ade80]/60 text-white shadow-md'
+                          : 'bg-[#292524] hover:bg-[#3a3432] border border-[#78350f]/80 text-[#fde68a]/85'
+                      }`}
+                    >
+                      <UpgradesTabSvgIcon className="w-3.5 h-3.5 text-[#fde047]" />
+                      <span>{t.upgrade}</span>
+                      <span className="inline-flex items-center gap-1 font-extrabold text-[#fde047] tabular-nums">
+                        <SiniSvgIcon className="w-3.5 h-3.5" />
+                        <span>{abundanceCost}</span>
                       </span>
                     </button>
                   )}
@@ -2470,6 +2600,8 @@ export function MeModal({
                     ) : purchasePrompt.target.kind === 'upgrade' ? (
                       purchasePrompt.target.key === 'multiplierSiniTier' ? (
                         <MultiplierSiniSvgIcon className="w-10 h-10" />
+                      ) : purchasePrompt.target.key === 'powerUpAbundanceTier' ? (
+                        <PowerUpAbundanceSvgIcon className="w-10 h-10" />
                       ) : (
                         <SurpriseBoxCadenceSvgIcon className="w-10 h-10" />
                       )
@@ -2512,7 +2644,9 @@ export function MeModal({
                             ? formatText(
                                 purchasePrompt.target.key === 'multiplierSiniTier'
                                   ? t.upgradeMultiplierPrompt
-                                  : t.upgradeSurprisePrompt,
+                                  : purchasePrompt.target.key === 'powerUpAbundanceTier'
+                                    ? t.upgradeAbundancePrompt
+                                    : t.upgradeSurprisePrompt,
                                 {
                                   tier: purchasePrompt.target.nextTier,
                                   rule: purchasePrompt.target.ruleLabel,

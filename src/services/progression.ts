@@ -179,6 +179,7 @@ export function sanitizeProfilePayload(profile: PlayerProfile): PlayerProfile {
   const upgrades: PlayerUpgrades = {
     multiplierSiniTier: clampUpgradeTier(rawUpgrades.multiplierSiniTier),
     surpriseBoxCadenceTier: clampUpgradeTier(rawUpgrades.surpriseBoxCadenceTier),
+    powerUpAbundanceTier: clampUpgradeTier(rawUpgrades.powerUpAbundanceTier),
   };
 
   return {
@@ -334,6 +335,7 @@ export async function loadOrCreateCloudProfile(
     serverProfile.bestScore > 0 ||
     (serverProfile.upgrades?.multiplierSiniTier ?? 0) > 0 ||
     (serverProfile.upgrades?.surpriseBoxCadenceTier ?? 0) > 0 ||
+    (serverProfile.upgrades?.powerUpAbundanceTier ?? 0) > 0 ||
     (serverProfile.freeSurpriseBoxes ?? 0) > 0;
   const localHasProgress =
     localFallback.runsCompleted > 0 ||
@@ -341,6 +343,7 @@ export async function loadOrCreateCloudProfile(
     localFallback.bestScore > 0 ||
     (localFallback.upgrades?.multiplierSiniTier ?? 0) > 0 ||
     (localFallback.upgrades?.surpriseBoxCadenceTier ?? 0) > 0 ||
+    (localFallback.upgrades?.powerUpAbundanceTier ?? 0) > 0 ||
     (localFallback.freeSurpriseBoxes ?? 0) > 0;
 
   const pendingProfile = getPendingProfileSync();
@@ -979,6 +982,7 @@ export function purchaseProfileUpgrade(
   const nextUpgrades: PlayerUpgrades = {
     multiplierSiniTier: clampUpgradeTier(profile.upgrades?.multiplierSiniTier ?? 0),
     surpriseBoxCadenceTier: clampUpgradeTier(profile.upgrades?.surpriseBoxCadenceTier ?? 0),
+    powerUpAbundanceTier: clampUpgradeTier(profile.upgrades?.powerUpAbundanceTier ?? 0),
     [key]: currentTier + 1,
   };
 

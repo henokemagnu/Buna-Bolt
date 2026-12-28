@@ -79,12 +79,15 @@ import {
   getPowerUpUpgradeCost,
   POWERUP_MAX_LEVEL,
   POWERUP_STEP_BONUS,
+  POWERUP_BASE_SPAWN_CHANCE,
+  POWERUP_ABUNDANCE_STEP,
   SURPRISE_BOX_COST_SINI,
   SURPRISE_BOX_INTERVALS_METERS,
   SURPRISE_BOX_LOOT_TABLE,
   UPGRADE_COSTS,
   UPGRADE_MAX_TIER,
   getMultiplierSiniRule,
+  getPowerUpSpawnChance,
   getSurpriseBoxIntervalMeters,
   getUpgradeCost,
   MULTIPLIER_SINI_TIERS,
@@ -1280,30 +1283,117 @@ test('Upgrades economy, atomic deduction, free Surprise Box tokens, server/clien
   // Client & Server sanitization preserve and clamp upgrade tiers & freeSurpriseBoxes
   const sanitizedClient = sanitizeProfilePayload({
     ...profile,
-    upgrades: { multiplierSiniTier: 99, surpriseBoxCadenceTier: -2 },
+    upgrades: { multiplierSiniTier: 99, surpriseBoxCadenceTier: -2, powerUpAbundanceTier: 7 },
     freeSurpriseBoxes: 3,
   });
   assert.equal(sanitizedClient.upgrades?.multiplierSiniTier, 5);
   assert.equal(sanitizedClient.upgrades?.surpriseBoxCadenceTier, 0);
+  assert.equal(sanitizedClient.upgrades?.powerUpAbundanceTier, 5);
   assert.equal(sanitizedClient.freeSurpriseBoxes, 3);
 
   const sanitizedServer = sanitizeServerProfile('tg_123', 'Tester', {
-    upgrades: { multiplierSiniTier: 4, surpriseBoxCadenceTier: 99 },
+    upgrades: { multiplierSiniTier: 4, surpriseBoxCadenceTier: 99, powerUpAbundanceTier: 3 },
     freeSurpriseBoxes: 2,
   });
   assert.equal(sanitizedServer.upgrades?.multiplierSiniTier, 4);
   assert.equal(sanitizedServer.upgrades?.surpriseBoxCadenceTier, 5);
+  assert.equal(sanitizedServer.upgrades?.powerUpAbundanceTier, 3);
   assert.equal(sanitizedServer.freeSurpriseBoxes, 2);
 
-  // Translations cover tabUpgrades and upgrade titles across all locales (including en, am, es)
+  // Translations cover tabUpgrades and upgrade titles across all locales (including en, am, es, ar)
   for (const opt of LANGUAGE_OPTIONS) {
     const dict = TRANSLATIONS[opt.code];
     assert.ok(dict.tabUpgrades.trim().length > 0);
     assert.ok(dict.upgradeMultiplierTitle.trim().length > 0);
     assert.ok(dict.upgradeSurpriseTitle.trim().length > 0);
+    assert.ok(dict.upgradeAbundanceTitle.trim().length > 0);
+    assert.ok(dict.upgradeAbundanceTagline.trim().length > 0);
+    assert.ok(dict.upgradeAbundancePrompt.trim().length > 0);
     assert.ok(dict.openFreeSurpriseBox.trim().length > 0);
   }
 });
+
+test('Power-Up Abundance adds +5% road spawn chance per tier (14% to 39%) across all 3 power-ups equally and persists cleanly', () => {
+  assert.equal(POWERUP_BASE_SPAWN_CHANCE, 0.14);
+  assert.equal(POWERUP_ABUNDANCE_STEP, 0.05);
+  assert.deepEqual(
+    [-1, 0, 1, 2, 3, 4, 5, 9].map((t) => getPowerUpSpawnChance(t)),
+    [0.14, 0.14, 0.19, 0.24, 0.29, 0.34, 0.39, 0.39],
+  );
+
+  // Deterministic boundary check: constant roll 0.16 fails Tier 0 (14%) and succeeds Tier 1 (19%)
+  const tier0Chunk = generateTrackPattern(100, () => 0.16, false, 18, 10, {
+    powerUpAbundanceTier: 0,
+  });
+  assert.equal(tier0Chunk.collectibles.some((c) => c.kind === 'powerup'), false);
+
+  const tier1Chunk = generateTrackPattern(100, () => 0.16, false, 18, 10, {
+    powerUpAbundanceTier: 1,
+  });
+  assert.equal(tier1Chunk.collectibles.some((c) => c.kind === 'powerup'), true);
+
+  // Constant roll 0.36 fails Tier 4 (34%) and succeeds Tier 5 (39%)
+  const tier4Chunk = generateTrackPattern(100, () => 0.36, false, 18, 10, {
+    powerUpAbundanceTier: 4,
+  });
+  assert.equal(tier4Chunk.collectibles.some((c) => c.kind === 'powerup'), false);
+
+  const tier5Chunk = generateTrackPattern(100, () => 0.36, false, 18, 10, {
+    powerUpAbundanceTier: 5,
+  });
+  assert.equal(tier5Chunk.collectibles.some((c) => c.kind === 'powerup'), true);
+
+  // Deterministic PRNG empirical check: Tier 5 (~39%) boosts overall drops equally across all 3 power-ups
+  let seed = 1337;
+  const seededRng = () => {
+    seed = (seed * 1664525 + 1013904223) >>> 0;
+    return seed / 0x100000000;
+  };
+  let tier0Drops = 0;
+  for (let i = 0; i < 3000; i++) {
+    const chunk = generateTrackPattern(200, seededRng, false, 18, 10, { powerUpAbundanceTier: 0 });
+    if (chunk.collectibles.some((c) => c.kind === 'powerup')) tier0Drops += 1;
+  }
+  const typeCounts = { buna_magnet: 0, jebena_boost: 0, teff_shield: 0 };
+  let tier5Drops = 0;
+  for (let i = 0; i < 3000; i++) {
+    const chunk = generateTrackPattern(200, seededRng, false, 18, 10, { powerUpAbundanceTier: 5 });
+    const pu = chunk.collectibles.find((c) => c.kind === 'powerup');
+    if (pu?.powerUpType) {
+      tier5Drops += 1;
+      typeCounts[pu.powerUpType] += 1;
+    }
+  }
+  assert.ok(Math.abs(tier0Drops / 3000 - 0.14) < 0.025, `Expected ~14%, got ${tier0Drops / 3000}`);
+  assert.ok(Math.abs(tier5Drops / 3000 - 0.39) < 0.025, `Expected ~39%, got ${tier5Drops / 3000}`);
+  for (const k of ['buna_magnet', 'jebena_boost', 'teff_shield'] as const) {
+    const share = typeCounts[k] / tier5Drops;
+    assert.ok(Math.abs(share - 1 / 3) < 0.05, `Expected ~33.3% share for ${k}, got ${share}`);
+  }
+
+  // Purchase economy: insufficient Sini rejected cleanly, Tiers 1..5 deduct 250..4000 Sini
+  let profile = createDefaultProfile();
+  assert.equal(profile.upgrades?.powerUpAbundanceTier, 0);
+  profile.totalSini = 249;
+  const tooPoor = purchaseProfileUpgrade(profile, 'powerUpAbundanceTier');
+  assert.equal(tooPoor.success, false);
+  assert.equal(tooPoor.error, 'Not enough Sini');
+  assert.equal(tooPoor.updatedProfile.totalSini, 249);
+  assert.equal(tooPoor.updatedProfile.upgrades?.powerUpAbundanceTier, 0);
+
+  profile.totalSini = 7750;
+  for (let t = 1; t <= 5; t++) {
+    const res = purchaseProfileUpgrade(profile, 'powerUpAbundanceTier');
+    assert.equal(res.success, true);
+    assert.equal(res.updatedProfile.upgrades?.powerUpAbundanceTier, t);
+    profile = res.updatedProfile;
+  }
+  assert.equal(profile.totalSini, 0);
+  assert.equal(profile.upgrades?.powerUpAbundanceTier, 5);
+  const pastMax = purchaseProfileUpgrade(profile, 'powerUpAbundanceTier');
+  assert.equal(pastMax.success, false);
+});
+
 
 
 
