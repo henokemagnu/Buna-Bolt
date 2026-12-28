@@ -1308,7 +1308,6 @@ export function generateTrackPattern(
 
   // Base ~36.3% primary streak rate, growing +2% for every 1000m run
   if (rng() < primarySiniChance) {
-    const primaryMult = pickSiniCollectibleMultiplier(multiplierSiniTier, distanceMeters, rng);
     if (cartObs && (openLane === undefined || (obstacles[0]?.kind === 'market_cart' && rng() < 0.45))) {
       const arcCount = SINI_MIN_STREAK + Math.floor(rng() * (SINI_MAX_STREAK - SINI_MIN_STREAK + 1));
       const half = (arcCount - 1) / 2;
@@ -1318,7 +1317,7 @@ export function generateTrackPattern(
         collectibles.push({
           lane: cartObs.lane,
           kind: 'sini',
-          siniMultiplier: primaryMult,
+          siniMultiplier: pickSiniCollectibleMultiplier(multiplierSiniTier, distanceMeters, rng),
           y: 0.85 + 1.32 * (1 - u * u),
           zOffset: k * SINI_ROW_SPACING,
         });
@@ -1331,7 +1330,7 @@ export function generateTrackPattern(
         collectibles.push({
           lane: archObs.lane,
           kind: 'sini',
-          siniMultiplier: primaryMult,
+          siniMultiplier: pickSiniCollectibleMultiplier(multiplierSiniTier, distanceMeters, rng),
           y: 0.62,
           zOffset: zStart - i * SINI_ROW_SPACING,
         });
@@ -1344,7 +1343,7 @@ export function generateTrackPattern(
         collectibles.push({
           lane: openLane,
           kind: 'sini',
-          siniMultiplier: primaryMult,
+          siniMultiplier: pickSiniCollectibleMultiplier(multiplierSiniTier, distanceMeters, rng),
           y: 0.72,
           zOffset: zStart - i * SINI_ROW_SPACING,
         });
@@ -1361,7 +1360,6 @@ export function generateTrackPattern(
   const availableRunway = gapStartZ - gapEndZ;
 
   if (rng() < bridgeSiniChance && availableRunway >= (SINI_MIN_STREAK - 1) * SINI_BRIDGE_MIN_SPACING) {
-    const bridgeMult = pickSiniCollectibleMultiplier(multiplierSiniTier, distanceMeters, rng);
     const maxFit = Math.floor(availableRunway / SINI_BRIDGE_MIN_SPACING) + 1;
     const bridgeCap = Math.min(SINI_MAX_STREAK, Math.max(SINI_MIN_STREAK, maxFit));
     const bridgeCount = Math.min(
@@ -1381,7 +1379,7 @@ export function generateTrackPattern(
       collectibles.push({
         lane: bridgeLane,
         kind: 'sini',
-        siniMultiplier: bridgeMult,
+        siniMultiplier: pickSiniCollectibleMultiplier(multiplierSiniTier, distanceMeters, rng),
         y: 0.72,
         zOffset: bridgeStartZ - i * stepZ,
       });

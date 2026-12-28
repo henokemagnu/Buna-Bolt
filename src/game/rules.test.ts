@@ -1192,13 +1192,43 @@ test('multiplier Sini progression enforces exact tier thresholds (1x, 2x red, 3x
   assert.equal(pickSiniCollectibleMultiplier(5, 2200, () => 0.41), 1);
   assert.equal(pickSiniCollectibleMultiplier(2, 2200, () => 0.2), 2);
 
-  // Track pattern propagates siniMultiplier cleanly
+  // Track pattern propagates siniMultiplier per Sini so 2x/3x mix directly with 1x inside the same streak
   const boostedPattern = generateTrackPattern(2600, () => 0.15, false, 18, 45, {
     multiplierSiniTier: 5,
   });
   const siniItems = boostedPattern.collectibles.filter((c) => c.kind === 'sini');
   assert.ok(siniItems.length > 0);
   assert.ok(siniItems.every((c) => c.siniMultiplier === 3));
+
+  let seqIdx = 0;
+  const seqRng = () => {
+    const vals = [0.1, 0.2, 0.2, 0.1, 0.1, 0.85, 0.2, 0.85, 0.2, 0.85, 0.2];
+    const v = vals[seqIdx % vals.length] ?? 0.5;
+    seqIdx += 1;
+    return v;
+  };
+  const mixed2xChunks = Array.from({ length: 12 }, () =>
+    generateTrackPattern(2600, seqRng, false, 18, 45, { multiplierSiniTier: 1 })
+      .collectibles.filter((c) => c.kind === 'sini'),
+  );
+  assert.ok(
+    mixed2xChunks.some(
+      (chunk) => chunk.some((c) => c.siniMultiplier === 1) && chunk.some((c) => c.siniMultiplier === 2),
+    ),
+    'Expected at least one single streak to mix 1x and 2x Sinis together',
+  );
+
+  seqIdx = 0;
+  const mixed3xChunks = Array.from({ length: 12 }, () =>
+    generateTrackPattern(2600, seqRng, false, 18, 45, { multiplierSiniTier: 5 })
+      .collectibles.filter((c) => c.kind === 'sini'),
+  );
+  assert.ok(
+    mixed3xChunks.some(
+      (chunk) => chunk.some((c) => c.siniMultiplier === 1) && chunk.some((c) => c.siniMultiplier === 3),
+    ),
+    'Expected at least one single streak to mix 1x and 3x Sinis together',
+  );
 });
 
 test('Surprise Box cadence intervals drop from 5000m to 1000m across tiers 0-5 and spawn cleanly in open lanes', () => {
