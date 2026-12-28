@@ -569,7 +569,7 @@ export function clearSubmittedRunIdsCache(): void {
 
 async function postLeaderboardPayload(
   payload: PendingLeaderboardRun,
-): Promise<{ submitted: boolean; isNewBest: boolean; duplicate?: boolean }> {
+): Promise<{ submitted: boolean; isNewBest: boolean; duplicate?: boolean; entries?: LeaderboardEntry[] }> {
   const resp = await fetchWithTimeout(
     '/api/leaderboard',
     {
@@ -596,7 +596,16 @@ async function postLeaderboardPayload(
   if (!resp.ok) {
     throw new Error(`Failed to post run to Telegram leaderboard (HTTP ${resp.status})`);
   }
-  return (await resp.json()) as { submitted: boolean; isNewBest: boolean; duplicate?: boolean };
+  const data = (await resp.json()) as {
+    submitted: boolean;
+    isNewBest: boolean;
+    duplicate?: boolean;
+    entries?: LeaderboardEntry[];
+  };
+  if (Array.isArray(data.entries)) {
+    saveCachedLeaderboard(data.entries.slice(0, LEADERBOARD_TOP_LIMIT));
+  }
+  return data;
 }
 
 export async function submitLeaderboardRun(
@@ -605,7 +614,7 @@ export async function submitLeaderboardRun(
   characterId: RunnerId,
   runStats: RunStats,
   runId?: string,
-): Promise<{ submitted: boolean; isNewBest: boolean; duplicate?: boolean }> {
+): Promise<{ submitted: boolean; isNewBest: boolean; duplicate?: boolean; entries?: LeaderboardEntry[] }> {
   const payload = buildPendingRunPayload(uid, runnerName, characterId, runStats, runId);
   if (!uid.startsWith('tg_')) {
     return { submitted: false, isNewBest: false };
@@ -619,7 +628,13 @@ export async function submitLeaderboardRunWithQueue(
   characterId: RunnerId,
   runStats: RunStats,
   runId?: string,
-): Promise<{ submitted: boolean; isNewBest: boolean; queued: boolean; duplicate?: boolean }> {
+): Promise<{
+  submitted: boolean;
+  isNewBest: boolean;
+  queued: boolean;
+  duplicate?: boolean;
+  entries?: LeaderboardEntry[];
+}> {
   if (!uid.startsWith('tg_')) {
     return { submitted: false, isNewBest: false, queued: false };
   }
@@ -641,6 +656,36 @@ export async function submitLeaderboardRunWithQueue(
     queuePendingRunSubmission(payload);
     return { submitted: false, isNewBest: false, queued: true };
   }
+}
+
+export async function syncRunScore(params: {
+  runId: string;
+  uid: string;
+  runnerName: string;
+  characterId: RunnerId;
+  runStats: RunStats;
+  updatedProfile: PlayerProfile;
+}): Promise<{
+  profileRes: 'synced' | 'queued' | 'local';
+  scoreRes: {
+    submitted: boolean;
+    isNewBest: boolean;
+    queued: boolean;
+    duplicate?: boolean;
+    entries?: LeaderboardEntry[];
+  };
+}> {
+  const [profileRes, scoreRes] = await Promise.all([
+    saveCloudProfileWithQueue(params.updatedProfile),
+    submitLeaderboardRunWithQueue(
+      params.uid,
+      params.runnerName,
+      params.characterId,
+      params.runStats,
+      params.runId,
+    ),
+  ]);
+  return { profileRes, scoreRes };
 }
 
 let inFlightFlush: Promise<{ syncedProfile: boolean; syncedRuns: number }> | null = null;

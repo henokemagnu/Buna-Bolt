@@ -68,7 +68,7 @@ import {
   resetProgressProfile,
   saveCloudProfileWithQueue,
   saveLocalProfile,
-  submitLeaderboardRunWithQueue,
+  syncRunScore,
   upgradePowerUp,
   type UpgradeTrackKey,
 } from './services/progression';
@@ -289,7 +289,9 @@ function BunaBoltApp() {
   }, []);
 
   const persistTelegramSession = useCallback((user: TelegramUser) => {
+    const existing = getLocalSession();
     const saved = saveLocalSession({
+      ...(existing && existing.telegramId === user.telegramId ? existing : {}),
       uid: user.uid,
       authMethod: 'telegram',
       displayName: user.displayName,
@@ -297,7 +299,13 @@ function BunaBoltApp() {
       username: user.username,
       telegramId: user.telegramId,
       photoUrl: user.photoUrl,
-      createdAt: new Date().toISOString(),
+      ...(user.phoneNumber ? { phoneNumber: user.phoneNumber } : {}),
+      ...(user.country ? { country: user.country } : {}),
+      ...(user.language ? { language: user.language } : {}),
+      createdAt:
+        existing && existing.telegramId === user.telegramId && existing.createdAt
+          ? existing.createdAt
+          : new Date().toISOString(),
       signedInAt: new Date().toISOString(),
     });
     setActiveSession(saved);
@@ -340,6 +348,17 @@ function BunaBoltApp() {
       };
     }
 
+    const fallbackUser: TelegramUser = {
+      uid: localSession.uid,
+      telegramId: localSession.telegramId,
+      displayName: localSession.name || localSession.displayName,
+      username: localSession.username ?? null,
+      photoUrl: localSession.photoUrl ?? null,
+      ...(localSession.phoneNumber ? { phoneNumber: localSession.phoneNumber } : {}),
+      ...(localSession.country ? { country: localSession.country } : {}),
+      ...(localSession.language ? { language: localSession.language } : {}),
+    };
+
     fetchTelegramAuthStatus()
       .then((status) => {
         if (!active) return;
@@ -348,25 +367,14 @@ function BunaBoltApp() {
           persistTelegramSession(status.user);
           void syncTelegramProfile(status.user);
         } else {
-          // Keep existing buna_bolt_session until explicit sign-out or session refresh
-          setTelegramUser({
-            uid: localSession.uid,
-            telegramId: localSession.telegramId,
-            displayName: localSession.name || localSession.displayName,
-            username: localSession.username ?? null,
-            photoUrl: localSession.photoUrl ?? null,
-          });
+          // Keep existing buna_bolt_session and attempt HMAC-backed profile sync/recovery
+          setTelegramUser(fallbackUser);
+          void syncTelegramProfile(fallbackUser);
         }
       })
       .catch(() => {
         if (!active) return;
-        setTelegramUser({
-          uid: localSession.uid,
-          telegramId: localSession.telegramId,
-          displayName: localSession.name || localSession.displayName,
-          username: localSession.username ?? null,
-          photoUrl: localSession.photoUrl ?? null,
-        });
+        setTelegramUser(fallbackUser);
       });
 
     return () => {
@@ -546,41 +554,38 @@ function BunaBoltApp() {
       return;
     }
 
-    // Only submit to the Global Leaderboard when the run strictly beats the all-time personal best.
-    if (!isNewBest) {
-      setLeaderboardSyncStatus('idle');
-      try {
-        await saveCloudProfileWithQueue(savedLocal);
-      } catch (err) {
-        console.error('Cloud profile sync failed:', err);
-      }
-      return;
-    }
-
-    setLeaderboardSyncStatus('saving');
+    // Always sync run state and score on every Game Over (deduplicated by runId with retry on failure).
+    setLeaderboardSyncStatus(isNewBest ? 'saving' : 'idle');
     try {
-      const [profileRes, scoreRes] = await Promise.all([
-        saveCloudProfileWithQueue(savedLocal),
-        submitLeaderboardRunWithQueue(
-          user.uid,
-          savedLocal.displayName,
-          savedLocal.selectedRunner,
-          endedStats,
-          runId,
-        ),
-      ]);
-      if (scoreRes.queued) {
-        setLeaderboardSyncStatus('queued');
-      } else if (profileRes === 'synced' || scoreRes.submitted || scoreRes.duplicate) {
-        setLeaderboardSyncStatus('saved');
+      const { profileRes, scoreRes } = await syncRunScore({
+        runId,
+        uid: user.uid,
+        runnerName: savedLocal.displayName,
+        characterId: savedLocal.selectedRunner,
+        runStats: endedStats,
+        updatedProfile: savedLocal,
+      });
+      if (Array.isArray(scoreRes.entries)) {
+        setLeaderboardEntries(scoreRes.entries);
+      } else if (scoreRes.isNewBest || isNewBest) {
+        void refreshLeaderboard();
+      }
+      if (isNewBest || scoreRes.isNewBest) {
+        if (scoreRes.queued) {
+          setLeaderboardSyncStatus('queued');
+        } else if (profileRes === 'synced' || scoreRes.submitted || scoreRes.duplicate) {
+          setLeaderboardSyncStatus('saved');
+        } else {
+          setLeaderboardSyncStatus('idle');
+        }
       } else {
         setLeaderboardSyncStatus('idle');
       }
     } catch (err) {
       console.error('Cloud sync failed:', err);
-      setLeaderboardSyncStatus('queued');
+      setLeaderboardSyncStatus(isNewBest ? 'queued' : 'idle');
     }
-  }, [clearMissionToastState]);
+  }, [clearMissionToastState, refreshLeaderboard]);
 
   // Mount Three.js WebGL world once
   useEffect(() => {
@@ -997,33 +1002,40 @@ function BunaBoltApp() {
       setProfile(saved);
 
       const finished = lastFinishedRunRef.current;
-      if (!finished || !finished.isNewBest) {
+      if (!finished) {
         await saveCloudProfileWithQueue(saved);
         setLeaderboardSyncStatus('idle');
         return;
       }
 
-      setLeaderboardSyncStatus('saving');
-      const [profileRes, scoreRes] = await Promise.all([
-        saveCloudProfileWithQueue(saved),
-        submitLeaderboardRunWithQueue(
-          user.uid,
-          saved.displayName,
-          saved.selectedRunner,
-          finished.stats,
-          finished.runId,
-        ),
-      ]);
+      setLeaderboardSyncStatus(finished.isNewBest ? 'saving' : 'idle');
+      const { profileRes, scoreRes } = await syncRunScore({
+        runId: finished.runId,
+        uid: user.uid,
+        runnerName: saved.displayName,
+        characterId: saved.selectedRunner,
+        runStats: finished.stats,
+        updatedProfile: saved,
+      });
+      if (Array.isArray(scoreRes.entries)) {
+        setLeaderboardEntries(scoreRes.entries);
+      } else if (scoreRes.isNewBest || finished.isNewBest) {
+        void refreshLeaderboard();
+      }
       void flushPendingCloudSync(user.uid);
-      if (scoreRes.queued) {
-        setLeaderboardSyncStatus('queued');
-      } else if (profileRes === 'synced' || scoreRes.submitted || scoreRes.duplicate) {
-        setLeaderboardSyncStatus('saved');
+      if (finished.isNewBest || scoreRes.isNewBest) {
+        if (scoreRes.queued) {
+          setLeaderboardSyncStatus('queued');
+        } else if (profileRes === 'synced' || scoreRes.submitted || scoreRes.duplicate) {
+          setLeaderboardSyncStatus('saved');
+        } else {
+          setLeaderboardSyncStatus('idle');
+        }
       } else {
         setLeaderboardSyncStatus('idle');
       }
     },
-    [],
+    [refreshLeaderboard],
   );
 
   const handleSignInAndSubmit = useCallback(async () => {

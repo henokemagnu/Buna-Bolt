@@ -402,18 +402,48 @@ test('strict personal-best sync rejects ties/duplicate runIds and empty leaderbo
     assert.equal(higher.submitted, true);
     assert.equal(higher.isNewBest, true);
     assert.equal(higher.entry.score, 1010);
+
+    // Monotonic server profile bestScore reflects the higher run immediately
+    assert.equal(getOrInitServerProfile(uid, 'PB Runner').bestScore, 1010);
+
+    // First run in a new UTC week posts live immediately even if prior-week entry was higher
+    const nextWeekMs = getUtcWeekStartMs() + 7 * 24 * 60 * 60 * 1000 + 60_000;
+    const rolloverRun = submitServerLeaderboardRun(
+      uid,
+      'PB Runner',
+      {
+        runId: 'run_next_week_1',
+        distance: 200,
+        multiplier: 1,
+        sini: 5,
+        rekebots: 0,
+        powerups: 0,
+        characterId: 'abebe',
+      },
+      nextWeekMs,
+    );
+    assert.equal(rolloverRun.submitted, true);
+    assert.equal(rolloverRun.isNewBest, true);
+    assert.equal(rolloverRun.entry.score, 205);
+    // Profile all-time HS stays monotonic at 1010
+    assert.equal(getOrInitServerProfile(uid, 'PB Runner').bestScore, 1010);
   } finally {
     resetServerProfileAndScore(uid, 'PB Runner');
   }
 
-  // Client submitLeaderboardRunWithQueue skips duplicate POSTs for the same runId
+  // Client submitLeaderboardRunWithQueue skips duplicate POSTs on success, but retries on failure
   const prevFetch = globalThis.fetch;
   let fetchCalls = 0;
+  let failOnce = true;
   clearSubmittedRunIdsCache();
   globalThis.fetch = (async () => {
     fetchCalls += 1;
+    if (failOnce) {
+      failOnce = false;
+      return new Response(JSON.stringify({ ok: false }), { status: 500 });
+    }
     return new Response(
-      JSON.stringify({ ok: true, submitted: true, isNewBest: true }),
+      JSON.stringify({ ok: true, submitted: true, isNewBest: true, entries: [] }),
       { status: 200, headers: { 'Content-Type': 'application/json' } },
     );
   }) as typeof fetch;
@@ -436,23 +466,28 @@ test('strict personal-best sync rejects ties/duplicate runIds and empty leaderbo
       hasShield: false,
       funnyQuip: null,
     };
-    const r1 = await submitLeaderboardRunWithQueue('tg_cli_1', 'Runner', 'abebe', sampleStats, 'run_cli_abc123');
-    const r2 = await submitLeaderboardRunWithQueue('tg_cli_1', 'Runner', 'abebe', sampleStats, 'run_cli_abc123');
-    assert.equal(r1.submitted, true);
-    assert.equal(r2.duplicate, true);
-    assert.equal(fetchCalls, 1);
+    const rFail = await submitLeaderboardRunWithQueue('tg_cli_1', 'Runner', 'abebe', sampleStats, 'run_cli_abc123');
+    const rRetry = await submitLeaderboardRunWithQueue('tg_cli_1', 'Runner', 'abebe', sampleStats, 'run_cli_abc123');
+    const rDup = await submitLeaderboardRunWithQueue('tg_cli_1', 'Runner', 'abebe', sampleStats, 'run_cli_abc123');
+    assert.equal(rFail.queued, true);
+    assert.equal(rRetry.submitted, true);
+    assert.equal(rDup.duplicate, true);
+    assert.equal(fetchCalls, 2);
   } finally {
     globalThis.fetch = prevFetch;
     clearSubmittedRunIdsCache();
   }
 
-  // All 8 locales omit any Telegram sign-in reminder in empty leaderboard copy
+  // All 8 locales omit any Telegram sign-in reminder in empty leaderboard copy and use live rankings subtitle
+  assert.equal(TRANSLATIONS.en.leaderboardSub, 'Live rankings');
   const locales = Object.keys(TRANSLATIONS) as Array<keyof typeof TRANSLATIONS>;
   assert.equal(locales.length, 8);
   for (const locale of locales) {
     const copy = TRANSLATIONS[locale];
     assert.equal(/telegram|ቴሌግራም|تيليجرام/i.test(copy.noOnlineRuns), false, `Locale ${locale} still mentions Telegram`);
     assert.ok(copy.noOnlineRuns.trim().length > 10);
+    assert.ok(copy.leaderboardSub.trim().length > 0, `Locale ${locale} missing leaderboardSub`);
+    assert.equal(/every week/i.test(copy.leaderboardSub), false, `Locale ${locale} still references weekly-only copy`);
     assert.ok(copy.newHighScoreSynced.trim().length > 5);
     assert.ok(copy.syncQueued.trim().length > 5);
   }

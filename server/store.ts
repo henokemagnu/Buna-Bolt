@@ -1180,7 +1180,12 @@ export function getOrInitServerProfile(uid: string, displayName: string): Player
   }
   const fresh = createServerDefaultProfile(uid, displayName);
   store.profiles[uid] = fresh;
-  persistStore();
+  try {
+    persistStore(true);
+  } catch (err) {
+    delete store.profiles[uid];
+    throw err;
+  }
   return fresh;
 }
 
@@ -1190,9 +1195,20 @@ export function saveServerProfile(
   incoming: Partial<PlayerProfile>,
 ): PlayerProfile {
   const store = getStore();
+  const hadProfile = Object.prototype.hasOwnProperty.call(store.profiles, uid);
+  const prevProfile = hadProfile ? store.profiles[uid] : undefined;
   const clean = sanitizeServerProfile(uid, displayNameFallback, incoming);
   store.profiles[uid] = clean;
-  persistStore();
+  try {
+    persistStore(true);
+  } catch (err) {
+    if (hadProfile && prevProfile) {
+      store.profiles[uid] = prevProfile;
+    } else {
+      delete store.profiles[uid];
+    }
+    throw err;
+  }
   return clean;
 }
 
@@ -1284,8 +1300,36 @@ export function submitServerLeaderboardRun(
     return { submitted: false, isNewBest: false, duplicate: true, entry: existing };
   }
 
-  // Only overwrite when the new score is strictly higher than the current weekly record.
-  if (existing && existingInCurrentWeek && score <= existing.score) {
+  const hadProfile = Object.prototype.hasOwnProperty.call(store.profiles, uid);
+  const prevProfile = hadProfile ? store.profiles[uid] : undefined;
+  const existingProfileBest = prevProfile?.bestScore ?? 0;
+  const existingProfileBestDistance = prevProfile?.bestDistance ?? 0;
+  const nextProfileBest = Math.max(existingProfileBest, score);
+  const nextProfileBestDistance = Math.max(existingProfileBestDistance, distance);
+  const profileNeedsBestUpdate =
+    nextProfileBest > existingProfileBest || nextProfileBestDistance > existingProfileBestDistance;
+
+  // Only overwrite the leaderboard entry when no current-week entry exists or the score is strictly higher.
+  const shouldUpdateLeaderboard = !existing || !existingInCurrentWeek || score > existing.score;
+  if (!shouldUpdateLeaderboard) {
+    if (profileNeedsBestUpdate) {
+      const updatedProfile = sanitizeServerProfile(uid, cleanName, {
+        ...(prevProfile ?? createServerDefaultProfile(uid, cleanName)),
+        bestScore: nextProfileBest,
+        bestDistance: nextProfileBestDistance,
+      });
+      store.profiles[uid] = updatedProfile;
+      try {
+        persistStore(true);
+      } catch (err) {
+        if (hadProfile && prevProfile) {
+          store.profiles[uid] = prevProfile;
+        } else {
+          delete store.profiles[uid];
+        }
+        throw err;
+      }
+    }
     return { submitted: false, isNewBest: false, entry: existing };
   }
 
@@ -1314,8 +1358,34 @@ export function submitServerLeaderboardRun(
     updatedAtMs: nowMs,
     ...(cleanRunId ? { lastRunId: cleanRunId } : {}),
   };
+
+  const hadLeaderboard = Object.prototype.hasOwnProperty.call(store.leaderboard, uid);
+  const prevLeaderboard = hadLeaderboard ? store.leaderboard[uid] : undefined;
+
   store.leaderboard[uid] = nextEntry;
-  persistStore();
+  if (profileNeedsBestUpdate || !hadProfile) {
+    store.profiles[uid] = sanitizeServerProfile(uid, cleanName, {
+      ...(prevProfile ?? createServerDefaultProfile(uid, cleanName)),
+      bestScore: nextProfileBest,
+      bestDistance: nextProfileBestDistance,
+    });
+  }
+
+  try {
+    persistStore(true);
+  } catch (err) {
+    if (hadLeaderboard && prevLeaderboard) {
+      store.leaderboard[uid] = prevLeaderboard;
+    } else {
+      delete store.leaderboard[uid];
+    }
+    if (hadProfile && prevProfile) {
+      store.profiles[uid] = prevProfile;
+    } else {
+      delete store.profiles[uid];
+    }
+    throw err;
+  }
 
   return {
     submitted: true,

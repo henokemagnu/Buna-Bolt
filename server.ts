@@ -1176,29 +1176,91 @@ app.delete('/api/auth/telegram/account', requireTelegramMiniApp, (req, res) => {
 
 app.get('/api/profile', requireTelegramMiniApp, (req, res) => {
   const sid = req.cookies?.[SESSION_COOKIE_NAME] as string | undefined;
-  const user = getSessionUser(sid);
+  let user = getSessionUser(sid);
+  if (!user) {
+    const miniAppUser = (req as TelegramMiniAppRequest).telegramMiniAppUser;
+    if (miniAppUser) {
+      const persistedAccount = findServerUserByTelegramId(miniAppUser.telegramId);
+      if (persistedAccount) {
+        user = {
+          uid: persistedAccount.uid,
+          telegramId: persistedAccount.telegramId,
+          displayName: persistedAccount.displayName,
+          username: persistedAccount.username,
+          photoUrl: persistedAccount.photoUrl,
+          ...(persistedAccount.phoneNumber ? { phoneNumber: persistedAccount.phoneNumber } : {}),
+          ...(persistedAccount.country ? { country: persistedAccount.country } : {}),
+          ...(persistedAccount.language ? { language: persistedAccount.language } : {}),
+        };
+        const newSessionId = crypto.randomBytes(32).toString('hex');
+        saveSessionUser(newSessionId, user);
+        res.cookie(SESSION_COOKIE_NAME, newSessionId, {
+          ...BASE_COOKIE_OPTIONS,
+          maxAge: 7 * 24 * 60 * 60 * 1000,
+        });
+      }
+    }
+  }
   if (!user) {
     res.status(401).json({ error: 'Not signed in with Telegram' });
     return;
   }
-  const profile = getOrInitServerProfile(user.uid, user.displayName);
-  res.json({ profile });
+  try {
+    const profile = getOrInitServerProfile(user.uid, user.displayName);
+    res.json({ profile });
+  } catch (err) {
+    console.error('[profile:get] Failed to persist default profile:', err);
+    res.status(500).json({ error: 'Unable to load profile from database.' });
+  }
 });
 
 app.put('/api/profile', requireTelegramMiniApp, (req, res) => {
-  if (!isAllowedRequestOrigin(req.headers.origin, req.headers['x-forwarded-host'] || req.headers.host)) {
+  const hasOriginHeader = typeof req.headers.origin === 'string' && req.headers.origin.trim().length > 0;
+  if (
+    hasOriginHeader &&
+    !isAllowedRequestOrigin(req.headers.origin, req.headers['x-forwarded-host'] || req.headers.host)
+  ) {
     res.status(403).json({ error: 'Forbidden origin' });
     return;
   }
   const sid = req.cookies?.[SESSION_COOKIE_NAME] as string | undefined;
-  const user = getSessionUser(sid);
+  let user = getSessionUser(sid);
+  if (!user) {
+    const miniAppUser = (req as TelegramMiniAppRequest).telegramMiniAppUser;
+    if (miniAppUser) {
+      const persistedAccount = findServerUserByTelegramId(miniAppUser.telegramId);
+      if (persistedAccount) {
+        user = {
+          uid: persistedAccount.uid,
+          telegramId: persistedAccount.telegramId,
+          displayName: persistedAccount.displayName,
+          username: persistedAccount.username,
+          photoUrl: persistedAccount.photoUrl,
+          ...(persistedAccount.phoneNumber ? { phoneNumber: persistedAccount.phoneNumber } : {}),
+          ...(persistedAccount.country ? { country: persistedAccount.country } : {}),
+          ...(persistedAccount.language ? { language: persistedAccount.language } : {}),
+        };
+        const newSessionId = crypto.randomBytes(32).toString('hex');
+        saveSessionUser(newSessionId, user);
+        res.cookie(SESSION_COOKIE_NAME, newSessionId, {
+          ...BASE_COOKIE_OPTIONS,
+          maxAge: 7 * 24 * 60 * 60 * 1000,
+        });
+      }
+    }
+  }
   if (!user) {
     res.status(401).json({ error: 'Not signed in with Telegram' });
     return;
   }
   const body = (req.body ?? {}) as Record<string, unknown>;
-  const saved = saveServerProfile(user.uid, user.displayName, body);
-  res.json({ profile: saved });
+  try {
+    const saved = saveServerProfile(user.uid, user.displayName, body);
+    res.json({ profile: saved });
+  } catch (err) {
+    console.error('[profile:put] Failed to persist profile update:', err);
+    res.status(500).json({ error: 'Unable to save profile to database.' });
+  }
 });
 
 app.post('/api/profile/reset', requireTelegramMiniApp, (req, res) => {
@@ -1386,7 +1448,7 @@ app.get('/api/leaderboard', requireTelegramMiniApp, async (_req, res) => {
   });
 });
 
-app.post('/api/leaderboard', requireTelegramMiniApp, (req, res) => {
+app.post('/api/leaderboard', requireTelegramMiniApp, async (req, res) => {
   const hasOriginHeader = typeof req.headers.origin === 'string' && req.headers.origin.trim().length > 0;
   if (
     hasOriginHeader &&
@@ -1448,16 +1510,41 @@ app.post('/api/leaderboard', requireTelegramMiniApp, (req, res) => {
     characterId?: unknown;
   };
   const storedUser = findServerUserByTelegramId(user.telegramId);
-  const result = submitServerLeaderboardRun(
-    user.uid,
-    typeof body.runnerName === 'string' && body.runnerName.trim() ? body.runnerName : user.displayName,
-    {
-      ...body,
-      photoUrl: storedUser?.photoUrl ?? user.photoUrl ?? null,
-      country: storedUser?.country ?? user.country ?? null,
-    },
-  );
-  res.status(200).json({ ok: true, ...result });
+  try {
+    const nowMs = Date.now();
+    const result = submitServerLeaderboardRun(
+      user.uid,
+      typeof body.runnerName === 'string' && body.runnerName.trim() ? body.runnerName : user.displayName,
+      {
+        ...body,
+        photoUrl: storedUser?.photoUrl ?? user.photoUrl ?? null,
+        country: storedUser?.country ?? user.country ?? null,
+      },
+      nowMs,
+    );
+    if (result.submitted) {
+      firestoreLeaderboardCache = null;
+    }
+    const localEntries = listServerLeaderboard(LEADERBOARD_TOP_LIMIT, nowMs);
+    const publicEntries = result.submitted ? await fetchPublicFirestoreLeaderboard() : (firestoreLeaderboardCache?.entries ?? []);
+    const merged = mergeLeaderboardEntries(localEntries, publicEntries, LEADERBOARD_TOP_LIMIT, nowMs);
+    const entries = merged.map((entry) => ({
+      userId: entry.userId,
+      runnerName: entry.runnerName,
+      photoUrl: entry.photoUrl ?? null,
+      country: entry.country ?? null,
+      score: entry.score,
+      updatedAtMs: entry.updatedAtMs,
+    }));
+    res.status(200).json({ ok: true, ...result, entries });
+  } catch (err) {
+    console.error('[leaderboard:post] Failed to persist run score:', err);
+    res.status(500).json({
+      ok: false,
+      code: 'LEADERBOARD_PERSIST_FAILED',
+      error: 'Unable to save run score on the server.',
+    });
+  }
 });
 
 app.get('/api/shop/status', requireTelegramMiniApp, (_req, res) => {

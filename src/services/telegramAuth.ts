@@ -26,6 +26,8 @@ export interface TelegramUser {
   username: string | null;
   photoUrl: string | null;
   phoneNumber?: string;
+  country?: string;
+  language?: string;
 }
 
 export interface PendingTelegramRegistration {
@@ -1087,7 +1089,10 @@ export async function signUpWithCredentials(params: {
     {
       method: 'POST',
       credentials: 'include',
-      headers: { 'Content-Type': 'application/json' },
+      headers: {
+        'Content-Type': 'application/json',
+        'X-Requested-With': 'BunaBolt',
+      },
       body: JSON.stringify({
         username: usernameCheck.username,
         phoneNumber: cleanPhone,
@@ -1217,7 +1222,10 @@ export async function updateTelegramAccountProfile(params: {
     {
       method: 'PUT',
       credentials: 'include',
-      headers: { 'Content-Type': 'application/json' },
+      headers: {
+        'Content-Type': 'application/json',
+        'X-Requested-With': 'BunaBolt',
+      },
       body: JSON.stringify({
         name: cleanName,
         displayName: cleanName,
