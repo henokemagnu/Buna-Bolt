@@ -76,6 +76,7 @@ interface OnboardingAuthModalProps {
     session: BunaBoltSessionRecord,
     telegramUser: TelegramUser,
     hydratedProfile?: PlayerProfile,
+    options?: { isReturningSignIn?: boolean },
   ) => void;
 }
 
@@ -487,7 +488,7 @@ export function OnboardingAuthModal({ onAuthenticated }: OnboardingAuthModalProp
         forgotGlowTimerRef.current = null;
       }
       setForgotGlowActive(false);
-      onAuthenticated(session, result.user, result.profile);
+      onAuthenticated(session, result.user, result.profile, { isReturningSignIn: true });
     } catch (err) {
       const code = err instanceof TelegramAuthError ? err.errorCode : undefined;
       if (code === 'INVALID_CREDENTIALS') {
@@ -587,7 +588,7 @@ export function OnboardingAuthModal({ onAuthenticated }: OnboardingAuthModalProp
         forgotGlowTimerRef.current = null;
       }
       setForgotGlowActive(false);
-      onAuthenticated(session, result.user, result.profile);
+      onAuthenticated(session, result.user, result.profile, { isReturningSignIn: true });
     } catch (err) {
       setForgotError(
         err instanceof Error ? err.message : 'Unable to reset password. Please try again.',

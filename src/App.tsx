@@ -40,6 +40,7 @@ import {
   lockPortraitOrientation,
   type PortraitFrame,
 } from './game/portrait';
+import { formatText } from './game/i18n';
 import { DEFAULT_PLAYER_UPGRADES } from './game/rules';
 import { mountBunaWorld, type BunaWorldController } from './game/world';
 import {
@@ -75,6 +76,7 @@ import {
   upgradePowerUp,
   type UpgradeTrackKey,
 } from './services/progression';
+import { SiniSvgIcon } from './components/BunaIcons';
 import { ErrorBoundary } from './components/ErrorBoundary';
 import { HudOverlay, type MissionToastItem } from './components/HudOverlay';
 import { LanguageProvider, useLanguage } from './components/LanguageContext';
@@ -215,6 +217,12 @@ function BunaBoltApp() {
   activeSessionRef.current = activeSession;
   const [resetSuccessToast, setResetSuccessToast] = useState(false);
   const [resetSuccessFading, setResetSuccessFading] = useState(false);
+  const [welcomeBackToast, setWelcomeBackToast] = useState<{
+    seq: number;
+    name: string;
+    fading: boolean;
+  } | null>(null);
+  const welcomeBackSeqRef = useRef(0);
   const [skipLoadingToContinue, setSkipLoadingToContinue] = useState(false);
 
   const [worldReady, setWorldReady] = useState(false);
@@ -782,6 +790,9 @@ function BunaBoltApp() {
       setTelegramUser(result.user);
       persistTelegramSession(result.user);
       await syncTelegramProfile(result.user);
+      const returnName = result.user.displayName?.trim() || profileRef.current.displayName || 'Runner';
+      welcomeBackSeqRef.current += 1;
+      setWelcomeBackToast({ seq: welcomeBackSeqRef.current, name: returnName, fading: false });
       if (openModalRef.current === 'leaderboard') {
         refreshLeaderboard();
       }
@@ -865,6 +876,7 @@ function BunaBoltApp() {
       session: BunaBoltSessionRecord,
       user: TelegramUser,
       hydratedProfile?: PlayerProfile,
+      options?: { isReturningSignIn?: boolean },
     ) => {
       audioManager.playMenuClick();
       setActiveSession(session);
@@ -895,6 +907,14 @@ function BunaBoltApp() {
       setSkipLoadingToContinue(false);
       worldRef.current?.setLoadingPreview(false);
       setIntroPhase('done');
+      if (options?.isReturningSignIn) {
+        welcomeBackSeqRef.current += 1;
+        setWelcomeBackToast({
+          seq: welcomeBackSeqRef.current,
+          name: cleanName || user.displayName || 'Runner',
+          fading: false,
+        });
+      }
     },
     [syncTelegramProfile],
   );
@@ -1072,6 +1092,9 @@ function BunaBoltApp() {
 
       setTelegramUser(result.user);
       persistTelegramSession(result.user);
+      const returnName = result.user.displayName?.trim() || profileRef.current.displayName || 'Runner';
+      welcomeBackSeqRef.current += 1;
+      setWelcomeBackToast({ seq: welcomeBackSeqRef.current, name: returnName, fading: false });
       await submitAuthenticatedGameOverRun(result.user);
     } catch (err) {
       setLeaderboardSyncStatus('error');
@@ -1145,6 +1168,25 @@ function BunaBoltApp() {
       window.clearTimeout(hideTimer);
     };
   }, [resetSuccessToast]);
+
+  const welcomeBackSeq = welcomeBackToast?.seq ?? null;
+  useEffect(() => {
+    if (welcomeBackSeq === null) return;
+    const fadeTimer = window.setTimeout(() => {
+      setWelcomeBackToast((prev) =>
+        prev && prev.seq === welcomeBackSeq ? { ...prev, fading: true } : prev,
+      );
+    }, 2000);
+    const hideTimer = window.setTimeout(() => {
+      setWelcomeBackToast((prev) =>
+        prev && prev.seq === welcomeBackSeq ? null : prev,
+      );
+    }, 2500);
+    return () => {
+      window.clearTimeout(fadeTimer);
+      window.clearTimeout(hideTimer);
+    };
+  }, [welcomeBackSeq]);
 
   const handleResetProgress = useCallback(async () => {
     const user = telegramUserRef.current;
@@ -1579,6 +1621,30 @@ function BunaBoltApp() {
           <span className="text-xs font-bold text-[#dcfce7] leading-snug">
             {t.resetSuccess}
           </span>
+        </div>
+      )}
+
+      {welcomeBackToast && (
+        <div
+          key={welcomeBackToast.seq}
+          role="status"
+          aria-live="polite"
+          data-testid="welcome-back-popup"
+          className="pointer-events-none absolute inset-0 z-50 flex items-center justify-center p-4"
+        >
+          <div
+            className={`w-full max-w-[260px] rounded-2xl bg-[#261409]/95 border-2 border-[#f59e0b] px-5 py-4 shadow-[0_18px_45px_rgba(0,0,0,0.75),0_0_24px_rgba(245,158,11,0.28)] flex flex-col items-center gap-1.5 text-center ${
+              welcomeBackToast.fading ? 'animate-welcome-back-out' : 'animate-modal-pop-in'
+            }`}
+          >
+            <SiniSvgIcon className="w-8 h-8 shrink-0" />
+            <div className="font-laser uppercase text-xl text-[#fde047] leading-tight">
+              {t.welcomeBackTitle}
+            </div>
+            <div className="text-xs font-bold text-[#fef3c7]/95 leading-snug break-words max-w-full">
+              {formatText(t.welcomeBackMessage, { name: welcomeBackToast.name })}
+            </div>
+          </div>
         </div>
       )}
         </main>

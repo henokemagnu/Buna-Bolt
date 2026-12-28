@@ -184,6 +184,8 @@ export interface Translations {
   authHidePassword: string;
   authSignInBtn: string;
   authSigningIn: string;
+  welcomeBackTitle: string;
+  welcomeBackMessage: string;
   authPhoneNumberLabel: string;
   authSendCodeBtn: string;
   authChecking: string;
@@ -365,6 +367,8 @@ export const TRANSLATIONS: Record<LanguageCode, Translations> = {
     authHidePassword: 'Hide password',
     authSignInBtn: 'SIGN IN',
     authSigningIn: 'Signing In...',
+    welcomeBackTitle: 'WELCOME BACK!',
+    welcomeBackMessage: 'Good to see you again, {name}!',
     authPhoneNumberLabel: 'Phone Number',
     authSendCodeBtn: 'Continue',
     authChecking: 'Checking...',
@@ -542,6 +546,8 @@ export const TRANSLATIONS: Record<LanguageCode, Translations> = {
     authHidePassword: 'የይለፍ ቃል ደብቅ',
     authSignInBtn: 'ግባ',
     authSigningIn: 'በመግባት ላይ...',
+    welcomeBackTitle: 'እንኳን በደህና ተመለሱ!',
+    welcomeBackMessage: 'እንደገና በማየታችን ደስ ብሎናል፣ {name}!',
     authPhoneNumberLabel: 'ስልክ ቁጥር',
     authSendCodeBtn: 'ቀጥል',
     authChecking: 'በማረጋገጥ ላይ...',
@@ -719,6 +725,8 @@ export const TRANSLATIONS: Record<LanguageCode, Translations> = {
     authHidePassword: 'Ocultar contraseña',
     authSignInBtn: 'ENTRAR',
     authSigningIn: 'Iniciando...',
+    welcomeBackTitle: '¡BIENVENIDO DE VUELTA!',
+    welcomeBackMessage: '¡Qué bueno verte de nuevo, {name}!',
     authPhoneNumberLabel: 'Teléfono',
     authSendCodeBtn: 'Continuar',
     authChecking: 'Verificando...',
@@ -896,6 +904,8 @@ export const TRANSLATIONS: Record<LanguageCode, Translations> = {
     authHidePassword: 'Masquer',
     authSignInBtn: 'SE CONNECTER',
     authSigningIn: 'Connexion...',
+    welcomeBackTitle: 'BON RETOUR !',
+    welcomeBackMessage: 'Ravi de vous revoir, {name} !',
     authPhoneNumberLabel: 'Téléphone',
     authSendCodeBtn: 'Continuer',
     authChecking: 'Vérification...',
@@ -1073,6 +1083,8 @@ export const TRANSLATIONS: Record<LanguageCode, Translations> = {
     authHidePassword: 'Verbergen',
     authSignInBtn: 'ANMELDEN',
     authSigningIn: 'Anmeldung...',
+    welcomeBackTitle: 'WILLKOMMEN ZURÜCK!',
+    welcomeBackMessage: 'Schön, dich wiederzusehen, {name}!',
     authPhoneNumberLabel: 'Telefonnummer',
     authSendCodeBtn: 'Weiter',
     authChecking: 'Prüfe...',
@@ -1250,6 +1262,8 @@ export const TRANSLATIONS: Record<LanguageCode, Translations> = {
     authHidePassword: 'Скрыть пароль',
     authSignInBtn: 'ВОЙТИ',
     authSigningIn: 'Вход...',
+    welcomeBackTitle: 'С ВОЗВРАЩЕНИЕМ!',
+    welcomeBackMessage: 'Рады видеть вас снова, {name}!',
     authPhoneNumberLabel: 'Номер телефона',
     authSendCodeBtn: 'Продолжить',
     authChecking: 'Проверка...',
@@ -1427,6 +1441,8 @@ export const TRANSLATIONS: Record<LanguageCode, Translations> = {
     authHidePassword: '隐藏密码',
     authSignInBtn: '登录',
     authSigningIn: '正在登录...',
+    welcomeBackTitle: '欢迎回来！',
+    welcomeBackMessage: '很高兴再次见到你，{name}！',
     authPhoneNumberLabel: '手机号码',
     authSendCodeBtn: '继续',
     authChecking: '检查中...',
@@ -1604,6 +1620,8 @@ export const TRANSLATIONS: Record<LanguageCode, Translations> = {
     authHidePassword: 'إخفاء كلمة المرور',
     authSignInBtn: 'دخول',
     authSigningIn: 'جارٍ الدخول...',
+    welcomeBackTitle: 'أهلاً بعودتك!',
+    welcomeBackMessage: 'يسعدنا رؤيتك مجددًا، {name}!',
     authPhoneNumberLabel: 'رقم الهاتف',
     authSendCodeBtn: 'متابعة',
     authChecking: 'جارٍ التحقق...',
