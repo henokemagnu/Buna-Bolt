@@ -214,6 +214,7 @@ function BunaBoltApp() {
   const activeSessionRef = useRef<BunaBoltSessionRecord | null>(activeSession);
   activeSessionRef.current = activeSession;
   const [resetSuccessToast, setResetSuccessToast] = useState(false);
+  const [resetSuccessFading, setResetSuccessFading] = useState(false);
   const [skipLoadingToContinue, setSkipLoadingToContinue] = useState(false);
 
   const [worldReady, setWorldReady] = useState(false);
@@ -1121,11 +1122,22 @@ function BunaBoltApp() {
   }, [telegramNotice]);
 
   useEffect(() => {
-    if (!resetSuccessToast) return;
-    const timer = window.setTimeout(() => {
+    if (!resetSuccessToast) {
+      setResetSuccessFading(false);
+      return;
+    }
+    setResetSuccessFading(false);
+    const fadeTimer = window.setTimeout(() => {
+      setResetSuccessFading(true);
+    }, 3000);
+    const hideTimer = window.setTimeout(() => {
       setResetSuccessToast(false);
-    }, 3200);
-    return () => window.clearTimeout(timer);
+      setResetSuccessFading(false);
+    }, 3500);
+    return () => {
+      window.clearTimeout(fadeTimer);
+      window.clearTimeout(hideTimer);
+    };
   }, [resetSuccessToast]);
 
   const handleResetProgress = useCallback(async () => {
@@ -1151,6 +1163,7 @@ function BunaBoltApp() {
     worldRef.current?.setPowerUpLevels(fresh.powerUpLevels);
     worldRef.current?.setUpgrades(fresh.upgrades ?? DEFAULT_PLAYER_UPGRADES);
     setOpenModal(null);
+    setResetSuccessFading(false);
     setResetSuccessToast(true);
     audioManager.playMenuClick();
     void refreshLeaderboard();
@@ -1552,7 +1565,9 @@ function BunaBoltApp() {
           role="status"
           aria-live="polite"
           data-testid="reset-progress-toast"
-          className="pointer-events-none absolute top-4 left-1/2 -translate-x-1/2 z-50 w-[calc(100%-2rem)] max-w-xs rounded-2xl bg-[#1f1209]/95 border-2 border-[#4ade80]/80 px-3.5 py-2.5 shadow-[0_12px_30px_rgba(0,0,0,0.65)] flex items-center justify-center gap-2 text-center"
+          className={`pointer-events-none absolute top-4 left-1/2 -translate-x-1/2 z-50 w-[calc(100%-2rem)] max-w-xs rounded-2xl bg-[#1f1209]/95 border-2 border-[#4ade80]/80 px-3.5 py-2.5 shadow-[0_12px_30px_rgba(0,0,0,0.65)] flex items-center justify-center gap-2 text-center transition-opacity duration-500 ease-out ${
+            resetSuccessFading ? 'opacity-0' : 'opacity-100'
+          }`}
         >
           <CheckCircle2 className="w-4 h-4 text-[#4ade80] shrink-0" />
           <span className="text-xs font-bold text-[#dcfce7] leading-snug">
