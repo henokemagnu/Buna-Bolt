@@ -54,9 +54,11 @@ import {
 } from './store.ts';
 import {
   getCountryFlagEmoji,
+  getCountryIsoCode,
   getUtcWeekStartMs,
   isTimestampInUtcWeek,
   LEADERBOARD_TOP_LIMIT,
+  validateOnboardingCountry,
 } from '../src/services/profileHelpers.ts';
 import { TRANSLATIONS } from '../src/game/i18n.ts';
 import {
@@ -1250,6 +1252,68 @@ test('always-synced leaderboard reconciles bestScore on save/reopen, blocks stal
       listServerLeaderboard(LEADERBOARD_TOP_LIMIT, nextWeekMs + 10 * 24 * 60 * 60 * 1000).find((e) => e.userId === uid)?.score,
       3100,
     );
+  } finally {
+    deleteServerAccountCompletely(tgId, uid);
+  }
+});
+
+test('leaderboard preserves avatar when omitted, prefers live user avatar/country, and maps ISO codes cleanly', () => {
+  const tgId = '99000445566';
+  const uid = `tg_${tgId}`;
+  const nowMs = Date.UTC(2026, 4, 14, 10, 0, 0);
+
+  assert.equal(validateOnboardingCountry('ethiopia'), 'Ethiopia');
+  assert.equal(validateOnboardingCountry('ET'), 'Ethiopia');
+  assert.equal(validateOnboardingCountry('us'), 'United States');
+  assert.equal(getCountryIsoCode('Ethiopia'), 'ET');
+  assert.equal(getCountryIsoCode('et'), 'ET');
+  assert.equal(getCountryIsoCode('Other'), null);
+  assert.equal(getCountryIsoCode(null), null);
+
+  try {
+    deleteServerAccountCompletely(tgId, uid);
+    createServerUserAccount({
+      telegramId: tgId,
+      displayName: 'Flag Hero',
+      username: 'flag_hero',
+      phoneNumber: '+251911220099',
+      photoUrl: 'https://t.me/i/userpic/320/flag_hero_v1.jpg',
+      age: 23,
+      gender: 'Male',
+      country: 'et',
+    });
+
+    submitServerLeaderboardRun(
+      uid,
+      'Flag Hero',
+      { distance: 500, multiplier: 1, sini: 10, powerups: 0, rekebots: 0 },
+      nowMs,
+    );
+
+    const row1 = listServerLeaderboard(LEADERBOARD_TOP_LIMIT, nowMs).find((e) => e.userId === uid);
+    assert.equal(row1?.photoUrl, 'https://t.me/i/userpic/320/flag_hero_v1.jpg');
+    assert.equal(row1?.country, 'Ethiopia');
+
+    // Omitting photoUrl during account update preserves the existing profile picture
+    updateServerUserAccount({
+      telegramId: tgId,
+      displayName: 'Flag Hero',
+      country: 'Japan',
+    });
+    const row2 = listServerLeaderboard(LEADERBOARD_TOP_LIMIT, nowMs + 1000).find((e) => e.userId === uid);
+    assert.equal(row2?.photoUrl, 'https://t.me/i/userpic/320/flag_hero_v1.jpg');
+    assert.equal(row2?.country, 'Japan');
+
+    // Explicitly passing photoUrl: null clears it on both user record and leaderboard
+    updateServerUserAccount({
+      telegramId: tgId,
+      displayName: 'Flag Hero',
+      photoUrl: null,
+      country: 'Ethiopia',
+    });
+    const row3 = listServerLeaderboard(LEADERBOARD_TOP_LIMIT, nowMs + 2000).find((e) => e.userId === uid);
+    assert.equal(row3?.photoUrl, null);
+    assert.equal(row3?.country, 'Ethiopia');
   } finally {
     deleteServerAccountCompletely(tgId, uid);
   }

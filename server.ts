@@ -1189,7 +1189,9 @@ const handleProfileUpdate: express.RequestHandler = async (req, res) => {
       ...(nextUsername !== undefined ? { username: nextUsername } : {}),
       ...(nextPhoneNumber !== undefined ? { phoneNumber: nextPhoneNumber } : {}),
       ...(nextPasswordHash ? { passwordHash: nextPasswordHash } : {}),
-      photoUrl: body.photoUrl === null ? null : typeof body.photoUrl === 'string' ? body.photoUrl : null,
+      ...(body.photoUrl !== undefined
+        ? { photoUrl: body.photoUrl === null ? null : typeof body.photoUrl === 'string' ? body.photoUrl : null }
+        : {}),
       ...(body.age !== undefined ? { age: body.age as number | string } : {}),
       ...(body.gender !== undefined ? { gender: body.gender } : {}),
       ...(body.country !== undefined ? { country: body.country } : {}),

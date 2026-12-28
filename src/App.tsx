@@ -1117,6 +1117,7 @@ function BunaBoltApp() {
         username: account.username ?? null,
         photoUrl: account.photoUrl ?? null,
         ...(account.phoneNumber ? { phoneNumber: account.phoneNumber } : {}),
+        ...(account.country ? { country: account.country } : {}),
       };
       setTelegramUser(nextTelegramUser);
 
@@ -1125,10 +1126,22 @@ function BunaBoltApp() {
         displayName: account.displayName,
       });
       setProfile(updatedProfile);
+      setLeaderboardEntries((prev) =>
+        prev.map((entry) =>
+          entry.userId === nextTelegramUser.uid
+            ? {
+                ...entry,
+                runnerName: account.displayName,
+                photoUrl: account.photoUrl ?? null,
+                country: account.country ?? null,
+              }
+            : entry,
+        ),
+      );
       void saveCloudProfileWithQueue(updatedProfile);
-      void refreshLeaderboard();
+      void reconcileAndRefreshLeaderboard(nextTelegramUser.uid);
     },
-    [activeSession, refreshLeaderboard],
+    [activeSession, reconcileAndRefreshLeaderboard],
   );
 
   const handleDeleteAccount = useCallback(async () => {
@@ -1729,6 +1742,8 @@ function BunaBoltApp() {
             error={leaderboardError}
             profile={profile}
             isSignedIn={Boolean(telegramUser)}
+            currentUserPhotoUrl={activeSession?.photoUrl ?? telegramUser?.photoUrl ?? null}
+            currentUserCountry={activeSession?.country ?? telegramUser?.country ?? null}
             onSignIn={handleSignIn}
             onRefresh={() => {
               void reconcileAndRefreshLeaderboard();

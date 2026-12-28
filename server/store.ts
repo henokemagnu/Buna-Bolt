@@ -1013,7 +1013,7 @@ export function updateServerUserAccount(
     displayName: string;
     username?: string | null;
     passwordHash?: string;
-    photoUrl: string | null;
+    photoUrl?: string | null;
     phoneNumber?: string | null;
     age?: number | string;
     gender?: unknown;
@@ -1149,7 +1149,10 @@ export function updateServerUserAccount(
     name: trimmedName,
     username: validatedUsername,
     ...(resolvedPasswordHash ? { passwordHash: resolvedPasswordHash } : {}),
-    photoUrl: sanitizeAvatarOrPresetUrl(input.photoUrl),
+    photoUrl:
+      input.photoUrl === undefined
+        ? sanitizeAvatarOrPresetUrl(existing?.photoUrl ?? null)
+        : sanitizeAvatarOrPresetUrl(input.photoUrl),
     phoneNumber: validatedPhone,
     ...(validatedAge !== undefined
       ? { age: validatedAge }
@@ -1300,7 +1303,7 @@ export function deleteServerAccountCompletely(telegramId: string, uid?: string):
 function lookupPublicUserLeaderboardMeta(
   store: StoreData,
   uid: string,
-): { displayName: string | null; photoUrl: string | null; country: string | null } {
+): { hasUser: boolean; displayName: string | null; photoUrl: string | null; country: string | null } {
   const users = store.users ?? {};
   const tgKey = uid.startsWith('tg_') ? uid.slice(3) : uid;
   let user: BunaBoltUserRecord | undefined = users[tgKey];
@@ -1313,6 +1316,7 @@ function lookupPublicUserLeaderboardMeta(
       ? user.name
       : null;
   return {
+    hasUser: Boolean(user),
     displayName: rawName ? sanitizeDisplayName(rawName, 32) : null,
     photoUrl: sanitizeAvatarOrPresetUrl(user?.photoUrl ?? null),
     country: validateOnboardingCountry(user?.country ?? null),
@@ -1346,7 +1350,9 @@ function applyProfileBestToLeaderboardEntry(
   const runnerName =
     publicMeta.displayName ??
     sanitizeDisplayName(existing?.runnerName || profile.displayName || displayNameFallback, 32);
-  const photoUrl = publicMeta.photoUrl ?? sanitizeAvatarOrPresetUrl(existing?.photoUrl ?? null);
+  const photoUrl = publicMeta.hasUser
+    ? publicMeta.photoUrl
+    : sanitizeAvatarOrPresetUrl(existing?.photoUrl ?? null);
   const country = publicMeta.country ?? validateOnboardingCountry(existing?.country ?? null);
   const distance = Math.max(existing?.distance ?? 0, Math.max(0, Math.floor(profile.bestDistance)));
 
@@ -1706,8 +1712,10 @@ export function listServerLeaderboard(
       return {
         ...entry,
         runnerName: publicMeta.displayName ?? sanitizeDisplayName(entry.runnerName, 32),
-        photoUrl: sanitizeAvatarOrPresetUrl(entry.photoUrl ?? null) ?? publicMeta.photoUrl,
-        country: validateOnboardingCountry(entry.country ?? null) ?? publicMeta.country,
+        photoUrl: publicMeta.hasUser
+          ? publicMeta.photoUrl
+          : sanitizeAvatarOrPresetUrl(entry.photoUrl ?? null),
+        country: publicMeta.country ?? validateOnboardingCountry(entry.country ?? null),
       };
     })
     .sort((a, b) => b.score - a.score)

@@ -482,7 +482,10 @@ export function updateLocalUserProfileAndSession(
       name: cleanName,
       username: resolvedUsername,
       ...(typeof resolvedHasPassword === 'boolean' ? { hasPassword: resolvedHasPassword } : {}),
-      photoUrl: sanitizeAvatarOrPresetUrl(input.photoUrl),
+      photoUrl:
+        input.photoUrl === undefined
+          ? sanitizeAvatarOrPresetUrl(existingRecord?.photoUrl ?? currentSession?.photoUrl ?? null)
+          : sanitizeAvatarOrPresetUrl(input.photoUrl),
       ...(resolvedPhoneNumber ? { phoneNumber: resolvedPhoneNumber } : {}),
       age: ageCheck.age,
       gender: validGender,

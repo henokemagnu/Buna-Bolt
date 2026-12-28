@@ -38,8 +38,8 @@ export const COUNTRY_OPTIONS: readonly CountryOption[] = [
   { code: 'OTHER', name: 'Other', flag: '🌍' },
 ];
 
-const ALLOWED_DATA_IMAGE_REGEX = /^data:image\/(png|jpeg|webp);base64,[A-Za-z0-9+/=]+$/;
-const MAX_AVATAR_DATA_URL_LENGTH = 55_000;
+const ALLOWED_DATA_IMAGE_REGEX = /^data:image\/(png|jpe?g|webp);base64,[A-Za-z0-9+/=]+$/;
+const MAX_AVATAR_DATA_URL_LENGTH = 120_000;
 const MAX_AVATAR_HTTPS_LENGTH = 500;
 
 export function validateOnboardingAge(
@@ -74,7 +74,11 @@ export function validateOnboardingGender(raw: unknown): OnboardingGender | null 
 export function validateOnboardingCountry(raw: unknown): string | null {
   if (typeof raw !== 'string') return null;
   const trimmed = raw.trim();
-  const match = COUNTRY_OPTIONS.find((c) => c.name === trimmed);
+  if (!trimmed) return null;
+  const lower = trimmed.toLowerCase();
+  const match = COUNTRY_OPTIONS.find(
+    (c) => c.name.toLowerCase() === lower || c.code.toLowerCase() === lower,
+  );
   return match ? match.name : null;
 }
 
@@ -335,6 +339,18 @@ export function isTimestampInUtcWeek(tsMs: unknown, weekStartMs: number): boolea
   const num = typeof tsMs === 'number' ? tsMs : Number(tsMs);
   if (!Number.isFinite(num) || num <= 0) return false;
   return num >= weekStartMs && num < weekStartMs + LEADERBOARD_WEEK_MS;
+}
+
+export function getCountryIsoCode(country?: string | null): string | null {
+  if (typeof country !== 'string') return null;
+  const trimmed = country.trim();
+  if (!trimmed) return null;
+  const lower = trimmed.toLowerCase();
+  const match = COUNTRY_OPTIONS.find(
+    (c) => c.name.toLowerCase() === lower || c.code.toLowerCase() === lower,
+  );
+  if (!match || !/^[A-Z]{2}$/.test(match.code)) return null;
+  return match.code;
 }
 
 export function getCountryFlagEmoji(country?: string | null): string {

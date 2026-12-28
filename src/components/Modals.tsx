@@ -104,6 +104,7 @@ import {
   GENDER_OPTIONS,
   generateDeleteAccountCaptchaCode,
   getCountryFlagEmoji,
+  getCountryIsoCode,
   getNameChangeCooldownStatus,
   LEADERBOARD_TOP_LIMIT,
   ONBOARDING_MAX_AGE,
@@ -780,12 +781,14 @@ function LeaderboardAvatar({
     setImgFailed(false);
   }, [photoUrl]);
 
-  const resolvedSrc = !imgFailed && photoUrl ? photoUrl : DEFAULT_PROFILE_ICON_URL;
+  const trimmed = typeof photoUrl === 'string' ? photoUrl.trim() : '';
+  const resolvedSrc = !imgFailed && trimmed ? trimmed : DEFAULT_PROFILE_ICON_URL;
   const isDefaultIcon = resolvedSrc === DEFAULT_PROFILE_ICON_URL;
 
   return (
     <span
-      className={`w-9 h-9 rounded-full overflow-hidden shrink-0 border ${ringClass} bg-[#1a0d05] flex items-center justify-center`}
+      data-testid="leaderboard-player-avatar"
+      className={`w-11 h-11 rounded-full overflow-hidden shrink-0 border-2 ${ringClass} bg-[#1a0d05] shadow-[0_2px_8px_rgba(0,0,0,0.45)] flex items-center justify-center`}
     >
       <img
         src={resolvedSrc}
@@ -798,12 +801,54 @@ function LeaderboardAvatar({
   );
 }
 
+function LeaderboardCountryFlag({ country }: { country?: string | null }) {
+  const iso = getCountryIsoCode(country);
+  const flagEmoji = getCountryFlagEmoji(country);
+  const [imgFailed, setImgFailed] = useState(false);
+
+  useEffect(() => {
+    setImgFailed(false);
+  }, [iso]);
+
+  const label = country?.trim() || 'Country flag';
+
+  if (iso && !imgFailed) {
+    const lowerIso = iso.toLowerCase();
+    return (
+      <img
+        src={`https://flagcdn.com/w40/${lowerIso}.png`}
+        srcSet={`https://flagcdn.com/w80/${lowerIso}.png 2x`}
+        alt={label}
+        title={label}
+        data-testid="leaderboard-country-flag"
+        onError={() => setImgFailed(true)}
+        loading="eager"
+        decoding="async"
+        className="w-6 h-4 rounded-[3px] object-cover ring-1 ring-white/35 shadow-sm shrink-0"
+      />
+    );
+  }
+
+  return (
+    <span
+      className="text-lg leading-none shrink-0 drop-shadow-[0_1px_1px_rgba(0,0,0,0.5)]"
+      data-testid="leaderboard-country-flag"
+      title={country?.trim() || undefined}
+      aria-label={label}
+    >
+      {flagEmoji}
+    </span>
+  );
+}
+
 interface LeaderboardModalProps {
   entries: LeaderboardEntry[];
   loading: boolean;
   error: string | null;
   profile: PlayerProfile;
   isSignedIn: boolean;
+  currentUserPhotoUrl?: string | null;
+  currentUserCountry?: string | null;
   onSignIn: () => void;
   onRefresh: () => void;
   onClose: () => void;
@@ -815,6 +860,8 @@ export function LeaderboardModal({
   error,
   profile,
   isSignedIn,
+  currentUserPhotoUrl,
+  currentUserCountry,
   onSignIn,
   onRefresh,
   onClose,
@@ -895,7 +942,10 @@ export function LeaderboardModal({
           ) : (
             topEntries.map((entry, idx) => {
               const isMe = entry.userId === profile.uid;
-              const flagEmoji = getCountryFlagEmoji(entry.country);
+              const resolvedPhotoUrl =
+                entry.photoUrl || (isMe ? (currentUserPhotoUrl ?? null) : null);
+              const resolvedCountry =
+                entry.country || (isMe ? (currentUserCountry ?? null) : null);
 
               const rowBannerClass =
                 idx === 0
@@ -959,31 +1009,25 @@ export function LeaderboardModal({
                     </span>
 
                     <LeaderboardAvatar
-                      photoUrl={entry.photoUrl}
+                      photoUrl={resolvedPhotoUrl}
                       name={entry.runnerName}
                       ringClass={avatarRingClass}
                     />
 
-                    <div className="flex items-center gap-1.5 min-w-0 flex-1">
+                    <div className="flex items-center gap-2 min-w-0 flex-1">
                       <span
-                        className="text-sm font-bold text-[#fff8eb] truncate"
+                        className="text-[15px] sm:text-base font-extrabold text-[#fffbeb] drop-shadow-[0_1px_2px_rgba(0,0,0,0.65)] truncate"
                         data-testid="leaderboard-player-name"
                       >
                         {entry.runnerName}
                       </span>
-                      <span
-                        className="text-base leading-none shrink-0"
-                        data-testid="leaderboard-country-flag"
-                        aria-label={entry.country || 'Country flag'}
-                      >
-                        {flagEmoji}
-                      </span>
+                      <LeaderboardCountryFlag country={resolvedCountry} />
                     </div>
                   </div>
 
                   <div
                     data-testid="leaderboard-player-score"
-                    className={`text-base sm:text-lg font-extrabold tracking-tight tabular-nums shrink-0 ${scoreColorClass}`}
+                    className={`text-lg sm:text-xl font-black tracking-tight tabular-nums shrink-0 drop-shadow-[0_1px_2px_rgba(0,0,0,0.6)] ${scoreColorClass}`}
                   >
                     {entry.score}
                   </div>
