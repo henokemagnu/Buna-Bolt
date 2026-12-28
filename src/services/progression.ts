@@ -25,7 +25,15 @@ import type {
   RunStats,
   SurpriseBoxReward,
 } from '../game/types';
-import { fetchWithTimeout } from './network';
+import {
+  fetchWithTimeout,
+  getActiveAuthToken,
+  setActiveAuthToken,
+} from './network';
+import {
+  attemptSilentTelegramReauth,
+  ensureActiveAuthSession,
+} from './telegramAuth';
 import {
   getUtcWeekStartMs,
   isTimestampInUtcWeek,
@@ -429,34 +437,56 @@ export async function resetProgressProfile(
   let authoritativeProfile = createDefaultProfile(resolvedUid, resolvedName);
 
   if (uid && uid.startsWith('tg_')) {
-    let resp: Response;
-    try {
-      resp = await fetchWithTimeout(
-        '/api/profile/reset',
-        {
-          method: 'POST',
-          credentials: 'include',
-          headers: {
-            'Content-Type': 'application/json',
-            'X-Requested-With': 'BunaBolt',
+    const executeResetRequest = async (): Promise<Response> => {
+      try {
+        return await fetchWithTimeout(
+          '/api/profile/reset',
+          {
+            method: 'POST',
+            credentials: 'include',
+            headers: {
+              'Content-Type': 'application/json',
+              'X-Requested-With': 'BunaBolt',
+            },
+            body: JSON.stringify({}),
           },
-          body: JSON.stringify({}),
-        },
-        6000,
-      );
-    } catch (err) {
-      const msg = err instanceof Error ? err.message : 'Network error during reset';
-      console.error('[reset-progress] Request failed:', msg);
-      throw new ResetProgressError(msg, undefined, 'NETWORK_ERROR');
+          6000,
+        );
+      } catch (err) {
+        const msg = err instanceof Error ? err.message : 'Network error during reset';
+        console.error('[reset-progress] Request failed:', msg);
+        throw new ResetProgressError(msg, undefined, 'NETWORK_ERROR');
+      }
+    };
+
+    const parseResetPayload = async (resp: Response) =>
+      (await resp.json().catch(() => null)) as {
+        ok?: unknown;
+        profile?: unknown;
+        sessionToken?: unknown;
+        code?: unknown;
+        error?: unknown;
+        message?: unknown;
+      } | null;
+
+    if (!getActiveAuthToken()) {
+      await ensureActiveAuthSession();
     }
 
-    const payload = (await resp.json().catch(() => null)) as {
-      ok?: unknown;
-      profile?: unknown;
-      code?: unknown;
-      error?: unknown;
-      message?: unknown;
-    } | null;
+    let resp = await executeResetRequest();
+    let payload = await parseResetPayload(resp);
+
+    // If the session cookie/token expired or dropped, try silent re-auth via verified Telegram initData once.
+    if (
+      resp.status === 401 &&
+      (payload?.code === 'NOT_SIGNED_IN' || payload?.code === undefined)
+    ) {
+      const reauthed = await attemptSilentTelegramReauth();
+      if (reauthed) {
+        resp = await executeResetRequest();
+        payload = await parseResetPayload(resp);
+      }
+    }
 
     if (!resp.ok) {
       const code = typeof payload?.code === 'string'
@@ -486,6 +516,10 @@ export async function resetProgressProfile(
         resp.status,
         'INVALID_RESPONSE',
       );
+    }
+
+    if (typeof payload.sessionToken === 'string' && payload.sessionToken.trim()) {
+      setActiveAuthToken(payload.sessionToken);
     }
 
     authoritativeProfile = sanitizeProfilePayload({

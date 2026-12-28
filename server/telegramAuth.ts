@@ -279,7 +279,7 @@ export function verifyTelegramWebAppInitData(
 
 export type TelegramMiniAppCheckResult =
   | { ok: true; telegramUser: TelegramSessionUser }
-  | { ok: false; status: 403; error: 'TELEGRAM_BOT_REQUIRED'; reason: string };
+  | { ok: false; status: 403; error: 'TELEGRAM_BOT_REQUIRED'; reasonCode: string; reason: string };
 
 /**
  * Fail-closed gate check used by protected API endpoints.
@@ -298,6 +298,7 @@ export function verifyTelegramMiniAppRequest(params: {
       ok: false,
       status: 403,
       error: 'TELEGRAM_BOT_REQUIRED',
+      reasonCode: 'bot_token_missing',
       reason: 'TELEGRAM_BOT_TOKEN is not configured on the server.',
     };
   }
@@ -308,6 +309,7 @@ export function verifyTelegramMiniAppRequest(params: {
       ok: false,
       status: 403,
       error: 'TELEGRAM_BOT_REQUIRED',
+      reasonCode: 'initdata_missing',
       reason: 'Missing Telegram Mini App initData.',
     };
   }
@@ -321,11 +323,18 @@ export function verifyTelegramMiniAppRequest(params: {
     );
     return { ok: true, telegramUser };
   } catch (err) {
+    const reason = err instanceof Error ? err.message : 'Invalid Telegram Mini App initData.';
+    const reasonCode = /expired/i.test(reason)
+      ? 'initdata_expired'
+      : /signature/i.test(reason)
+        ? 'initdata_signature_invalid'
+        : 'initdata_invalid';
     return {
       ok: false,
       status: 403,
       error: 'TELEGRAM_BOT_REQUIRED',
-      reason: err instanceof Error ? err.message : 'Invalid Telegram Mini App initData.',
+      reasonCode,
+      reason,
     };
   }
 }

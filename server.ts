@@ -9,31 +9,31 @@ import {
   SESSION_COOKIE_NAME,
   consumePendingRegistration,
   createPendingRegistration,
+  createSignedSessionToken,
   deletePendingRegistration,
   deleteSessionUser,
+  extractBearerToken,
   getExpectedOrigin,
   getPendingRegistrationEntry,
   getRedirectUri,
-  getSessionUser,
+  getSessionUserDetailed,
   isAllowedRequestOrigin,
   resolveLiveMiniAppUrl,
   saveSessionUser,
+  type SessionLookupReason,
   type TelegramSessionUser,
 } from './server/oauthHelpers.ts';
 import {
   createServerUserAccount,
-  createShopOrder,
+  deletePersistedSessionsForUser,
   deleteServerAccountCompletely,
   findServerUserByPhoneNumber,
   findServerUserByTelegramId,
   findServerUserByUsername,
-  fulfillShopOrder,
   getOrInitServerProfile,
-  getShopOrder,
   hasProcessedWebhookUpdate,
   hashPasswordScrypt,
   listServerLeaderboard,
-  markShopOrderFailed,
   markWebhookUpdateProcessed,
   mergeLeaderboardEntries,
   NameChangeCooldownError,
@@ -43,7 +43,6 @@ import {
   recordBotChatStart,
   resetServerProfileAndScore,
   saveServerProfile,
-  setShopOrderInvoiceUrl,
   submitServerLeaderboardRun,
   toPublicServerUserRecord,
   updateServerUserAccount,
@@ -52,7 +51,6 @@ import {
   UsernameRequiredError,
   verifyPasswordScrypt,
 } from './server/store.ts';
-import { getShopPackageById, SHOP_PACKAGES } from './src/game/shop.ts';
 import type { LeaderboardEntry, RunnerId } from './src/game/types.ts';
 import {
   getUtcWeekStartMs,
@@ -77,13 +75,22 @@ import {
   sendTelegramBotMessage,
   verifyTelegramMiniAppRequest,
 } from './server/telegramAuth.ts';
-import {
-  answerTelegramPreCheckoutQuery,
-  createTelegramStarsInvoiceLink,
-  getTelegramWebhookSecret,
-  isTelegramStarsConfigured,
-  verifyWebhookSecretHeader,
-} from './server/telegramStars.ts';
+
+function verifyWebhookSecretHeader(headerValue: unknown): boolean {
+  const expected = (process.env['TELEGRAM_WEBHOOK_SECRET'] || '').trim();
+  if (!expected) {
+    return true;
+  }
+  if (typeof headerValue !== 'string' || headerValue.length === 0) {
+    return false;
+  }
+  const a = Buffer.from(headerValue, 'utf8');
+  const b = Buffer.from(expected, 'utf8');
+  if (a.length !== b.length) {
+    return false;
+  }
+  return crypto.timingSafeEqual(a, b);
+}
 
 const app = express();
 // CRITICAL: Nginx terminates TLS and forwards X-Forwarded-Proto: https.
@@ -118,9 +125,14 @@ const requireTelegramMiniApp: express.RequestHandler = (req, res, next) => {
   const rawInitData = extractRawTelegramInitData(req);
   const check = verifyTelegramMiniAppRequest({ rawInitData });
   if (!check.ok) {
+    console.warn('[telegram-gate] Rejected request:', {
+      path: req.path,
+      reason: check.reasonCode,
+    });
     res.status(403).json({
       ok: false,
       error: 'TELEGRAM_BOT_REQUIRED',
+      reason: check.reasonCode,
       message: 'Buna Bolt can only be played inside @bunaboltgame on Telegram.',
       botUrl: TELEGRAM_BOT_URL,
     });
@@ -134,6 +146,8 @@ app.get('/api/health', (_req, res) => {
   res.json({ ok: true });
 });
 
+const SESSION_MAX_AGE_MS = 7 * 24 * 60 * 60 * 1000;
+
 const BASE_COOKIE_OPTIONS = {
   httpOnly: true,
   secure: true,
@@ -141,6 +155,152 @@ const BASE_COOKIE_OPTIONS = {
   partitioned: true,
   path: '/',
 };
+
+function issueAuthenticatedSession(res: express.Response, user: TelegramSessionUser): string {
+  const sessionToken = createSignedSessionToken(user, SESSION_MAX_AGE_MS);
+  saveSessionUser(sessionToken, user);
+  res.cookie(SESSION_COOKIE_NAME, sessionToken, {
+    ...BASE_COOKIE_OPTIONS,
+    maxAge: SESSION_MAX_AGE_MS,
+  });
+  return sessionToken;
+}
+
+function buildSessionUserFromAccount(account: ReturnType<typeof findServerUserByTelegramId> & {}): TelegramSessionUser {
+  return {
+    uid: account.uid,
+    telegramId: account.telegramId,
+    displayName: account.displayName,
+    username: account.username,
+    photoUrl: account.photoUrl,
+    ...(account.phoneNumber ? { phoneNumber: account.phoneNumber } : {}),
+    ...(account.country ? { country: account.country } : {}),
+    ...(account.language ? { language: account.language } : {}),
+  };
+}
+
+type SessionResolveResult =
+  | {
+      ok: true;
+      user: TelegramSessionUser;
+      sessionToken: string;
+      recovered: boolean;
+      via: 'bearer' | 'cookie' | 'init_data_account' | 'verified_init_data';
+    }
+  | {
+      ok: false;
+      primaryReason: string;
+      reasons: {
+        bearer: SessionLookupReason | 'missing_bearer';
+        cookie: SessionLookupReason | 'cookie_missing';
+        initData: string;
+      };
+    };
+
+function resolveAuthenticatedSession(
+  req: express.Request,
+  res: express.Response,
+  options?: { autoRecoverFromInitData?: boolean; allowVerifiedInitDataSession?: boolean },
+): SessionResolveResult {
+  const rawAuthHeader = req.headers['authorization'];
+  const bearerToken = extractBearerToken(rawAuthHeader);
+  let bearerReason: SessionLookupReason | 'missing_bearer' = 'missing_bearer';
+  if (bearerToken) {
+    const bearerLookup = getSessionUserDetailed(bearerToken);
+    if (bearerLookup.user) {
+      return {
+        ok: true,
+        user: bearerLookup.user,
+        sessionToken: bearerToken,
+        recovered: false,
+        via: 'bearer',
+      };
+    }
+    bearerReason = bearerLookup.reason;
+  } else if (typeof rawAuthHeader === 'string' && rawAuthHeader.trim().length > 0) {
+    bearerReason = 'token_malformed';
+  }
+
+  const cookieToken = req.cookies?.[SESSION_COOKIE_NAME] as string | undefined;
+  let cookieReason: SessionLookupReason | 'cookie_missing' = 'cookie_missing';
+  if (typeof cookieToken === 'string' && cookieToken.trim()) {
+    const cleanCookie = cookieToken.trim();
+    const cookieLookup = getSessionUserDetailed(cleanCookie);
+    if (cookieLookup.user) {
+      return {
+        ok: true,
+        user: cookieLookup.user,
+        sessionToken: cleanCookie,
+        recovered: false,
+        via: 'cookie',
+      };
+    }
+    cookieReason = cookieLookup.reason;
+  }
+
+  let initDataReason = 'initdata_missing';
+  if (req.headers['x-buna-signed-out'] === '1') {
+    initDataReason = 'explicit_signed_out';
+  } else if (options?.autoRecoverFromInitData === false) {
+    initDataReason = 'auto_recover_disabled';
+  } else {
+    const miniAppUser = (req as TelegramMiniAppRequest).telegramMiniAppUser;
+    if (miniAppUser) {
+      const persistedAccount = findServerUserByTelegramId(miniAppUser.telegramId);
+      if (persistedAccount) {
+        const user = buildSessionUserFromAccount(persistedAccount);
+        const sessionToken = issueAuthenticatedSession(res, user);
+        return { ok: true, user, sessionToken, recovered: true, via: 'init_data_account' };
+      }
+      if (options?.allowVerifiedInitDataSession) {
+        const sessionToken = issueAuthenticatedSession(res, miniAppUser);
+        return {
+          ok: true,
+          user: miniAppUser,
+          sessionToken,
+          recovered: true,
+          via: 'verified_init_data',
+        };
+      }
+      initDataReason = 'account_not_found';
+    }
+  }
+
+  const primaryReason =
+    bearerReason !== 'missing_bearer'
+      ? bearerReason
+      : cookieReason !== 'cookie_missing'
+        ? cookieReason
+        : initDataReason === 'explicit_signed_out' || initDataReason === 'account_not_found'
+          ? initDataReason
+          : 'missing_bearer';
+
+  return {
+    ok: false,
+    primaryReason,
+    reasons: {
+      bearer: bearerReason,
+      cookie: cookieReason,
+      initData: initDataReason,
+    },
+  };
+}
+
+function checkOriginIfPresent(req: express.Request, res: express.Response): boolean {
+  const hasOriginHeader = typeof req.headers.origin === 'string' && req.headers.origin.trim().length > 0;
+  if (
+    hasOriginHeader &&
+    !isAllowedRequestOrigin(req.headers.origin, req.headers['x-forwarded-host'] || req.headers.host)
+  ) {
+    res.status(403).json({
+      ok: false,
+      code: 'FORBIDDEN_ORIGIN',
+      error: 'Forbidden origin',
+    });
+    return false;
+  }
+  return true;
+}
 
 app.get('/api/auth/url', requireTelegramMiniApp, (_req, res) => {
   const config = resolveTelegramConfig();
@@ -224,24 +384,14 @@ app.post('/api/auth/telegram/verify', requireTelegramMiniApp, async (req, res) =
     return;
   }
 
-  const sessionUser = {
-    ...user,
-    displayName: existingAccount.displayName,
-    username: existingAccount.username ?? user.username,
-    photoUrl: existingAccount.photoUrl ?? user.photoUrl,
-    ...(existingAccount.country ? { country: existingAccount.country } : {}),
-  };
-  const sessionId = crypto.randomBytes(32).toString('hex');
-  saveSessionUser(sessionId, sessionUser);
-  res.cookie(SESSION_COOKIE_NAME, sessionId, {
-    ...BASE_COOKIE_OPTIONS,
-    maxAge: 7 * 24 * 60 * 60 * 1000,
-  });
+  const sessionUser = buildSessionUserFromAccount(existingAccount);
+  const sessionToken = issueAuthenticatedSession(res, sessionUser);
   res.json({
     ok: true,
     accountExists: true,
     user: sessionUser,
     account: toPublicServerUserRecord(existingAccount),
+    sessionToken,
   });
 });
 
@@ -310,22 +460,8 @@ app.post('/api/auth/signin-password', requireTelegramMiniApp, async (req, res) =
     return;
   }
 
-  const sessionUser = {
-    uid: existing.uid,
-    telegramId: existing.telegramId,
-    displayName: existing.displayName,
-    username: existing.username,
-    photoUrl: existing.photoUrl,
-    ...(existing.phoneNumber ? { phoneNumber: existing.phoneNumber } : {}),
-    ...(existing.country ? { country: existing.country } : {}),
-    ...(existing.language ? { language: existing.language } : {}),
-  };
-  const sessionId = crypto.randomBytes(32).toString('hex');
-  saveSessionUser(sessionId, sessionUser);
-  res.cookie(SESSION_COOKIE_NAME, sessionId, {
-    ...BASE_COOKIE_OPTIONS,
-    maxAge: 7 * 24 * 60 * 60 * 1000,
-  });
+  const sessionUser = buildSessionUserFromAccount(existing);
+  const sessionToken = issueAuthenticatedSession(res, sessionUser);
 
   const profile = getOrInitServerProfile(existing.uid, existing.displayName);
   res.json({
@@ -333,20 +469,25 @@ app.post('/api/auth/signin-password', requireTelegramMiniApp, async (req, res) =
     user: sessionUser,
     account: toPublicServerUserRecord(existing),
     profile,
+    sessionToken,
   });
 });
 
 app.post('/api/auth/set-password', requireTelegramMiniApp, async (req, res) => {
-  if (!isAllowedRequestOrigin(req.headers.origin, req.headers['x-forwarded-host'] || req.headers.host)) {
-    res.status(403).json({ ok: false, error: 'Forbidden origin' });
+  if (!checkOriginIfPresent(req, res)) {
     return;
   }
-  const sid = req.cookies?.[SESSION_COOKIE_NAME] as string | undefined;
-  const sessionUser = getSessionUser(sid);
-  if (!sid || !sessionUser) {
-    res.status(401).json({ ok: false, error: 'Not signed in.' });
+  const auth = resolveAuthenticatedSession(req, res);
+  if (!auth.ok) {
+    res.status(401).json({
+      ok: false,
+      code: 'NOT_SIGNED_IN',
+      reason: auth.primaryReason,
+      error: 'Not signed in.',
+    });
     return;
   }
+  const sessionUser = auth.user;
 
   const body = (req.body ?? {}) as { password?: unknown; newPassword?: unknown };
   const passwordCheck = validateStrictAuthPassword(body.password ?? body.newPassword);
@@ -451,22 +592,8 @@ const handleForgotPasswordReset: express.RequestHandler = async (req, res) => {
     passwordHash,
   });
 
-  const sessionUser = {
-    uid: updated.uid,
-    telegramId: updated.telegramId,
-    displayName: updated.displayName,
-    username: updated.username,
-    photoUrl: updated.photoUrl,
-    ...(updated.phoneNumber ? { phoneNumber: updated.phoneNumber } : {}),
-    ...(updated.country ? { country: updated.country } : {}),
-    ...(updated.language ? { language: updated.language } : {}),
-  };
-  const sessionId = crypto.randomBytes(32).toString('hex');
-  saveSessionUser(sessionId, sessionUser);
-  res.cookie(SESSION_COOKIE_NAME, sessionId, {
-    ...BASE_COOKIE_OPTIONS,
-    maxAge: 7 * 24 * 60 * 60 * 1000,
-  });
+  const sessionUser = buildSessionUserFromAccount(updated);
+  const sessionToken = issueAuthenticatedSession(res, sessionUser);
 
   const profile = getOrInitServerProfile(updated.uid, updated.displayName);
   res.json({
@@ -474,6 +601,7 @@ const handleForgotPasswordReset: express.RequestHandler = async (req, res) => {
     user: sessionUser,
     account: toPublicServerUserRecord(updated),
     profile,
+    sessionToken,
   });
 };
 
@@ -481,14 +609,12 @@ app.post('/api/auth/forgot-password/reset', requireTelegramMiniApp, handleForgot
 app.post('/api/auth/forgot-password', requireTelegramMiniApp, handleForgotPasswordReset);
 
 app.post('/api/auth/check-availability', requireTelegramMiniApp, (req, res) => {
-  if (!isAllowedRequestOrigin(req.headers.origin, req.headers['x-forwarded-host'] || req.headers.host)) {
-    res.status(403).json({ ok: false, error: 'Forbidden origin' });
+  if (!checkOriginIfPresent(req, res)) {
     return;
   }
 
-  const sid = req.cookies?.[SESSION_COOKIE_NAME] as string | undefined;
-  const sessionUser = getSessionUser(sid);
-  const excludeTelegramId = sessionUser?.telegramId;
+  const auth = resolveAuthenticatedSession(req, res, { autoRecoverFromInitData: false });
+  const excludeTelegramId = auth.ok ? auth.user.telegramId : undefined;
 
   const body = (req.body ?? {}) as {
     username?: unknown;
@@ -739,27 +865,15 @@ const handleDirectSignUp: express.RequestHandler = async (req, res) => {
       ...(body.language !== undefined ? { language: body.language } : {}),
     });
 
-    const sessionUser = {
-      ...miniAppUser,
-      displayName: account.displayName,
-      username: account.username,
-      photoUrl: account.photoUrl,
-      ...(account.phoneNumber ? { phoneNumber: account.phoneNumber } : {}),
-      ...(account.country ? { country: account.country } : {}),
-      ...(account.language ? { language: account.language } : {}),
-    };
-    const sessionId = crypto.randomBytes(32).toString('hex');
-    saveSessionUser(sessionId, sessionUser);
-    res.cookie(SESSION_COOKIE_NAME, sessionId, {
-      ...BASE_COOKIE_OPTIONS,
-      maxAge: 7 * 24 * 60 * 60 * 1000,
-    });
+    const sessionUser = buildSessionUserFromAccount(account);
+    const sessionToken = issueAuthenticatedSession(res, sessionUser);
 
     res.json({
       ok: true,
       user: sessionUser,
       account: toPublicServerUserRecord(account),
       redirectTo: 'profile_adjust',
+      sessionToken,
     });
   } catch (err) {
     if (err instanceof UsernameRequiredError) {
@@ -926,22 +1040,14 @@ const handleSignupComplete: express.RequestHandler = async (req, res) => {
       ...(body.country !== undefined ? { country: body.country } : {}),
       ...(body.language !== undefined ? { language: body.language } : {}),
     });
-    const sessionUser = {
-      ...verifiedTelegramUser,
-      displayName: account.displayName,
-      username: account.username,
-      photoUrl: account.photoUrl,
-      ...(account.phoneNumber ? { phoneNumber: account.phoneNumber } : {}),
-      ...(account.country ? { country: account.country } : {}),
-      ...(account.language ? { language: account.language } : {}),
-    };
-    const sessionId = crypto.randomBytes(32).toString('hex');
-    saveSessionUser(sessionId, sessionUser);
-    res.cookie(SESSION_COOKIE_NAME, sessionId, {
-      ...BASE_COOKIE_OPTIONS,
-      maxAge: 7 * 24 * 60 * 60 * 1000,
+    const sessionUser = buildSessionUserFromAccount(account);
+    const sessionToken = issueAuthenticatedSession(res, sessionUser);
+    res.json({
+      ok: true,
+      user: sessionUser,
+      account: toPublicServerUserRecord(account),
+      sessionToken,
     });
-    res.json({ ok: true, user: sessionUser, account: toPublicServerUserRecord(account) });
   } catch (err) {
     if (err instanceof UsernameRequiredError || err instanceof UsernameInvalidError) {
       res.status(400).json({ ok: false, code: err.code, error: err.message });
@@ -982,47 +1088,21 @@ app.post('/api/auth/telegram/register/cancel', requireTelegramMiniApp, (req, res
 });
 
 const handleProfileUpdate: express.RequestHandler = async (req, res) => {
-  const hasOriginHeader = typeof req.headers.origin === 'string' && req.headers.origin.trim().length > 0;
-  if (
-    hasOriginHeader &&
-    !isAllowedRequestOrigin(req.headers.origin, req.headers['x-forwarded-host'] || req.headers.host)
-  ) {
-    res.status(403).json({ ok: false, error: 'Forbidden origin' });
+  if (!checkOriginIfPresent(req, res)) {
     return;
   }
-  let sid = req.cookies?.[SESSION_COOKIE_NAME] as string | undefined;
-  let sessionUser = getSessionUser(sid);
-
-  // Recover gracefully if the cookie was dropped, strictly scoped to the HMAC-verified Mini App user.
-  if (!sessionUser) {
-    const miniAppUser = (req as TelegramMiniAppRequest).telegramMiniAppUser;
-    if (miniAppUser) {
-      const persistedAccount = findServerUserByTelegramId(miniAppUser.telegramId);
-      if (persistedAccount) {
-        sessionUser = {
-          uid: persistedAccount.uid,
-          telegramId: persistedAccount.telegramId,
-          displayName: persistedAccount.displayName,
-          username: persistedAccount.username,
-          photoUrl: persistedAccount.photoUrl,
-          ...(persistedAccount.phoneNumber ? { phoneNumber: persistedAccount.phoneNumber } : {}),
-          ...(persistedAccount.country ? { country: persistedAccount.country } : {}),
-          ...(persistedAccount.language ? { language: persistedAccount.language } : {}),
-        };
-        sid = crypto.randomBytes(32).toString('hex');
-        saveSessionUser(sid, sessionUser);
-        res.cookie(SESSION_COOKIE_NAME, sid, {
-          ...BASE_COOKIE_OPTIONS,
-          maxAge: 7 * 24 * 60 * 60 * 1000,
-        });
-      }
-    }
-  }
-
-  if (!sid || !sessionUser) {
-    res.status(401).json({ ok: false, error: 'Not signed in with Telegram' });
+  const auth = resolveAuthenticatedSession(req, res, { allowVerifiedInitDataSession: true });
+  if (!auth.ok) {
+    res.status(401).json({
+      ok: false,
+      code: 'NOT_SIGNED_IN',
+      reason: auth.primaryReason,
+      error: 'Not signed in with Telegram',
+    });
     return;
   }
+  const sid = auth.sessionToken;
+  const sessionUser = auth.user;
 
   const body = (req.body ?? {}) as {
     name?: unknown;
@@ -1127,13 +1207,16 @@ app.put('/api/auth/telegram/profile', requireTelegramMiniApp, handleProfileUpdat
 app.post('/api/profile/update', requireTelegramMiniApp, handleProfileUpdate);
 
 app.get('/api/auth/status', requireTelegramMiniApp, (req, res) => {
-  const sid = req.cookies?.[SESSION_COOKIE_NAME] as string | undefined;
-  const user = getSessionUser(sid);
+  const auth = resolveAuthenticatedSession(req, res, {
+    autoRecoverFromInitData: req.headers['x-buna-signed-out'] !== '1',
+  });
+  const user = auth.ok ? auth.user : null;
   const config = resolveTelegramConfig();
   const clientId = getPublicTelegramClientId(config);
   res.json({
     connected: Boolean(user),
     user,
+    ...(auth.ok ? { sessionToken: auth.sessionToken } : {}),
     configured: Boolean(clientId),
     clientId,
     mode: config.mode,
@@ -1143,71 +1226,60 @@ app.get('/api/auth/status', requireTelegramMiniApp, (req, res) => {
 });
 
 app.post('/api/auth/logout', requireTelegramMiniApp, (req, res) => {
-  const hasOriginHeader = typeof req.headers.origin === 'string' && req.headers.origin.trim().length > 0;
-  if (
-    hasOriginHeader &&
-    !isAllowedRequestOrigin(req.headers.origin, req.headers['x-forwarded-host'] || req.headers.host)
-  ) {
-    res.status(403).json({ error: 'Forbidden origin' });
+  if (!checkOriginIfPresent(req, res)) {
     return;
   }
+  const bearerToken = extractBearerToken(req.headers['authorization']);
   const sid = req.cookies?.[SESSION_COOKIE_NAME] as string | undefined;
+  deleteSessionUser(bearerToken);
   deleteSessionUser(sid);
   res.clearCookie(SESSION_COOKIE_NAME, BASE_COOKIE_OPTIONS);
   res.json({ ok: true });
 });
 
 app.delete('/api/auth/telegram/account', requireTelegramMiniApp, (req, res) => {
-  if (!isAllowedRequestOrigin(req.headers.origin, req.headers['x-forwarded-host'] || req.headers.host)) {
-    res.status(403).json({ error: 'Forbidden origin' });
+  if (!checkOriginIfPresent(req, res)) {
     return;
   }
+  const auth = resolveAuthenticatedSession(req, res);
+  if (!auth.ok) {
+    res.status(401).json({
+      ok: false,
+      code: 'NOT_SIGNED_IN',
+      reason: auth.primaryReason,
+      error: 'Not signed in with Telegram',
+    });
+    return;
+  }
+  const bearerToken = extractBearerToken(req.headers['authorization']);
   const sid = req.cookies?.[SESSION_COOKIE_NAME] as string | undefined;
-  const sessionUser = getSessionUser(sid);
-  if (!sid || !sessionUser) {
-    res.status(401).json({ error: 'Not signed in with Telegram' });
-    return;
-  }
-  deleteServerAccountCompletely(sessionUser.telegramId, sessionUser.uid);
+  deleteServerAccountCompletely(auth.user.telegramId, auth.user.uid);
+  deletePersistedSessionsForUser(auth.user.telegramId, auth.user.uid);
+  deleteSessionUser(bearerToken);
   deleteSessionUser(sid);
+  deleteSessionUser(auth.sessionToken);
   res.clearCookie(SESSION_COOKIE_NAME, BASE_COOKIE_OPTIONS);
   res.json({ ok: true });
 });
 
 app.get('/api/profile', requireTelegramMiniApp, (req, res) => {
-  const sid = req.cookies?.[SESSION_COOKIE_NAME] as string | undefined;
-  let user = getSessionUser(sid);
-  if (!user) {
-    const miniAppUser = (req as TelegramMiniAppRequest).telegramMiniAppUser;
-    if (miniAppUser) {
-      const persistedAccount = findServerUserByTelegramId(miniAppUser.telegramId);
-      if (persistedAccount) {
-        user = {
-          uid: persistedAccount.uid,
-          telegramId: persistedAccount.telegramId,
-          displayName: persistedAccount.displayName,
-          username: persistedAccount.username,
-          photoUrl: persistedAccount.photoUrl,
-          ...(persistedAccount.phoneNumber ? { phoneNumber: persistedAccount.phoneNumber } : {}),
-          ...(persistedAccount.country ? { country: persistedAccount.country } : {}),
-          ...(persistedAccount.language ? { language: persistedAccount.language } : {}),
-        };
-        const newSessionId = crypto.randomBytes(32).toString('hex');
-        saveSessionUser(newSessionId, user);
-        res.cookie(SESSION_COOKIE_NAME, newSessionId, {
-          ...BASE_COOKIE_OPTIONS,
-          maxAge: 7 * 24 * 60 * 60 * 1000,
-        });
-      }
-    }
-  }
-  if (!user) {
-    res.status(401).json({ error: 'Not signed in with Telegram' });
+  const auth = resolveAuthenticatedSession(req, res, { allowVerifiedInitDataSession: true });
+  if (!auth.ok) {
+    res.status(401).json({
+      ok: false,
+      code: 'NOT_SIGNED_IN',
+      reason: auth.primaryReason,
+      error: 'Not signed in with Telegram',
+    });
     return;
   }
+  const user = auth.user;
   try {
     const profile = getOrInitServerProfile(user.uid, user.displayName);
-    res.json({ profile });
+    res.json({
+      profile,
+      ...(auth.recovered ? { sessionToken: auth.sessionToken } : {}),
+    });
   } catch (err) {
     console.error('[profile:get] Failed to persist default profile:', err);
     res.status(500).json({ error: 'Unable to load profile from database.' });
@@ -1215,48 +1287,27 @@ app.get('/api/profile', requireTelegramMiniApp, (req, res) => {
 });
 
 app.put('/api/profile', requireTelegramMiniApp, (req, res) => {
-  const hasOriginHeader = typeof req.headers.origin === 'string' && req.headers.origin.trim().length > 0;
-  if (
-    hasOriginHeader &&
-    !isAllowedRequestOrigin(req.headers.origin, req.headers['x-forwarded-host'] || req.headers.host)
-  ) {
-    res.status(403).json({ error: 'Forbidden origin' });
+  if (!checkOriginIfPresent(req, res)) {
     return;
   }
-  const sid = req.cookies?.[SESSION_COOKIE_NAME] as string | undefined;
-  let user = getSessionUser(sid);
-  if (!user) {
-    const miniAppUser = (req as TelegramMiniAppRequest).telegramMiniAppUser;
-    if (miniAppUser) {
-      const persistedAccount = findServerUserByTelegramId(miniAppUser.telegramId);
-      if (persistedAccount) {
-        user = {
-          uid: persistedAccount.uid,
-          telegramId: persistedAccount.telegramId,
-          displayName: persistedAccount.displayName,
-          username: persistedAccount.username,
-          photoUrl: persistedAccount.photoUrl,
-          ...(persistedAccount.phoneNumber ? { phoneNumber: persistedAccount.phoneNumber } : {}),
-          ...(persistedAccount.country ? { country: persistedAccount.country } : {}),
-          ...(persistedAccount.language ? { language: persistedAccount.language } : {}),
-        };
-        const newSessionId = crypto.randomBytes(32).toString('hex');
-        saveSessionUser(newSessionId, user);
-        res.cookie(SESSION_COOKIE_NAME, newSessionId, {
-          ...BASE_COOKIE_OPTIONS,
-          maxAge: 7 * 24 * 60 * 60 * 1000,
-        });
-      }
-    }
-  }
-  if (!user) {
-    res.status(401).json({ error: 'Not signed in with Telegram' });
+  const auth = resolveAuthenticatedSession(req, res, { allowVerifiedInitDataSession: true });
+  if (!auth.ok) {
+    res.status(401).json({
+      ok: false,
+      code: 'NOT_SIGNED_IN',
+      reason: auth.primaryReason,
+      error: 'Not signed in with Telegram',
+    });
     return;
   }
+  const user = auth.user;
   const body = (req.body ?? {}) as Record<string, unknown>;
   try {
     const saved = saveServerProfile(user.uid, user.displayName, body);
-    res.json({ profile: saved });
+    res.json({
+      profile: saved,
+      ...(auth.recovered ? { sessionToken: auth.sessionToken } : {}),
+    });
   } catch (err) {
     console.error('[profile:put] Failed to persist profile update:', err);
     res.status(500).json({ error: 'Unable to save profile to database.' });
@@ -1264,61 +1315,33 @@ app.put('/api/profile', requireTelegramMiniApp, (req, res) => {
 });
 
 app.post('/api/profile/reset', requireTelegramMiniApp, (req, res) => {
-  const hasOriginHeader = typeof req.headers.origin === 'string' && req.headers.origin.trim().length > 0;
-  if (
-    hasOriginHeader &&
-    !isAllowedRequestOrigin(req.headers.origin, req.headers['x-forwarded-host'] || req.headers.host)
-  ) {
-    res.status(403).json({
-      ok: false,
-      code: 'FORBIDDEN_ORIGIN',
-      error: 'Forbidden origin',
-    });
+  if (!checkOriginIfPresent(req, res)) {
     return;
   }
 
-  const sid = req.cookies?.[SESSION_COOKIE_NAME] as string | undefined;
-  let user = getSessionUser(sid);
-
-  // Recover gracefully when the in-memory session cookie was lost (e.g. server restart
-  // or WebView cookie drop), strictly scoped to the HMAC-verified Telegram Mini App user.
-  if (!user) {
-    const miniAppUser = (req as TelegramMiniAppRequest).telegramMiniAppUser;
-    if (miniAppUser) {
-      const persistedAccount = findServerUserByTelegramId(miniAppUser.telegramId);
-      if (persistedAccount) {
-        user = {
-          uid: persistedAccount.uid,
-          telegramId: persistedAccount.telegramId,
-          displayName: persistedAccount.displayName,
-          username: persistedAccount.username,
-          photoUrl: persistedAccount.photoUrl,
-          ...(persistedAccount.phoneNumber ? { phoneNumber: persistedAccount.phoneNumber } : {}),
-          ...(persistedAccount.country ? { country: persistedAccount.country } : {}),
-        };
-        const newSessionId = crypto.randomBytes(32).toString('hex');
-        saveSessionUser(newSessionId, user);
-        res.cookie(SESSION_COOKIE_NAME, newSessionId, {
-          ...BASE_COOKIE_OPTIONS,
-          maxAge: 7 * 24 * 60 * 60 * 1000,
-        });
-      }
-    }
-  }
-
-  if (!user) {
-    console.warn('[reset-progress] Rejected unauthenticated reset request (401 NOT_SIGNED_IN)');
+  const auth = resolveAuthenticatedSession(req, res, { allowVerifiedInitDataSession: true });
+  if (!auth.ok) {
+    console.warn('[reset-progress] Rejected unauthenticated reset request (401 NOT_SIGNED_IN):', {
+      reason: auth.primaryReason,
+      ...auth.reasons,
+    });
     res.status(401).json({
       ok: false,
       code: 'NOT_SIGNED_IN',
+      reason: auth.primaryReason,
       error: 'Not signed in with Telegram',
     });
     return;
   }
+  const user = auth.user;
 
   try {
     const fresh = resetServerProfileAndScore(user.uid, user.displayName);
-    res.status(200).json({ ok: true, profile: fresh });
+    res.status(200).json({
+      ok: true,
+      profile: fresh,
+      ...(auth.recovered ? { sessionToken: auth.sessionToken } : {}),
+    });
   } catch (err) {
     console.error('[reset-progress] Failed to reset progress for user:', user.uid, err);
     res.status(500).json({
@@ -1449,54 +1472,21 @@ app.get('/api/leaderboard', requireTelegramMiniApp, async (_req, res) => {
 });
 
 app.post('/api/leaderboard', requireTelegramMiniApp, async (req, res) => {
-  const hasOriginHeader = typeof req.headers.origin === 'string' && req.headers.origin.trim().length > 0;
-  if (
-    hasOriginHeader &&
-    !isAllowedRequestOrigin(req.headers.origin, req.headers['x-forwarded-host'] || req.headers.host)
-  ) {
-    res.status(403).json({
-      ok: false,
-      code: 'FORBIDDEN_ORIGIN',
-      error: 'Forbidden origin',
-    });
+  if (!checkOriginIfPresent(req, res)) {
     return;
   }
 
-  const sid = req.cookies?.[SESSION_COOKIE_NAME] as string | undefined;
-  let user = getSessionUser(sid);
-
-  if (!user) {
-    const miniAppUser = (req as TelegramMiniAppRequest).telegramMiniAppUser;
-    if (miniAppUser) {
-      const persistedAccount = findServerUserByTelegramId(miniAppUser.telegramId);
-      if (persistedAccount) {
-        user = {
-          uid: persistedAccount.uid,
-          telegramId: persistedAccount.telegramId,
-          displayName: persistedAccount.displayName,
-          username: persistedAccount.username,
-          photoUrl: persistedAccount.photoUrl,
-          ...(persistedAccount.phoneNumber ? { phoneNumber: persistedAccount.phoneNumber } : {}),
-          ...(persistedAccount.country ? { country: persistedAccount.country } : {}),
-        };
-        const newSessionId = crypto.randomBytes(32).toString('hex');
-        saveSessionUser(newSessionId, user);
-        res.cookie(SESSION_COOKIE_NAME, newSessionId, {
-          ...BASE_COOKIE_OPTIONS,
-          maxAge: 7 * 24 * 60 * 60 * 1000,
-        });
-      }
-    }
-  }
-
-  if (!user) {
+  const auth = resolveAuthenticatedSession(req, res, { allowVerifiedInitDataSession: true });
+  if (!auth.ok) {
     res.status(401).json({
       ok: false,
       code: 'NOT_SIGNED_IN',
+      reason: auth.primaryReason,
       error: 'Not signed in with Telegram',
     });
     return;
   }
+  const user = auth.user;
 
   const body = (req.body ?? {}) as {
     runId?: unknown;
@@ -1547,106 +1537,6 @@ app.post('/api/leaderboard', requireTelegramMiniApp, async (req, res) => {
   }
 });
 
-app.get('/api/shop/status', requireTelegramMiniApp, (_req, res) => {
-  res.json({
-    configured: isTelegramStarsConfigured(),
-    webhookSecretConfigured: getTelegramWebhookSecret().length > 0,
-    webhookUrl: getRedirectUri('/api/telegram/webhook'),
-    packages: SHOP_PACKAGES,
-  });
-});
-
-app.post('/api/shop/create-invoice', requireTelegramMiniApp, async (req, res) => {
-  if (!isAllowedRequestOrigin(req.headers.origin, req.headers['x-forwarded-host'] || req.headers.host)) {
-    res.status(403).json({ error: 'Forbidden origin' });
-    return;
-  }
-  const sid = req.cookies?.[SESSION_COOKIE_NAME] as string | undefined;
-  const user = getSessionUser(sid);
-  if (!user) {
-    res.status(401).json({
-      authRequired: true,
-      error: 'Please sign in with Telegram to purchase with Telegram Stars.',
-    });
-    return;
-  }
-
-  if (!isTelegramStarsConfigured()) {
-    res.status(503).json({
-      setupRequired: true,
-      webhookUrl: getRedirectUri('/api/telegram/webhook'),
-      error:
-        'Telegram Stars payments require TELEGRAM_BOT_TOKEN in Settings > Secrets.',
-    });
-    return;
-  }
-
-  const body = (req.body ?? {}) as { packageId?: unknown };
-  const packageId = typeof body.packageId === 'string' ? body.packageId.trim() : '';
-  const pkg = getShopPackageById(packageId);
-  if (!pkg) {
-    res.status(400).json({ error: 'Invalid shop package selected.' });
-    return;
-  }
-
-  const orderId = `bb_${crypto.randomBytes(12).toString('hex')}`;
-  createShopOrder({
-    orderId,
-    uid: user.uid,
-    packageId: pkg.id,
-    starsAmount: pkg.starsPrice,
-    grantType: pkg.kind,
-    grantAmount: pkg.amount,
-  });
-
-  try {
-    const invoiceUrl = await createTelegramStarsInvoiceLink({ orderId, pkg });
-    setShopOrderInvoiceUrl(orderId, invoiceUrl);
-    res.json({
-      orderId,
-      invoiceUrl,
-      package: pkg,
-    });
-  } catch (err) {
-    markShopOrderFailed(orderId);
-    console.error('Telegram Stars invoice error:', err);
-    res.status(502).json({
-      error: err instanceof Error ? err.message : 'Unable to create Telegram Stars invoice.',
-    });
-  }
-});
-
-app.get('/api/shop/orders/:orderId', requireTelegramMiniApp, (req, res) => {
-  const sid = req.cookies?.[SESSION_COOKIE_NAME] as string | undefined;
-  const user = getSessionUser(sid);
-  if (!user) {
-    res.status(401).json({ error: 'Not signed in with Telegram' });
-    return;
-  }
-  const orderId = typeof req.params.orderId === 'string' ? req.params.orderId.trim() : '';
-  if (!orderId || orderId.length > 80) {
-    res.status(400).json({ error: 'Invalid order ID' });
-    return;
-  }
-  const order = getShopOrder(orderId);
-  if (!order || order.uid !== user.uid) {
-    res.status(404).json({ error: 'Order not found' });
-    return;
-  }
-  const profile = getOrInitServerProfile(user.uid, user.displayName);
-  res.json({
-    order: {
-      orderId: order.orderId,
-      packageId: order.packageId,
-      status: order.status,
-      grantType: order.grantType,
-      grantAmount: order.grantAmount,
-      starsAmount: order.starsAmount,
-    },
-    profile,
-  });
-});
-
 app.post('/api/telegram/webhook', async (req, res) => {
   if (!verifyWebhookSecretHeader(req.headers['x-telegram-bot-api-secret-token'])) {
     res.status(401).json({ ok: false, error: 'Invalid webhook secret' });
@@ -1655,23 +1545,11 @@ app.post('/api/telegram/webhook', async (req, res) => {
 
   const update = (req.body ?? {}) as {
     update_id?: number;
-    pre_checkout_query?: {
-      id?: string;
-      currency?: string;
-      total_amount?: number;
-      invoice_payload?: string;
-    };
     message?: {
       text?: string;
       date?: number;
       chat?: { id?: number | string; type?: string };
       from?: { id?: number | string; username?: string };
-      successful_payment?: {
-        currency?: string;
-        total_amount?: number;
-        invoice_payload?: string;
-        telegram_payment_charge_id?: string;
-      };
     };
   };
 
@@ -1685,30 +1563,6 @@ app.post('/api/telegram/webhook', async (req, res) => {
   }
 
   try {
-    if (update.pre_checkout_query?.id) {
-      const pcq = update.pre_checkout_query;
-      const preCheckoutQueryId = pcq.id;
-      if (typeof preCheckoutQueryId !== 'string') {
-        res.status(200).json({ ok: true });
-        return;
-      }
-      const orderId = typeof pcq.invoice_payload === 'string' ? pcq.invoice_payload : '';
-      const order = getShopOrder(orderId);
-      const valid =
-        Boolean(order) &&
-        order!.status === 'pending' &&
-        pcq.currency === 'XTR' &&
-        pcq.total_amount === order!.starsAmount;
-
-      await answerTelegramPreCheckoutQuery({
-        preCheckoutQueryId,
-        ok: valid,
-        errorMessage: valid ? undefined : 'This Buna Bolt order is no longer valid.',
-      });
-      res.status(200).json({ ok: true });
-      return;
-    }
-
     const msg = update.message;
     if (msg) {
       const fromId = msg.from?.id !== undefined ? String(msg.from.id).trim() : '';
@@ -1720,7 +1574,7 @@ app.post('/api/telegram/webhook', async (req, res) => {
       const trimmedText = typeof msg.text === 'string' ? msg.text.trim() : '';
       const botToken = resolveTelegramBotToken() ?? undefined;
 
-      // 1. /start command: record chatId and reply with brief welcome message + Play Buna Bolt button
+      // /start command: record chatId and reply with brief welcome message + Play Buna Bolt button
       if (
         trimmedText &&
         /^\/start(?:@[a-zA-Z0-9_]+)?(?:\s|$)/i.test(trimmedText) &&
@@ -1746,25 +1600,6 @@ app.post('/api/telegram/webhook', async (req, res) => {
           },
           botToken,
         });
-      }
-
-      // 2. Telegram Stars payment fulfillment
-      const payment = msg.successful_payment;
-      if (payment) {
-        const orderId = typeof payment.invoice_payload === 'string' ? payment.invoice_payload : '';
-        const chargeId =
-          typeof payment.telegram_payment_charge_id === 'string'
-            ? payment.telegram_payment_charge_id
-            : '';
-        const result = fulfillShopOrder({
-          orderId,
-          telegramChargeId: chargeId,
-          currency: typeof payment.currency === 'string' ? payment.currency : '',
-          totalAmount: typeof payment.total_amount === 'number' ? payment.total_amount : -1,
-        });
-        if (!result.ok) {
-          console.error('Telegram Stars fulfillment rejected:', result.reason);
-        }
       }
     }
   } catch (err) {

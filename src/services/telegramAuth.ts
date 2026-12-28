@@ -1,5 +1,10 @@
 import type { PlayerProfile } from '../game/types';
-import { fetchWithTimeout } from './network';
+import {
+  clearActiveAuthToken,
+  fetchWithTimeout,
+  getActiveAuthToken,
+  setActiveAuthToken,
+} from './network';
 import { normalizePhoneToE164, PHONE_AUTH_ERRORS, sanitizeE164Phone } from './phoneFormat';
 import {
   normalizeAuthUsername,
@@ -58,6 +63,7 @@ export type TelegramSignInFlowResult =
 export interface TelegramAuthStatus {
   connected: boolean;
   user: TelegramUser | null;
+  sessionToken?: string;
   configured: boolean;
   clientId?: string | null;
   mode?: 'oidc' | 'bot' | 'unconfigured';
@@ -661,11 +667,24 @@ if (typeof window !== 'undefined' && getEnvTelegramClientId()) {
 }
 
 export async function fetchTelegramAuthStatus(): Promise<TelegramAuthStatus> {
-  const resp = await fetchWithTimeout('/api/auth/status', { credentials: 'include' }, 3500);
+  const signedOut = hasMiniAppSignedOutThisSession();
+  const resp = await fetchWithTimeout(
+    '/api/auth/status',
+    {
+      credentials: 'include',
+      ...(signedOut ? { headers: { 'X-Buna-Signed-Out': '1' } } : {}),
+    },
+    3500,
+  );
   if (!resp.ok) {
     throw new Error('Unable to check Telegram sign-in status');
   }
   const status = (await resp.json()) as TelegramAuthStatus;
+  if (status.connected && status.sessionToken) {
+    setActiveAuthToken(status.sessionToken);
+  } else if (!status.connected) {
+    clearActiveAuthToken();
+  }
   if (typeof status.clientId === 'string' && status.clientId.trim()) {
     cachedServerClientId = status.clientId.trim();
     preloadTelegramLoginSdk(cachedServerClientId);
@@ -680,14 +699,18 @@ export async function signOutTelegram(): Promise<void> {
   if (isInsideTelegramMiniApp()) {
     setMiniAppSignedOutThisSession(true);
   }
-  await fetchWithTimeout(
-    '/api/auth/logout',
-    {
-      method: 'POST',
-      credentials: 'include',
-    },
-    3500,
-  );
+  try {
+    await fetchWithTimeout(
+      '/api/auth/logout',
+      {
+        method: 'POST',
+        credentials: 'include',
+      },
+      3500,
+    );
+  } finally {
+    clearActiveAuthToken();
+  }
 }
 
 async function resolveClientIdForSignIn(): Promise<string> {
@@ -768,6 +791,7 @@ async function verifyTelegramAuthWithBackend(
     account?: BunaBoltUserRecord;
     telegramUser?: TelegramUser;
     pendingRegistrationToken?: string;
+    sessionToken?: string;
     error?: string;
     setupRequired?: boolean;
     origin?: string;
@@ -812,6 +836,11 @@ async function verifyTelegramAuthWithBackend(
   if (!data.user) {
     throw new TelegramAuthError('Telegram session could not be established.');
   }
+
+  if (data.sessionToken) {
+    setActiveAuthToken(data.sessionToken);
+  }
+  setMiniAppSignedOutThisSession(false);
 
   const savedAccount = saveLocalUserRecord(
     data.account ?? {
@@ -875,6 +904,7 @@ export async function signInWithUsernamePassword(params: {
     user?: TelegramUser;
     account?: BunaBoltUserRecord;
     profile?: PlayerProfile;
+    sessionToken?: string;
     error?: string;
   };
 
@@ -883,6 +913,11 @@ export async function signInWithUsernamePassword(params: {
       errorCode: typeof data.code === 'string' ? data.code : undefined,
     });
   }
+
+  if (data.sessionToken) {
+    setActiveAuthToken(data.sessionToken);
+  }
+  setMiniAppSignedOutThisSession(false);
 
   const savedAccount = saveLocalUserRecord(data.account);
   return { user: data.user, account: savedAccount, ...(data.profile ? { profile: data.profile } : {}) };
@@ -937,6 +972,7 @@ export async function resetPasswordWithPhone(params: {
     user?: TelegramUser;
     account?: BunaBoltUserRecord;
     profile?: PlayerProfile;
+    sessionToken?: string;
     error?: string;
   };
 
@@ -948,6 +984,11 @@ export async function resetPasswordWithPhone(params: {
       },
     );
   }
+
+  if (data.sessionToken) {
+    setActiveAuthToken(data.sessionToken);
+  }
+  setMiniAppSignedOutThisSession(false);
 
   const savedAccount = saveLocalUserRecord(data.account);
   return { user: data.user, account: savedAccount, ...(data.profile ? { profile: data.profile } : {}) };
@@ -1112,6 +1153,7 @@ export async function signUpWithCredentials(params: {
     user?: TelegramUser;
     account?: BunaBoltUserRecord;
     redirectTo?: string;
+    sessionToken?: string;
     error?: string;
     setupRequired?: boolean;
     origin?: string;
@@ -1124,6 +1166,11 @@ export async function signUpWithCredentials(params: {
       errorCode: typeof data.code === 'string' ? data.code : undefined,
     });
   }
+
+  if (data.sessionToken) {
+    setActiveAuthToken(data.sessionToken);
+  }
+  setMiniAppSignedOutThisSession(false);
 
   const savedAccount = saveLocalUserRecord(data.account);
   return {
@@ -1177,6 +1224,7 @@ export async function completeTelegramAccountCreation(params: {
     ok?: boolean;
     user?: TelegramUser;
     account?: BunaBoltUserRecord;
+    sessionToken?: string;
     error?: string;
     code?: string;
   };
@@ -1186,6 +1234,11 @@ export async function completeTelegramAccountCreation(params: {
       errorCode: typeof data.code === 'string' ? data.code : undefined,
     });
   }
+
+  if (data.sessionToken) {
+    setActiveAuthToken(data.sessionToken);
+  }
+  setMiniAppSignedOutThisSession(false);
 
   const savedAccount = saveLocalUserRecord(data.account);
   return { user: data.user, account: savedAccount };
@@ -1268,17 +1321,21 @@ export async function deleteTelegramAccount(): Promise<void> {
   if (isInsideTelegramMiniApp()) {
     setMiniAppSignedOutThisSession(true);
   }
-  const resp = await fetchWithTimeout(
-    '/api/auth/telegram/account',
-    {
-      method: 'DELETE',
-      credentials: 'include',
-    },
-    6000,
-  );
-  if (!resp.ok && resp.status !== 401) {
-    const data = (await resp.json().catch(() => ({}))) as { error?: string };
-    throw new TelegramAuthError(data.error || 'Unable to delete Telegram account.');
+  try {
+    const resp = await fetchWithTimeout(
+      '/api/auth/telegram/account',
+      {
+        method: 'DELETE',
+        credentials: 'include',
+      },
+      6000,
+    );
+    if (!resp.ok && resp.status !== 401) {
+      const data = (await resp.json().catch(() => ({}))) as { error?: string };
+      throw new TelegramAuthError(data.error || 'Unable to delete Telegram account.');
+    }
+  } finally {
+    clearActiveAuthToken();
   }
 }
 
@@ -1323,6 +1380,44 @@ export async function signInWithTelegramMiniApp(
     },
     intent,
   );
+}
+
+/**
+ * Attempts a silent session re-hydration using cryptographically verified
+ * Telegram Mini App initData when an in-memory/cookie session expires or drops.
+ */
+export async function attemptSilentTelegramReauth(): Promise<boolean> {
+  if (!isInsideTelegramMiniApp() || hasMiniAppSignedOutThisSession()) {
+    return false;
+  }
+  try {
+    const res = await signInWithTelegramMiniApp('signin');
+    return res.status === 'authenticated';
+  } catch {
+    return false;
+  }
+}
+
+/**
+ * Ensures an in-memory Bearer session token is hydrated after a page reload
+ * inside Telegram WebView before firing session-gated mutations like reset.
+ */
+export async function ensureActiveAuthSession(): Promise<boolean> {
+  if (getActiveAuthToken()) {
+    return true;
+  }
+  if (hasMiniAppSignedOutThisSession() || typeof window === 'undefined') {
+    return false;
+  }
+  try {
+    const status = await fetchTelegramAuthStatus();
+    if (status.connected && (status.sessionToken || getActiveAuthToken())) {
+      return true;
+    }
+  } catch {
+    // Fall back to direct Telegram initData re-authentication
+  }
+  return await attemptSilentTelegramReauth();
 }
 
 export async function startTelegramPopupSignIn(): Promise<TelegramSignInFlowResult> {

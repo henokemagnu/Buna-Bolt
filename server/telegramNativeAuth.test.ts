@@ -37,7 +37,19 @@ import {
 import {
   consumePendingRegistration,
   createPendingRegistration,
+  createSignedSessionToken,
+  deleteSessionUser,
+  extractBearerToken,
+  getSessionUser,
+  getSessionUserDetailed,
+  saveSessionUser,
 } from './oauthHelpers.ts';
+import {
+  clearActiveAuthToken,
+  fetchWithTimeout,
+  getActiveAuthToken,
+  setActiveAuthToken,
+} from '../src/services/network.ts';
 import {
   createServerUserAccount,
   deleteServerAccountCompletely,
@@ -999,5 +1011,339 @@ test('authWrongPassword uses exact English copy and is populated across all 8 la
   for (const loc of locales) {
     assert.equal(typeof TRANSLATIONS[loc].authWrongPassword, 'string');
     assert.ok(TRANSLATIONS[loc].authWrongPassword.trim().length > 0, `${loc} missing authWrongPassword`);
+  }
+});
+
+test('persisted hashed sessions survive in-memory restart, extract Bearer tokens, and revoke on delete', () => {
+  const rawToken = crypto.randomBytes(32).toString('hex');
+  const storePath = path.resolve('.data/buna-bolt-store.json');
+  assert.equal(extractBearerToken(`Bearer ${rawToken}`), rawToken);
+  assert.equal(extractBearerToken(`bearer   ${rawToken}`), rawToken);
+  assert.equal(extractBearerToken('Basic abc123'), undefined);
+  assert.equal(extractBearerToken('Bearer short'), undefined);
+
+  try {
+    saveSessionUser(rawToken, {
+      uid: 'tg_999111',
+      telegramId: '999111',
+      displayName: 'Persist Session Runner',
+      username: 'persist_runner',
+      photoUrl: null,
+    });
+
+    // Disk store must never contain the raw token in plaintext (only SHA-256 hash key).
+    const rawDisk = fs.readFileSync(storePath, 'utf8');
+    assert.equal(rawDisk.includes(rawToken), false);
+    const expectedHash = crypto.createHash('sha256').update(rawToken, 'utf8').digest('hex');
+    assert.equal(rawDisk.includes(expectedHash), true);
+
+    // Simulate full process restart by clearing the in-memory session Map.
+    const g = globalThis as typeof globalThis & { __oauthSessions?: Map<string, unknown> };
+    g.__oauthSessions?.clear();
+
+    const recovered = getSessionUser(rawToken);
+    assert.ok(recovered);
+    assert.equal(recovered.uid, 'tg_999111');
+    assert.equal(recovered.username, 'persist_runner');
+
+    // Revoking deletes from both memory and disk immediately.
+    deleteSessionUser(rawToken);
+    assert.equal(getSessionUser(rawToken), null);
+    g.__oauthSessions?.clear();
+    assert.equal(getSessionUser(rawToken), null);
+  } finally {
+    deleteSessionUser(rawToken);
+  }
+});
+
+test('fetchWithTimeout attaches Bearer, credentials, initData, and resetProgressProfile silently re-auths on 401', async () => {
+  const prevFetch = globalThis.fetch;
+  const prevWindow = Object.getOwnPropertyDescriptor(globalThis, 'window');
+  const prevStorage = Object.getOwnPropertyDescriptor(globalThis, 'localStorage');
+  const prevSessionStorage = Object.getOwnPropertyDescriptor(globalThis, 'sessionStorage');
+
+  const mem = new Map<string, string>();
+  const fakeStorage = {
+    getItem: (k: string) => mem.get(k) ?? null,
+    setItem: (k: string, v: string) => { mem.set(k, v); },
+    removeItem: (k: string) => { mem.delete(k); },
+    clear: () => mem.clear(),
+    key: () => null,
+    get length() { return mem.size; },
+  } as Storage;
+
+  const initialToken = 'a'.repeat(64);
+  const refreshedToken = 'b'.repeat(64);
+  const calls: Array<{ url: string; auth: string | null; initData: string | null; xrw: string | null; creds?: RequestCredentials }> = [];
+
+  try {
+    Object.defineProperty(globalThis, 'localStorage', { value: fakeStorage, configurable: true, writable: true });
+    Object.defineProperty(globalThis, 'sessionStorage', { value: fakeStorage, configurable: true, writable: true });
+    Object.defineProperty(globalThis, 'window', {
+      value: {
+        location: { origin: 'https://example.test' },
+        Telegram: {
+          WebApp: {
+            platform: 'android',
+            initData: 'auth_date=1700000000&user=%7B%22id%22%3A777%7D&hash=' + '0'.repeat(64),
+            initDataUnsafe: { user: { id: 777, first_name: 'Tester' } },
+          },
+        },
+        dispatchEvent: () => true,
+      },
+      configurable: true,
+      writable: true,
+    });
+
+    setActiveAuthToken(initialToken);
+    globalThis.fetch = (async (input: RequestInfo | URL, init?: RequestInit) => {
+      const url = typeof input === 'string' ? input : input.toString();
+      const headers = new Headers(init?.headers);
+      calls.push({
+        url,
+        auth: headers.get('Authorization'),
+        initData: headers.get('X-Telegram-Init-Data'),
+        xrw: headers.get('X-Requested-With'),
+        creds: init?.credentials,
+      });
+
+      if (url === '/api/profile/reset' && headers.get('Authorization') === `Bearer ${initialToken}`) {
+        return new Response(JSON.stringify({ ok: false, code: 'NOT_SIGNED_IN', error: 'Not signed in with Telegram' }), {
+          status: 401,
+          headers: { 'Content-Type': 'application/json' },
+        });
+      }
+      if (url === '/api/auth/telegram/verify') {
+        return new Response(JSON.stringify({
+          ok: true,
+          accountExists: true,
+          sessionToken: refreshedToken,
+          user: { uid: 'tg_777', telegramId: '777', displayName: 'Tester', username: 'tester', photoUrl: null },
+          account: { uid: 'tg_777', telegramId: '777', displayName: 'Tester', name: 'Tester', username: 'tester', photoUrl: null, createdAt: new Date().toISOString() },
+        }), { status: 200, headers: { 'Content-Type': 'application/json' } });
+      }
+      if (url === '/api/profile/reset' && headers.get('Authorization') === `Bearer ${refreshedToken}`) {
+        return new Response(JSON.stringify({
+          ok: true,
+          profile: {
+            uid: 'tg_777',
+            displayName: 'Tester',
+            totalSini: 0,
+            totalRekebots: 0,
+            bestScore: 0,
+            bestDistance: 0,
+            runsCompleted: 0,
+            selectedRunner: 'abebe',
+            unlockedRunners: ['abebe'],
+            completedMissionIds: [],
+            missionStats: { totalDistance: 0, totalSini: 0, totalRekebots: 0, totalPowerups: 0, totalSlides: 0, totalJumps: 0, bestRunScore: 0 },
+            powerUpLevels: { buna_magnet: 0, jebena_boost: 0, teff_shield: 0 },
+            upgrades: { multiplierSiniTier: 0, surpriseBoxCadenceTier: 0 },
+            freeSurpriseBoxes: 0,
+          },
+        }), { status: 200, headers: { 'Content-Type': 'application/json' } });
+      }
+      return new Response(JSON.stringify({ ok: true }), { status: 200, headers: { 'Content-Type': 'application/json' } });
+    }) as typeof fetch;
+
+    const ping = await fetchWithTimeout('/api/ping', { method: 'POST' }, 500);
+    assert.equal(ping.status, 200);
+    assert.equal(calls[0].auth, `Bearer ${initialToken}`);
+    assert.equal(calls[0].creds, 'include');
+    assert.equal(calls[0].xrw, 'BunaBolt');
+    assert.ok(calls[0].initData?.includes('hash='));
+
+    const fresh = await resetProgressProfile('tg_777', 'Tester');
+    assert.equal(fresh.bestScore, 0);
+    assert.equal(fresh.totalSini, 0);
+    assert.equal(fresh.totalRekebots, 0);
+    assert.equal(fresh.runsCompleted, 0);
+    assert.deepEqual(fresh.upgrades, { multiplierSiniTier: 0, surpriseBoxCadenceTier: 0 });
+    assert.deepEqual(calls.slice(1).map((c) => c.url), [
+      '/api/profile/reset',
+      '/api/auth/telegram/verify',
+      '/api/profile/reset',
+    ]);
+    assert.equal(calls[3].auth, `Bearer ${refreshedToken}`);
+  } finally {
+    clearActiveAuthToken();
+    globalThis.fetch = prevFetch;
+    if (prevWindow) Object.defineProperty(globalThis, 'window', prevWindow);
+    else delete (globalThis as { window?: unknown }).window;
+    if (prevStorage) Object.defineProperty(globalThis, 'localStorage', prevStorage);
+    else delete (globalThis as { localStorage?: Storage }).localStorage;
+    if (prevSessionStorage) Object.defineProperty(globalThis, 'sessionStorage', prevSessionStorage);
+    else delete (globalThis as { sessionStorage?: Storage }).sessionStorage;
+  }
+});
+
+test('HMAC signed session tokens survive memory & persisted session loss, reject tampered/expired/revoked tokens with clear reason codes', () => {
+  const user = {
+    uid: 'tg_554433221',
+    telegramId: '554433221',
+    displayName: 'Signed Token Runner',
+    username: 'signed_runner',
+    photoUrl: null,
+  };
+  const signedToken = createSignedSessionToken(user, 60_000);
+  assert.ok(signedToken.startsWith('v1.'));
+  assert.equal(extractBearerToken(`Bearer ${signedToken}`), signedToken);
+
+  try {
+    // Even without calling saveSessionUser (simulating container restart / .data wipe), signed token verifies!
+    const verified = getSessionUserDetailed(signedToken);
+    assert.equal(verified.user?.uid, 'tg_554433221');
+    assert.equal(verified.user?.username, 'signed_runner');
+    assert.equal(verified.user ? verified.via : null, 'signed_token');
+
+    // Tampered signature rejected
+    const tampered = `${signedToken.slice(0, -4)}0000`;
+    const tamperedResult = getSessionUserDetailed(tampered);
+    assert.equal(tamperedResult.user, null);
+    if (!tamperedResult.user) {
+      assert.equal(tamperedResult.reason, 'token_signature_invalid');
+    }
+
+    // Expired signed token rejected
+    const expiredToken = createSignedSessionToken(user, -1000);
+    const expiredResult = getSessionUserDetailed(expiredToken);
+    assert.equal(expiredResult.user, null);
+    if (!expiredResult.user) {
+      assert.equal(expiredResult.reason, 'token_expired');
+    }
+
+    // Missing and malformed tokens report exact reasons
+    const missingResult = getSessionUserDetailed('');
+    assert.equal(missingResult.user, null);
+    if (!missingResult.user) {
+      assert.equal(missingResult.reason, 'missing_token');
+    }
+    const malformedResult = getSessionUserDetailed('v1.not_valid_token');
+    assert.equal(malformedResult.user, null);
+    if (!malformedResult.user) {
+      assert.equal(malformedResult.reason, 'token_malformed');
+    }
+
+    // Revoking via deleteSessionUser invalidates the signed token across memory clears
+    saveSessionUser(signedToken, user);
+    deleteSessionUser(signedToken);
+    const g = globalThis as typeof globalThis & { __oauthSessions?: Map<string, unknown> };
+    g.__oauthSessions?.clear();
+    const revokedResult = getSessionUserDetailed(signedToken);
+    assert.equal(revokedResult.user, null);
+    if (!revokedResult.user) {
+      assert.equal(revokedResult.reason, 'token_revoked');
+    }
+  } finally {
+    deleteSessionUser(signedToken);
+  }
+});
+
+test('resetProgressProfile re-hydrates Bearer token via /api/auth/status after reload when active token is null', async () => {
+  const prevFetch = globalThis.fetch;
+  const prevWindow = Object.getOwnPropertyDescriptor(globalThis, 'window');
+  const prevStorage = Object.getOwnPropertyDescriptor(globalThis, 'localStorage');
+  const prevSessionStorage = Object.getOwnPropertyDescriptor(globalThis, 'sessionStorage');
+
+  const mem = new Map<string, string>();
+  const fakeStorage = {
+    getItem: (k: string) => mem.get(k) ?? null,
+    setItem: (k: string, v: string) => { mem.set(k, v); },
+    removeItem: (k: string) => { mem.delete(k); },
+    clear: () => mem.clear(),
+    key: () => null,
+    get length() { return mem.size; },
+  } as Storage;
+
+  const recoveredToken = `v1.${'c'.repeat(40)}.${'d'.repeat(64)}`;
+  const calls: Array<{ url: string; auth: string | null; initData: string | null }> = [];
+
+  try {
+    clearActiveAuthToken();
+    Object.defineProperty(globalThis, 'localStorage', { value: fakeStorage, configurable: true, writable: true });
+    Object.defineProperty(globalThis, 'sessionStorage', { value: fakeStorage, configurable: true, writable: true });
+    Object.defineProperty(globalThis, 'window', {
+      value: {
+        location: { origin: 'https://example.test' },
+        Telegram: {
+          WebApp: {
+            platform: 'ios',
+            initData: 'auth_date=1700000000&user=%7B%22id%22%3A888%7D&hash=' + '1'.repeat(64),
+            initDataUnsafe: { user: { id: 888, first_name: 'ReloadTester' } },
+          },
+        },
+        dispatchEvent: () => true,
+      },
+      configurable: true,
+      writable: true,
+    });
+
+    globalThis.fetch = (async (input: RequestInfo | URL, init?: RequestInit) => {
+      const url = typeof input === 'string' ? input : input.toString();
+      const headers = new Headers(init?.headers);
+      calls.push({
+        url,
+        auth: headers.get('Authorization'),
+        initData: headers.get('X-Telegram-Init-Data'),
+      });
+      if (url === '/api/auth/status') {
+        return new Response(
+          JSON.stringify({
+            connected: true,
+            user: { uid: 'tg_888', telegramId: '888', displayName: 'ReloadTester', username: 'reload_tester', photoUrl: null },
+            sessionToken: recoveredToken,
+            configured: true,
+          }),
+          { status: 200, headers: { 'Content-Type': 'application/json' } },
+        );
+      }
+      if (url === '/api/profile/reset') {
+        assert.equal(headers.get('Authorization'), `Bearer ${recoveredToken}`);
+        assert.equal(headers.get('X-Requested-With'), 'BunaBolt');
+        return new Response(
+          JSON.stringify({
+            ok: true,
+            profile: {
+              uid: 'tg_888',
+              displayName: 'ReloadTester',
+              totalSini: 0,
+              totalRekebots: 0,
+              bestScore: 0,
+              bestDistance: 0,
+              runsCompleted: 0,
+              selectedRunner: 'abebe',
+              unlockedRunners: ['abebe'],
+              completedMissionIds: [],
+              missionStats: { totalDistance: 0, totalSini: 0, totalRekebots: 0, totalPowerups: 0, totalSlides: 0, totalJumps: 0, bestRunScore: 0 },
+              powerUpLevels: { buna_magnet: 0, jebena_boost: 0, teff_shield: 0 },
+              upgrades: { multiplierSiniTier: 0, surpriseBoxCadenceTier: 0 },
+              freeSurpriseBoxes: 0,
+            },
+          }),
+          { status: 200, headers: { 'Content-Type': 'application/json' } },
+        );
+      }
+      return new Response(JSON.stringify({ ok: false }), { status: 404 });
+    }) as typeof fetch;
+
+    const reset = await resetProgressProfile('tg_888', 'ReloadTester');
+    assert.equal(reset.bestScore, 0);
+    assert.equal(getActiveAuthToken(), recoveredToken);
+    assert.deepEqual(
+      calls.map((c) => c.url),
+      ['/api/auth/status', '/api/profile/reset'],
+    );
+    assert.equal(calls[0].auth, null);
+    assert.equal(calls[1].auth, `Bearer ${recoveredToken}`);
+    assert.ok(calls[1].initData?.includes('hash='));
+  } finally {
+    clearActiveAuthToken();
+    globalThis.fetch = prevFetch;
+    if (prevWindow) Object.defineProperty(globalThis, 'window', prevWindow);
+    else delete (globalThis as { window?: unknown }).window;
+    if (prevStorage) Object.defineProperty(globalThis, 'localStorage', prevStorage);
+    else delete (globalThis as { localStorage?: Storage }).localStorage;
+    if (prevSessionStorage) Object.defineProperty(globalThis, 'sessionStorage', prevSessionStorage);
+    else delete (globalThis as { sessionStorage?: Storage }).sessionStorage;
   }
 });

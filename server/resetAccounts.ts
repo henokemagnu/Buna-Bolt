@@ -7,8 +7,6 @@ interface StoreResetShape {
   users: Record<string, unknown>;
   profiles: Record<string, unknown>;
   leaderboard: Record<string, unknown>;
-  shopOrders: Record<string, unknown>;
-  processedChargeIds: Record<string, unknown>;
   phoneToChat: Record<string, unknown>;
   botChats: Record<string, unknown>;
   telegramPhoneVerifications: Record<string, unknown>;
@@ -28,8 +26,6 @@ function summarizeStore(data: Record<string, unknown> | null): Record<string, nu
     phoneToChat: countKeys('phoneToChat'),
     botChats: countKeys('botChats'),
     processedWebhookUpdates: countKeys('processedWebhookUpdates'),
-    processedChargeIds: countKeys('processedChargeIds'),
-    shopOrders: countKeys('shopOrders'),
     leaderboard: countKeys('leaderboard'),
     profiles: countKeys('profiles'),
     users: countKeys('users'),
@@ -54,8 +50,6 @@ function runReset(): void {
     phoneToChat: {},
     botChats: {},
     processedWebhookUpdates: [],
-    processedChargeIds: {},
-    shopOrders: {},
     leaderboard: {},
     profiles: {},
     users: {},

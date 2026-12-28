@@ -1,4 +1,11 @@
 import crypto from 'node:crypto';
+import {
+  deletePersistedSession,
+  findServerUserByTelegramId,
+  getPersistedSession,
+  isPersistedSessionRevoked,
+  savePersistedSession,
+} from './store.ts';
 
 const STATE_TTL_MS = 10 * 60 * 1000; // 10 minutes
 const MAX_PENDING_STATES = 1000;
@@ -13,6 +20,7 @@ export interface TelegramSessionUser {
   photoUrl: string | null;
   phoneNumber?: string;
   country?: string;
+  language?: string;
 }
 
 export interface PendingStateEntry {
@@ -41,11 +49,46 @@ const globalStore = globalThis as typeof globalThis & {
   __oauthPendingStates?: Map<string, PendingStateEntry>;
   __oauthSessions?: Map<string, SessionEntry>;
   __oauthPendingRegistrations?: Map<string, PendingRegistrationEntry>;
+  __bunaSessionSecret?: string;
 };
 
 const pendingStates = (globalStore.__oauthPendingStates ??= new Map());
 const sessions = (globalStore.__oauthSessions ??= new Map());
 const pendingRegistrations = (globalStore.__oauthPendingRegistrations ??= new Map());
+
+function getSessionSigningKey(): Buffer {
+  const configuredSecret = (
+    process.env['SESSION_SECRET'] ||
+    process.env['TELEGRAM_BOT_TOKEN'] ||
+    process.env['BOT_TOKEN'] ||
+    ''
+  ).trim();
+  const baseSecret =
+    configuredSecret ||
+    (globalStore.__bunaSessionSecret ??= crypto.randomBytes(32).toString('hex'));
+  return crypto
+    .createHash('sha256')
+    .update(`buna-bolt-session-v1:${baseSecret}`, 'utf8')
+    .digest();
+}
+
+export type SessionLookupReason =
+  | 'missing_token'
+  | 'token_malformed'
+  | 'token_signature_invalid'
+  | 'token_expired'
+  | 'token_revoked'
+  | 'token_unknown';
+
+export type SessionLookupResult =
+  | {
+      user: TelegramSessionUser;
+      via: 'session_store' | 'signed_token';
+    }
+  | {
+      user: null;
+      reason: SessionLookupReason;
+    };
 
 export const STATE_COOKIE_NAME = 'oauth_state_nonce';
 export const SESSION_COOKIE_NAME = 'oauth_session';
@@ -297,7 +340,153 @@ export function deletePendingRegistration(token: string | undefined): void {
   }
 }
 
+export function extractBearerToken(authHeader: unknown): string | undefined {
+  const raw = Array.isArray(authHeader) ? authHeader[0] : authHeader;
+  if (typeof raw !== 'string') return undefined;
+  const trimmed = raw.trim();
+  const match = /^Bearer\s+([^\s]+)$/i.exec(trimmed);
+  if (!match || !match[1]) return undefined;
+  const token = match[1].trim();
+  return token.length >= 16 && token.length <= 2048 ? token : undefined;
+}
+
+export function createSignedSessionToken(
+  user: TelegramSessionUser,
+  ttlMs = SESSION_TTL_MS,
+): string {
+  const safeTtl = Number.isFinite(ttlMs) ? Math.floor(ttlMs) : SESSION_TTL_MS;
+  const payload = {
+    v: 1,
+    exp: Date.now() + safeTtl,
+    jti: crypto.randomBytes(8).toString('hex'),
+    user: {
+      uid: user.uid,
+      telegramId: user.telegramId,
+      displayName: user.displayName,
+      username: user.username,
+      photoUrl: user.photoUrl,
+      ...(user.phoneNumber ? { phoneNumber: user.phoneNumber } : {}),
+      ...(user.country ? { country: user.country } : {}),
+      ...(user.language ? { language: user.language } : {}),
+    },
+  };
+  const encoded = toBase64Url(Buffer.from(JSON.stringify(payload), 'utf8'));
+  const signingInput = `v1.${encoded}`;
+  const sigHex = crypto
+    .createHmac('sha256', getSessionSigningKey())
+    .update(signingInput, 'utf8')
+    .digest('hex');
+  return `${signingInput}.${sigHex}`;
+}
+
+function decodeBase64UrlToString(segment: string): string {
+  const normalized = segment.replace(/-/g, '+').replace(/_/g, '/');
+  const padded = normalized + '='.repeat((4 - (normalized.length % 4)) % 4);
+  return Buffer.from(padded, 'base64').toString('utf8');
+}
+
+function verifySignedSessionToken(
+  rawToken: string,
+):
+  | { user: TelegramSessionUser; exp: number }
+  | { user: null; reason: Exclude<SessionLookupReason, 'missing_token' | 'token_unknown'> } {
+  const parts = rawToken.split('.');
+  if (parts.length !== 3 || parts[0] !== 'v1' || !parts[1] || !parts[2]) {
+    return { user: null, reason: 'token_malformed' };
+  }
+  const [, encoded, sigHex] = parts;
+  if (!/^[0-9a-f]{64}$/i.test(sigHex)) {
+    return { user: null, reason: 'token_malformed' };
+  }
+
+  const expectedSigHex = crypto
+    .createHmac('sha256', getSessionSigningKey())
+    .update(`v1.${encoded}`, 'utf8')
+    .digest('hex');
+  const actualBuf = Buffer.from(sigHex.toLowerCase(), 'utf8');
+  const expectedBuf = Buffer.from(expectedSigHex, 'utf8');
+  if (
+    actualBuf.length !== expectedBuf.length ||
+    !crypto.timingSafeEqual(actualBuf, expectedBuf)
+  ) {
+    return { user: null, reason: 'token_signature_invalid' };
+  }
+
+  if (isPersistedSessionRevoked(rawToken)) {
+    return { user: null, reason: 'token_revoked' };
+  }
+
+  let parsed: {
+    v?: unknown;
+    exp?: unknown;
+    user?: Partial<TelegramSessionUser>;
+  };
+  try {
+    parsed = JSON.parse(decodeBase64UrlToString(encoded)) as {
+      v?: unknown;
+      exp?: unknown;
+      user?: Partial<TelegramSessionUser>;
+    };
+  } catch {
+    return { user: null, reason: 'token_malformed' };
+  }
+
+  if (
+    parsed.v !== 1 ||
+    typeof parsed.exp !== 'number' ||
+    !Number.isFinite(parsed.exp) ||
+    !parsed.user ||
+    typeof parsed.user.uid !== 'string' ||
+    !parsed.user.uid.trim() ||
+    typeof parsed.user.telegramId !== 'string' ||
+    !parsed.user.telegramId.trim()
+  ) {
+    return { user: null, reason: 'token_malformed' };
+  }
+
+  if (parsed.exp <= Date.now()) {
+    return { user: null, reason: 'token_expired' };
+  }
+
+  const tgId = parsed.user.telegramId.trim();
+  const persistedUser = findServerUserByTelegramId(tgId);
+  const resolvedUser: TelegramSessionUser = persistedUser
+    ? {
+        uid: persistedUser.uid,
+        telegramId: persistedUser.telegramId,
+        displayName: persistedUser.displayName,
+        username: persistedUser.username,
+        photoUrl: persistedUser.photoUrl,
+        ...(persistedUser.phoneNumber ? { phoneNumber: persistedUser.phoneNumber } : {}),
+        ...(persistedUser.country ? { country: persistedUser.country } : {}),
+        ...(persistedUser.language ? { language: persistedUser.language } : {}),
+      }
+    : {
+        uid: parsed.user.uid.trim(),
+        telegramId: tgId,
+        displayName:
+          typeof parsed.user.displayName === 'string' && parsed.user.displayName.trim()
+            ? parsed.user.displayName.trim()
+            : 'Runner',
+        username: typeof parsed.user.username === 'string' ? parsed.user.username : null,
+        photoUrl: typeof parsed.user.photoUrl === 'string' ? parsed.user.photoUrl : null,
+        ...(typeof parsed.user.phoneNumber === 'string' && parsed.user.phoneNumber
+          ? { phoneNumber: parsed.user.phoneNumber }
+          : {}),
+        ...(typeof parsed.user.country === 'string' && parsed.user.country
+          ? { country: parsed.user.country }
+          : {}),
+        ...(typeof parsed.user.language === 'string' && parsed.user.language
+          ? { language: parsed.user.language }
+          : {}),
+      };
+
+  return { user: resolvedUser, exp: parsed.exp };
+}
+
 export function saveSessionUser(sessionId: string, user: TelegramSessionUser): void {
+  const cleanId = typeof sessionId === 'string' ? sessionId.trim() : '';
+  if (!cleanId) return;
   const now = Date.now();
   for (const [key, entry] of sessions.entries()) {
     if (entry.expiresAt <= now) sessions.delete(key);
@@ -307,22 +496,57 @@ export function saveSessionUser(sessionId: string, user: TelegramSessionUser): v
     if (!oldestKey) break;
     sessions.delete(oldestKey);
   }
-  sessions.set(sessionId, { user, expiresAt: now + SESSION_TTL_MS });
+  sessions.set(cleanId, { user, expiresAt: now + SESSION_TTL_MS });
+  savePersistedSession(cleanId, user, SESSION_TTL_MS);
+}
+
+export function getSessionUserDetailed(sessionId: string | undefined): SessionLookupResult {
+  const cleanId = typeof sessionId === 'string' ? sessionId.trim() : '';
+  if (!cleanId) {
+    return { user: null, reason: 'missing_token' };
+  }
+  if (isPersistedSessionRevoked(cleanId)) {
+    sessions.delete(cleanId);
+    return { user: null, reason: 'token_revoked' };
+  }
+
+  const entry = sessions.get(cleanId);
+  if (entry) {
+    if (entry.expiresAt <= Date.now()) {
+      sessions.delete(cleanId);
+      deletePersistedSession(cleanId);
+      return { user: null, reason: 'token_expired' };
+    }
+    return { user: entry.user, via: 'session_store' };
+  }
+
+  const persisted = getPersistedSession(cleanId);
+  if (persisted) {
+    sessions.set(cleanId, { user: persisted, expiresAt: Date.now() + SESSION_TTL_MS });
+    return { user: persisted, via: 'session_store' };
+  }
+
+  if (cleanId.startsWith('v1.')) {
+    const signed = verifySignedSessionToken(cleanId);
+    if (signed.user) {
+      sessions.set(cleanId, { user: signed.user, expiresAt: signed.exp });
+      return { user: signed.user, via: 'signed_token' };
+    }
+    return { user: null, reason: signed.reason };
+  }
+
+  return { user: null, reason: 'token_unknown' };
 }
 
 export function getSessionUser(sessionId: string | undefined): TelegramSessionUser | null {
-  if (!sessionId) return null;
-  const entry = sessions.get(sessionId);
-  if (!entry) return null;
-  if (entry.expiresAt <= Date.now()) {
-    sessions.delete(sessionId);
-    return null;
-  }
-  return entry.user;
+  return getSessionUserDetailed(sessionId).user;
 }
 
 export function deleteSessionUser(sessionId: string | undefined): void {
-  if (sessionId) sessions.delete(sessionId);
+  const cleanId = typeof sessionId === 'string' ? sessionId.trim() : '';
+  if (!cleanId) return;
+  sessions.delete(cleanId);
+  deletePersistedSession(cleanId);
 }
 
 export function renderOAuthCallbackHtml(

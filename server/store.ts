@@ -32,21 +32,6 @@ import {
 const VALID_RUNNERS: RunnerId[] = ['abebe', 'selam', 'dawit'];
 const STORE_PATH = path.resolve('.data/buna-bolt-store.json');
 
-export interface ShopOrder {
-  orderId: string;
-  uid: string;
-  packageId: string;
-  currency: 'XTR';
-  starsAmount: number;
-  grantType: 'sini' | 'rekebot';
-  grantAmount: number;
-  status: 'pending' | 'paid' | 'failed';
-  invoiceUrl?: string;
-  telegramChargeId?: string;
-  createdAtMs: number;
-  paidAtMs?: number;
-}
-
 export interface BunaBoltUserRecord {
   uid: string;
   telegramId: string;
@@ -205,16 +190,33 @@ export interface TelegramPhoneVerificationRecord {
   updatedAt: string;
 }
 
+export interface PersistedSessionUser {
+  uid: string;
+  telegramId: string;
+  displayName: string;
+  username: string | null;
+  photoUrl: string | null;
+  phoneNumber?: string;
+  country?: string;
+  language?: string;
+}
+
+export interface PersistedSessionRecord {
+  user: PersistedSessionUser;
+  expiresAt: number;
+  createdAt: string;
+}
+
 interface StoreData {
   users?: Record<string, BunaBoltUserRecord>;
   profiles: Record<string, PlayerProfile>;
   leaderboard: Record<string, LeaderboardEntry & { updatedAtMs: number; lastRunId?: string }>;
-  shopOrders?: Record<string, ShopOrder>;
-  processedChargeIds?: Record<string, string>;
   phoneToChat?: Record<string, PhoneToChatRecord>;
   botChats?: Record<string, BotChatRecord>;
   telegramPhoneVerifications?: Record<string, TelegramPhoneVerificationRecord>;
   processedWebhookUpdates?: number[];
+  sessions?: Record<string, PersistedSessionRecord>;
+  revokedSessionHashes?: string[];
 }
 
 const globalStore = globalThis as typeof globalThis & {
@@ -333,11 +335,6 @@ function getStore(): StoreData {
           users: parsed.users && typeof parsed.users === 'object' ? parsed.users : {},
           profiles: parsed.profiles && typeof parsed.profiles === 'object' ? parsed.profiles : {},
           leaderboard: parsed.leaderboard && typeof parsed.leaderboard === 'object' ? parsed.leaderboard : {},
-          shopOrders: parsed.shopOrders && typeof parsed.shopOrders === 'object' ? parsed.shopOrders : {},
-          processedChargeIds:
-            parsed.processedChargeIds && typeof parsed.processedChargeIds === 'object'
-              ? parsed.processedChargeIds
-              : {},
           phoneToChat:
             parsed.phoneToChat && typeof parsed.phoneToChat === 'object'
               ? parsed.phoneToChat
@@ -351,18 +348,25 @@ function getStore(): StoreData {
           processedWebhookUpdates: Array.isArray(parsed.processedWebhookUpdates)
             ? parsed.processedWebhookUpdates.filter((id): id is number => typeof id === 'number' && Number.isFinite(id)).slice(-500)
             : [],
+          sessions:
+            parsed.sessions && typeof parsed.sessions === 'object' && !Array.isArray(parsed.sessions)
+              ? parsed.sessions
+              : {},
+          revokedSessionHashes: Array.isArray(parsed.revokedSessionHashes)
+            ? parsed.revokedSessionHashes.filter((h): h is string => typeof h === 'string' && h.length > 0).slice(-5000)
+            : [],
         };
       } else {
         globalStore.__bunaBoltStore = {
           users: {},
           profiles: {},
           leaderboard: {},
-          shopOrders: {},
-          processedChargeIds: {},
           phoneToChat: {},
           botChats: {},
           telegramPhoneVerifications: {},
           processedWebhookUpdates: [],
+          sessions: {},
+          revokedSessionHashes: [],
         };
       }
     } catch {
@@ -370,12 +374,12 @@ function getStore(): StoreData {
         users: {},
         profiles: {},
         leaderboard: {},
-        shopOrders: {},
-        processedChargeIds: {},
         phoneToChat: {},
         botChats: {},
         telegramPhoneVerifications: {},
         processedWebhookUpdates: [],
+        sessions: {},
+        revokedSessionHashes: [],
       };
     }
   }
@@ -383,21 +387,129 @@ function getStore(): StoreData {
     users: {},
     profiles: {},
     leaderboard: {},
-    shopOrders: {},
-    processedChargeIds: {},
     phoneToChat: {},
     botChats: {},
     telegramPhoneVerifications: {},
     processedWebhookUpdates: [],
+    sessions: {},
+    revokedSessionHashes: [],
   });
   store.users ??= {};
-  store.shopOrders ??= {};
-  store.processedChargeIds ??= {};
   store.phoneToChat ??= {};
   store.botChats ??= {};
   store.telegramPhoneVerifications ??= {};
   store.processedWebhookUpdates ??= [];
+  store.sessions ??= {};
+  store.revokedSessionHashes ??= [];
   return store;
+}
+
+const MAX_PERSISTED_SESSIONS = 5000;
+
+function hashSessionToken(rawToken: string): string {
+  return crypto.createHash('sha256').update(rawToken, 'utf8').digest('hex');
+}
+
+export function savePersistedSession(
+  rawToken: string,
+  user: PersistedSessionUser,
+  ttlMs = 7 * 24 * 60 * 60 * 1000,
+): void {
+  if (typeof rawToken !== 'string' || !rawToken.trim()) return;
+  const now = Date.now();
+  const store = getStore();
+  const sessions = (store.sessions ??= {});
+  for (const [key, entry] of Object.entries(sessions)) {
+    if (!entry || typeof entry.expiresAt !== 'number' || entry.expiresAt <= now) {
+      delete sessions[key];
+    }
+  }
+  const keys = Object.keys(sessions);
+  if (keys.length >= MAX_PERSISTED_SESSIONS) {
+    keys.sort((a, b) => (sessions[a]?.expiresAt ?? 0) - (sessions[b]?.expiresAt ?? 0));
+    const excess = keys.length - MAX_PERSISTED_SESSIONS + 1;
+    for (let i = 0; i < excess; i += 1) {
+      const k = keys[i];
+      if (k) delete sessions[k];
+    }
+  }
+  const tokenHash = hashSessionToken(rawToken.trim());
+  sessions[tokenHash] = {
+    user: { ...user },
+    expiresAt: now + ttlMs,
+    createdAt: new Date(now).toISOString(),
+  };
+  persistStore();
+}
+
+export function getPersistedSession(rawToken: string | undefined): PersistedSessionUser | null {
+  if (typeof rawToken !== 'string' || !rawToken.trim()) return null;
+  const store = getStore();
+  const sessions = store.sessions;
+  if (!sessions) return null;
+  const tokenHash = hashSessionToken(rawToken.trim());
+  const entry = sessions[tokenHash];
+  if (!entry || !entry.user) return null;
+  if (typeof entry.expiresAt !== 'number' || entry.expiresAt <= Date.now()) {
+    delete sessions[tokenHash];
+    persistStore();
+    return null;
+  }
+  return { ...entry.user };
+}
+
+export function isPersistedSessionRevoked(rawToken: string | undefined): boolean {
+  if (typeof rawToken !== 'string' || !rawToken.trim()) return false;
+  const store = getStore();
+  const revoked = store.revokedSessionHashes;
+  if (!revoked || revoked.length === 0) return false;
+  const tokenHash = hashSessionToken(rawToken.trim());
+  return revoked.includes(tokenHash);
+}
+
+function recordRevokedSessionTokenHash(tokenHash: string): void {
+  const store = getStore();
+  const revoked = (store.revokedSessionHashes ??= []);
+  if (!revoked.includes(tokenHash)) {
+    revoked.push(tokenHash);
+    if (revoked.length > 5000) {
+      revoked.splice(0, revoked.length - 5000);
+    }
+  }
+}
+
+export function deletePersistedSession(rawToken: string | undefined): void {
+  if (typeof rawToken !== 'string' || !rawToken.trim()) return;
+  const store = getStore();
+  const sessions = store.sessions;
+  const tokenHash = hashSessionToken(rawToken.trim());
+  if (sessions && Object.prototype.hasOwnProperty.call(sessions, tokenHash)) {
+    delete sessions[tokenHash];
+  }
+  recordRevokedSessionTokenHash(tokenHash);
+  persistStore();
+}
+
+export function deletePersistedSessionsForUser(telegramId: string, uid?: string): void {
+  const cleanTgId = String(telegramId ?? '').trim();
+  const cleanUid = String(uid ?? '').trim();
+  const store = getStore();
+  const sessions = store.sessions;
+  if (!sessions) return;
+  let mutated = false;
+  for (const [tokenHash, entry] of Object.entries(sessions)) {
+    if (
+      (cleanTgId && entry?.user?.telegramId === cleanTgId) ||
+      (cleanUid && entry?.user?.uid === cleanUid)
+    ) {
+      delete sessions[tokenHash];
+      recordRevokedSessionTokenHash(tokenHash);
+      mutated = true;
+    }
+  }
+  if (mutated) {
+    persistStore();
+  }
 }
 
 function persistStore(throwOnError = false): void {
@@ -1166,6 +1278,18 @@ export function deleteServerAccountCompletely(telegramId: string, uid?: string):
     mutated = true;
   }
 
+  if (store.sessions) {
+    for (const [tokenHash, entry] of Object.entries(store.sessions)) {
+      if (
+        (cleanTgId && entry?.user?.telegramId === cleanTgId) ||
+        (cleanUid && entry?.user?.uid === cleanUid)
+      ) {
+        delete store.sessions[tokenHash];
+        mutated = true;
+      }
+    }
+  }
+
   if (mutated) {
     persistStore();
   }
@@ -1439,110 +1563,3 @@ export function listServerLeaderboard(
     .slice(0, limitCount);
 }
 
-export function createShopOrder(params: {
-  orderId: string;
-  uid: string;
-  packageId: string;
-  starsAmount: number;
-  grantType: 'sini' | 'rekebot';
-  grantAmount: number;
-  invoiceUrl?: string;
-}): ShopOrder {
-  const store = getStore();
-  const order: ShopOrder = {
-    orderId: params.orderId,
-    uid: params.uid,
-    packageId: params.packageId,
-    currency: 'XTR',
-    starsAmount: toInt(params.starsAmount, 0),
-    grantType: params.grantType,
-    grantAmount: toInt(params.grantAmount, 0),
-    status: 'pending',
-    invoiceUrl: params.invoiceUrl,
-    createdAtMs: Date.now(),
-  };
-  store.shopOrders![order.orderId] = order;
-  persistStore();
-  return order;
-}
-
-export function setShopOrderInvoiceUrl(orderId: string, invoiceUrl: string): ShopOrder | null {
-  const store = getStore();
-  const order = store.shopOrders![orderId];
-  if (!order) return null;
-  order.invoiceUrl = invoiceUrl;
-  persistStore();
-  return order;
-}
-
-export function markShopOrderFailed(orderId: string): void {
-  const store = getStore();
-  const order = store.shopOrders![orderId];
-  if (!order || order.status === 'paid') return;
-  order.status = 'failed';
-  persistStore();
-}
-
-export function getShopOrder(orderId: string): ShopOrder | null {
-  const store = getStore();
-  return store.shopOrders![orderId] ?? null;
-}
-
-/**
- * Idempotently fulfills a paid Telegram Stars order and credits the buyer's server profile.
- * Replays using the same telegramChargeId or already-paid orderId never double-credit.
- */
-export function fulfillShopOrder(params: {
-  orderId: string;
-  telegramChargeId: string;
-  currency: string;
-  totalAmount: number;
-}): { ok: boolean; alreadyProcessed?: boolean; order?: ShopOrder; profile?: PlayerProfile; reason?: string } {
-  const store = getStore();
-  const chargeId = params.telegramChargeId.trim();
-  if (!chargeId) {
-    return { ok: false, reason: 'Missing telegram_payment_charge_id' };
-  }
-
-  const existingOrderId = store.processedChargeIds![chargeId];
-  if (existingOrderId) {
-    const existingOrder = store.shopOrders![existingOrderId];
-    const existingProfile = existingOrder ? store.profiles[existingOrder.uid] : undefined;
-    return { ok: true, alreadyProcessed: true, order: existingOrder, profile: existingProfile };
-  }
-
-  const order = store.shopOrders![params.orderId];
-  if (!order) {
-    return { ok: false, reason: 'Order not found' };
-  }
-  if (order.status === 'paid') {
-    return {
-      ok: true,
-      alreadyProcessed: true,
-      order,
-      profile: store.profiles[order.uid],
-    };
-  }
-  if (params.currency !== 'XTR' || params.totalAmount !== order.starsAmount) {
-    return { ok: false, reason: 'Payment currency or amount mismatch' };
-  }
-
-  const currentProfile = getOrInitServerProfile(order.uid, 'Telegram Runner');
-  const updatedProfile: PlayerProfile =
-    order.grantType === 'sini'
-      ? { ...currentProfile, totalSini: currentProfile.totalSini + order.grantAmount }
-      : { ...currentProfile, totalRekebots: currentProfile.totalRekebots + order.grantAmount };
-
-  store.profiles[order.uid] = sanitizeServerProfile(
-    order.uid,
-    currentProfile.displayName,
-    updatedProfile,
-  );
-  order.status = 'paid';
-  order.telegramChargeId = chargeId;
-  order.paidAtMs = Date.now();
-  store.processedChargeIds![chargeId] = order.orderId;
-  persistStore();
-
-  return { ok: true, order, profile: store.profiles[order.uid] };
-}

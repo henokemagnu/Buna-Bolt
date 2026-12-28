@@ -1,5 +1,5 @@
 import React, { useEffect, useState } from 'react';
-import { Award, Play, Settings, Star, Trophy, User, Volume2, VolumeX } from 'lucide-react';
+import { Award, Play, Settings, Trophy, User, Volume2, VolumeX } from 'lucide-react';
 import { getMultiplierForCompletedMissions } from '../game/missions';
 import type { PlayerProfile } from '../game/types';
 import { DEFAULT_PROFILE_ICON_URL } from '../services/profileHelpers';
@@ -15,7 +15,6 @@ interface TitleOverlayProps {
   muted: boolean;
   onStart: () => void;
   onOpenMe: () => void;
-  onOpenShop: () => void;
   onOpenMissions: () => void;
   onOpenLeaderboard: () => void;
   onOpenAudio: () => void;
@@ -33,7 +32,6 @@ export function TitleOverlay({
   muted,
   onStart,
   onOpenMe,
-  onOpenShop,
   onOpenMissions,
   onOpenLeaderboard,
   onOpenAudio,
@@ -148,10 +146,10 @@ export function TitleOverlay({
             </div>
           </div>
 
-          {/* Secondary strip: Multiplier beneath Sini (start) & Buy beneath High Score (end) */}
+          {/* Secondary strip: Multiplier aligned left beneath Sini */}
           <div
             dir={languageMeta.dir}
-            className="w-full flex items-start justify-between gap-2"
+            className="w-full flex items-start justify-start"
           >
             <div
               data-testid="lobby-multiplier-box"
@@ -165,20 +163,6 @@ export function TitleOverlay({
                 x{multiplier}
               </span>
             </div>
-
-            <button
-              type="button"
-              data-testid="lobby-buy-btn"
-              aria-label={t.buy}
-              dir={languageMeta.dir}
-              onClick={onOpenShop}
-              className="pointer-events-auto box-border m-0 ms-auto w-[42px] h-[56px] aspect-[3/4] flex flex-col items-center justify-center gap-1 bg-gradient-to-b from-[#d97706] via-[#f59e0b] to-[#fbbf24] hover:from-[#b45309] hover:to-[#f59e0b] active:scale-[0.97] border border-[#fef08a] rounded-lg px-0.5 text-[#231208] shadow-[0_2px_0_#78350f] cursor-pointer shrink-0"
-            >
-              <Star className="w-4 h-4 fill-[#231208] text-[#231208] shrink-0" />
-              <span className="font-laser uppercase font-normal text-[10.5px] leading-none text-center break-words">
-                {t.buy}
-              </span>
-            </button>
           </div>
         </div>
       </div>

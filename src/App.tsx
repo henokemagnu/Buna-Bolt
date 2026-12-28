@@ -16,7 +16,10 @@ import {
   type PendingTelegramRegistration,
   type TelegramUser,
 } from './services/telegramAuth';
-import { TELEGRAM_BOT_REQUIRED_EVENT } from './services/network';
+import {
+  clearActiveAuthToken,
+  TELEGRAM_BOT_REQUIRED_EVENT,
+} from './services/network';
 import {
   clearLocalSession,
   getLocalSession,
@@ -77,7 +80,6 @@ import { HudOverlay, type MissionToastItem } from './components/HudOverlay';
 import { LanguageProvider, useLanguage } from './components/LanguageContext';
 import { LoadingScreen } from './components/LoadingScreen';
 import { StudioIntro } from './components/StudioIntro';
-import type { ShopCurrencyKind } from './game/shop';
 import type { ProfileUpdatePayload } from './components/Modals';
 import { TelegramOnlyGate } from './components/TelegramOnlyGate';
 import { TitleOverlay } from './components/TitleOverlay';
@@ -108,9 +110,6 @@ const ProfileModal = React.lazy(() =>
 );
 const TelegramAuthNoticeModal = React.lazy(() =>
   import('./components/Modals').then((m) => ({ default: m.TelegramAuthNoticeModal })),
-);
-const ShopModal = React.lazy(() =>
-  import('./components/ShopModal').then((m) => ({ default: m.ShopModal })),
 );
 const OnboardingAuthModal = React.lazy(() =>
   import('./components/OnboardingAuthModal').then((m) => ({ default: m.OnboardingAuthModal })),
@@ -177,8 +176,7 @@ function BunaBoltApp() {
     audioManager.getMusicStatus(),
   );
 
-  const [openModal, setOpenModal] = useState<'me' | 'shop' | 'missions' | 'leaderboard' | 'audio' | 'profile' | null>(null);
-  const [shopInitialTab, setShopInitialTab] = useState<ShopCurrencyKind>('sini');
+  const [openModal, setOpenModal] = useState<'me' | 'missions' | 'leaderboard' | 'audio' | 'profile' | null>(null);
   const [newlyCompletedMissions, setNewlyCompletedMissions] = useState<MissionDefinition[]>([]);
   const [lastSetBonusRekebots, setLastSetBonusRekebots] = useState(0);
   const [activeMissionToast, setActiveMissionToast] = useState<MissionToastItem | null>(null);
@@ -268,7 +266,6 @@ function BunaBoltApp() {
     };
     const preload = () => {
       void import('./components/Modals');
-      void import('./components/ShopModal');
       void import('./components/OnboardingAuthModal');
     };
     if (typeof win.requestIdleCallback === 'function') {
@@ -810,6 +807,7 @@ function BunaBoltApp() {
     if (isInsideTelegramMiniApp()) {
       setMiniAppSignedOutThisSession(true);
     }
+    clearActiveAuthToken();
     clearLocalSession();
     const freshProfile = clearAllLocalProgressAndCaches();
     clearSubmittedRunIdsCache();
@@ -835,6 +833,7 @@ function BunaBoltApp() {
       setMiniAppSignedOutThisSession(true);
     }
     // Only clear active session and cached progress; never remove buna_bolt_users, language, or music volume.
+    clearActiveAuthToken();
     clearLocalSession();
     const freshProfile = clearAllLocalProgressAndCaches();
     clearSubmittedRunIdsCache();
@@ -965,6 +964,7 @@ function BunaBoltApp() {
     } catch {
       // Proceed with local account, session, and saved progress cleanup even if server cookie already expired
     }
+    clearActiveAuthToken();
 
     permanentlyDeleteLocalAccount({
       telegramId: targetTelegramId,
@@ -1130,7 +1130,7 @@ function BunaBoltApp() {
 
   const handleResetProgress = useCallback(async () => {
     const user = telegramUserRef.current;
-    const session = activeSessionRef.current;
+    const session = activeSessionRef.current ?? getLocalSession();
     const resolvedUid = user?.uid || session?.uid || profileRef.current.uid;
     const resolvedDisplayName =
       user?.displayName || session?.name || session?.displayName || profileRef.current.displayName;
@@ -1377,11 +1377,6 @@ function BunaBoltApp() {
             worldRef.current?.setWardrobePreview(true, profileRef.current.selectedRunner);
             setOpenModal('me');
           }}
-          onOpenShop={() => {
-            audioManager.playMenuClick();
-            setShopInitialTab('sini');
-            setOpenModal('shop');
-          }}
           onOpenMissions={() => {
             audioManager.playMenuClick();
             setOpenModal('missions');
@@ -1468,29 +1463,10 @@ function BunaBoltApp() {
             onPurchaseUpgrade={handlePurchaseUpgrade}
             onPurchaseSurpriseBox={handlePurchaseSurpriseBox}
             onOpenFreeSurpriseBox={handleOpenFreeSurpriseBox}
-            onOpenShop={(currency) => {
-              worldRef.current?.setWardrobePreview(false, profileRef.current.selectedRunner);
-              setShopInitialTab(currency);
-              setOpenModal('shop');
-            }}
             onClose={() => {
               worldRef.current?.setWardrobePreview(false, profileRef.current.selectedRunner);
               setOpenModal(null);
             }}
-          />
-        )}
-
-        {openModal === 'shop' && (
-          <ShopModal
-            profile={profile}
-            initialTab={shopInitialTab}
-            isSignedIn={Boolean(telegramUser)}
-            onSignIn={handleSignIn}
-            onProfileUpdated={(updated) => {
-              const saved = saveLocalProfile(updated);
-              setProfile(saved);
-            }}
-            onClose={() => setOpenModal(null)}
           />
         )}
 

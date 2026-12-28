@@ -17,6 +17,21 @@ function isInternalApiRequest(input: RequestInfo | URL): boolean {
   return false;
 }
 
+let activeAuthTokenMemory: string | null = null;
+
+export function setActiveAuthToken(token: string | null | undefined): void {
+  const clean = typeof token === 'string' ? token.trim() : '';
+  activeAuthTokenMemory = clean.length >= 16 && clean.length <= 2048 ? clean : null;
+}
+
+export function getActiveAuthToken(): string | null {
+  return activeAuthTokenMemory;
+}
+
+export function clearActiveAuthToken(): void {
+  activeAuthTokenMemory = null;
+}
+
 function readWindowTelegramInitData(): string {
   if (typeof window === 'undefined') return '';
   const win = window as unknown as {
@@ -31,15 +46,34 @@ function buildApiInit(input: RequestInfo | URL, fetchInit: RequestInit): Request
     return fetchInit;
   }
   const initData = readWindowTelegramInitData();
-  if (!initData) {
-    return fetchInit;
-  }
+  const method = (fetchInit.method || 'GET').toUpperCase();
   const headers = new Headers(fetchInit.headers);
-  if (!headers.has('X-Telegram-Init-Data')) {
+  if (initData && !headers.has('X-Telegram-Init-Data')) {
     headers.set('X-Telegram-Init-Data', initData);
+  }
+  if (activeAuthTokenMemory && !headers.has('Authorization')) {
+    headers.set('Authorization', `Bearer ${activeAuthTokenMemory}`);
+  }
+  let signedOutFlag = false;
+  try {
+    signedOutFlag =
+      typeof sessionStorage !== 'undefined' &&
+      sessionStorage.getItem('buna_bolt_tg_signed_out') === '1';
+  } catch {
+    signedOutFlag = false;
+  }
+  if (signedOutFlag && !headers.has('X-Buna-Signed-Out')) {
+    headers.set('X-Buna-Signed-Out', '1');
+  }
+  if (
+    (method === 'POST' || method === 'PUT' || method === 'PATCH' || method === 'DELETE') &&
+    !headers.has('X-Requested-With')
+  ) {
+    headers.set('X-Requested-With', 'BunaBolt');
   }
   return {
     ...fetchInit,
+    credentials: fetchInit.credentials ?? 'include',
     headers,
   };
 }

@@ -21,7 +21,6 @@ import {
   Save,
   Settings,
   Sparkles,
-  Star,
   Trash2,
   Trophy,
   Upload,
@@ -48,7 +47,6 @@ import {
   SURPRISE_BOX_COST_SINI,
   UPGRADE_MAX_TIER,
 } from '../game/rules';
-import type { ShopCurrencyKind } from '../game/shop';
 import { ResetProgressError, type UpgradeTrackKey } from '../services/progression';
 import {
   RUNNER_CHARACTERS,
@@ -1270,7 +1268,6 @@ interface MeModalProps {
   onPurchaseUpgrade: (key: UpgradeTrackKey) => void;
   onPurchaseSurpriseBox: () => SurpriseBoxReward | null;
   onOpenFreeSurpriseBox: () => SurpriseBoxReward | null;
-  onOpenShop: (currency: ShopCurrencyKind) => void;
   onClose: () => void;
 }
 
@@ -1309,7 +1306,7 @@ type PurchasePromptTarget =
 
 interface PurchasePromptState {
   mode: 'confirm' | 'insufficient';
-  currency: ShopCurrencyKind;
+  currency: 'sini' | 'rekebot';
   cost: number;
   currentBalance: number;
   missing: number;
@@ -1401,7 +1398,6 @@ export function MeModal({
   onPurchaseUpgrade,
   onPurchaseSurpriseBox,
   onOpenFreeSurpriseBox,
-  onOpenShop,
   onClose,
 }: MeModalProps) {
   const { t, languageMeta } = useLanguage();
@@ -2421,15 +2417,6 @@ export function MeModal({
           closePrompt();
         };
 
-        const handleRedirectToShop = () => {
-          audioManager.playMenuClick();
-          const targetCurrency = purchasePrompt.currency;
-          clearPromptTimer();
-          setPurchasePrompt(null);
-          setPromptClosing(false);
-          onOpenShop(targetCurrency);
-        };
-
         const handleCancel = () => {
           audioManager.playMenuClick();
           closePrompt();
@@ -2585,7 +2572,7 @@ export function MeModal({
 
               {/* Action Buttons */}
               <div className="flex gap-2">
-                {isConfirm ? (
+                {isConfirm && (
                   <button
                     type="button"
                     data-testid="confirm-purchase-btn"
@@ -2593,16 +2580,6 @@ export function MeModal({
                     className="flex-1 py-2.5 px-3 rounded-xl bg-[#15803d] hover:bg-[#16a34a] active:scale-[0.98] border border-[#4ade80]/60 text-white text-xs font-extrabold cursor-pointer shadow-md"
                   >
                     {t.confirmPurchase}
-                  </button>
-                ) : (
-                  <button
-                    type="button"
-                    data-testid="insufficient-buy-btn"
-                    onClick={handleRedirectToShop}
-                    className="flex-1 py-2.5 px-3 rounded-xl bg-gradient-to-r from-[#0284c7] to-[#0ea5e9] hover:from-[#0369a1] hover:to-[#0284c7] active:scale-[0.98] border border-[#7dd3fc]/70 text-white text-xs font-extrabold flex items-center justify-center gap-1.5 cursor-pointer shadow-md"
-                  >
-                    <Star className="w-3.5 h-3.5 fill-[#fde047] text-[#fde047] shrink-0" />
-                    <span>{t.buy}</span>
                   </button>
                 )}
 
@@ -2612,7 +2589,7 @@ export function MeModal({
                   onClick={handleCancel}
                   className="flex-1 py-2.5 px-3 rounded-xl bg-[#1a0d05] hover:bg-[#381d0e] active:scale-[0.98] border border-[#78350f] text-[#fde68a] text-xs font-bold cursor-pointer"
                 >
-                  {t.cancel}
+                  {isConfirm ? t.cancel : t.close}
                 </button>
               </div>
             </div>
