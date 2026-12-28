@@ -13,7 +13,6 @@ import {
   Loader2,
   Lock,
   LogOut,
-  Medal,
   Music,
   Play,
   RefreshCw,
@@ -976,14 +975,11 @@ export function LeaderboardModal({
                   >
                     <div className="flex items-center gap-2 sm:gap-2.5 min-w-0 flex-1">
                       <span
-                        aria-hidden="true"
-                        className={`w-7 h-7 sm:w-8 sm:h-8 rounded-xl flex items-center justify-center shrink-0 text-xs font-extrabold tabular-nums ${medalBadgeClass}`}
+                        data-testid="leaderboard-rank-number"
+                        aria-label={`Rank ${idx + 1}`}
+                        className={`w-7 h-7 sm:w-8 sm:h-8 rounded-xl flex items-center justify-center shrink-0 font-laser tracking-normal text-base sm:text-lg font-bold leading-none tabular-nums ${medalBadgeClass}`}
                       >
-                        {idx < 3 ? (
-                          <Medal className="w-4 h-4 shrink-0" />
-                        ) : (
-                          idx + 1
-                        )}
+                        {idx + 1}
                       </span>
 
                       <LeaderboardAvatar
