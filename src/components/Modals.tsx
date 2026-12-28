@@ -2087,16 +2087,15 @@ export function MeModal({
                     <button
                       type="button"
                       data-testid="upgrade-btn-multiplierSiniTier"
-                      disabled={!multCanAfford}
                       onClick={() => {
-                        if (!multCanAfford || multCost === null) return;
+                        if (multCost === null) return;
                         audioManager.playMenuClick();
                         openPrompt({
-                          mode: 'confirm',
+                          mode: multCanAfford ? 'confirm' : 'insufficient',
                           currency: 'sini',
                           cost: multCost,
                           currentBalance: profile.totalSini,
-                          missing: 0,
+                          missing: Math.max(0, multCost - profile.totalSini),
                           target: {
                             kind: 'upgrade',
                             key: 'multiplierSiniTier',
@@ -2106,10 +2105,10 @@ export function MeModal({
                           },
                         });
                       }}
-                      className={`px-3.5 py-1.5 rounded-xl text-xs font-bold flex items-center gap-1.5 transition-all ${
+                      className={`px-3.5 py-1.5 rounded-xl text-xs font-bold flex items-center gap-1.5 transition-all cursor-pointer ${
                         multCanAfford
-                          ? 'bg-[#15803d] hover:bg-[#16a34a] border border-[#4ade80]/60 text-white shadow-md cursor-pointer'
-                          : 'bg-[#292524] border border-[#78350f]/60 text-[#fde68a]/50 opacity-70 cursor-not-allowed'
+                          ? 'bg-[#15803d] hover:bg-[#16a34a] border border-[#4ade80]/60 text-white shadow-md'
+                          : 'bg-[#292524] hover:bg-[#3a3432] border border-[#78350f]/80 text-[#fde68a]/85'
                       }`}
                     >
                       <UpgradesTabSvgIcon className="w-3.5 h-3.5 text-[#fde047]" />
@@ -2195,17 +2194,16 @@ export function MeModal({
                     <button
                       type="button"
                       data-testid="upgrade-btn-surpriseBoxCadenceTier"
-                      disabled={!boxCanAfford}
                       onClick={() => {
-                        if (!boxCanAfford || boxCost === null) return;
+                        if (boxCost === null) return;
                         audioManager.playMenuClick();
                         const nextInt = getSurpriseBoxIntervalMeters(boxTier + 1);
                         openPrompt({
-                          mode: 'confirm',
+                          mode: boxCanAfford ? 'confirm' : 'insufficient',
                           currency: 'sini',
                           cost: boxCost,
                           currentBalance: profile.totalSini,
-                          missing: 0,
+                          missing: Math.max(0, boxCost - profile.totalSini),
                           target: {
                             kind: 'upgrade',
                             key: 'surpriseBoxCadenceTier',
@@ -2215,10 +2213,10 @@ export function MeModal({
                           },
                         });
                       }}
-                      className={`px-3.5 py-1.5 rounded-xl text-xs font-bold flex items-center gap-1.5 transition-all ${
+                      className={`px-3.5 py-1.5 rounded-xl text-xs font-bold flex items-center gap-1.5 transition-all cursor-pointer ${
                         boxCanAfford
-                          ? 'bg-[#15803d] hover:bg-[#16a34a] border border-[#4ade80]/60 text-white shadow-md cursor-pointer'
-                          : 'bg-[#292524] border border-[#78350f]/60 text-[#fde68a]/50 opacity-70 cursor-not-allowed'
+                          ? 'bg-[#15803d] hover:bg-[#16a34a] border border-[#4ade80]/60 text-white shadow-md'
+                          : 'bg-[#292524] hover:bg-[#3a3432] border border-[#78350f]/80 text-[#fde68a]/85'
                       }`}
                     >
                       <UpgradesTabSvgIcon className="w-3.5 h-3.5 text-[#fde047]" />
