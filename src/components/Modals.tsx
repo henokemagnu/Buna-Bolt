@@ -2442,12 +2442,13 @@ export function MeModal({
           const r = getMultiplierSiniRule(tierVal);
           if (r.maxMultiplier === 1 || r.primaryThresholdMeters === null) return '';
           if (r.maxMultiplier === 2) return `2x Red after ${r.primaryThresholdMeters}m`;
-          if (
-            r.redThresholdMeters !== null &&
-            r.blueThresholdMeters !== null &&
-            r.blueThresholdMeters > r.redThresholdMeters
-          ) {
-            return `3x Blue after ${r.blueThresholdMeters}m (2x Red @ ${r.redThresholdMeters}m)`;
+          if (r.redThresholdMeters !== null && r.blueThresholdMeters !== null) {
+            if (r.blueThresholdMeters === r.redThresholdMeters) {
+              return `3x Blue & 2x Red after ${r.blueThresholdMeters}m`;
+            }
+            if (r.blueThresholdMeters > r.redThresholdMeters) {
+              return `3x Blue after ${r.blueThresholdMeters}m (2x Red @ ${r.redThresholdMeters}m)`;
+            }
           }
           return `3x Blue after ${r.primaryThresholdMeters}m`;
         };

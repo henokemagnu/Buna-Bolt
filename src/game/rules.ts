@@ -135,7 +135,7 @@ export const MULTIPLIER_SINI_TIERS: readonly MultiplierSiniTierSpec[] = [
   { tier: 2, maxMultiplier: 2, primaryThresholdMeters: 2000, redThresholdMeters: 2000, blueThresholdMeters: null },
   { tier: 3, maxMultiplier: 3, primaryThresholdMeters: 3000, redThresholdMeters: 2000, blueThresholdMeters: 3000 },
   { tier: 4, maxMultiplier: 3, primaryThresholdMeters: 2500, redThresholdMeters: 2000, blueThresholdMeters: 2500 },
-  { tier: 5, maxMultiplier: 3, primaryThresholdMeters: 2000, redThresholdMeters: null, blueThresholdMeters: 2000 },
+  { tier: 5, maxMultiplier: 3, primaryThresholdMeters: 2000, redThresholdMeters: 2000, blueThresholdMeters: 2000 },
 ];
 
 export function getMultiplierSiniRule(tier: number): MultiplierSiniTierSpec {
@@ -163,9 +163,35 @@ export function pickSiniCollectibleMultiplier(
   distanceMeters: number,
   rng: () => number = Math.random,
 ): SiniMultiplierValue {
-  const activeMax = resolveActiveSiniMultiplierForDistance(tier, distanceMeters);
-  if (activeMax <= 1) return 1;
-  return rng() < MULTIPLIER_SINI_WAVE_PROBABILITY ? activeMax : 1;
+  const rule = getMultiplierSiniRule(tier);
+  const dist = Math.max(0, distanceMeters);
+  const hasRed = rule.redThresholdMeters !== null && dist >= rule.redThresholdMeters;
+  const hasBlue = rule.blueThresholdMeters !== null && dist >= rule.blueThresholdMeters;
+
+  if (!hasRed && !hasBlue) {
+    return 1;
+  }
+
+  const roll = rng();
+  // Standard 40% probability for a cup to be boosted, 60% standard 1x Yellow
+  if (roll >= MULTIPLIER_SINI_WAVE_PROBABILITY) {
+    return 1;
+  }
+
+  // If both 2x Red and 3x Blue are unlocked, mix all (1x, 2x, 3x) in rows.
+  // Weighted so 2x Red is more common (60% of boosted cups = 24% of all cups)
+  // and 3x Blue is rarer (40% of boosted cups = 16% of all cups).
+  if (hasRed && hasBlue) {
+    return roll < 0.24 ? 2 : 3;
+  }
+
+  // If only 2x Red is unlocked
+  if (hasRed) {
+    return 2;
+  }
+
+  // If only 3x Blue is unlocked
+  return 3;
 }
 
 export const SURPRISE_BOX_INTERVALS_METERS: readonly number[] = [

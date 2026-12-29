@@ -1183,28 +1183,57 @@ test('multiplier Sini progression enforces exact tier thresholds (1x, 2x red, 3x
   assert.equal(resolveActiveSiniMultiplierForDistance(4, 2100), 2);
   assert.equal(resolveActiveSiniMultiplierForDistance(4, 2500), 3);
 
-  // Tier 5: 3x Blue after 2000m
+  // Tier 5: 3x Blue & 2x Red after 2000m
   assert.equal(getMultiplierSiniRule(5).primaryThresholdMeters, 2000);
+  assert.equal(getMultiplierSiniRule(5).redThresholdMeters, 2000);
+  assert.equal(getMultiplierSiniRule(5).blueThresholdMeters, 2000);
   assert.equal(resolveActiveSiniMultiplierForDistance(5, 1999), 1);
   assert.equal(resolveActiveSiniMultiplierForDistance(5, 2000), 3);
 
-  // Partial ~40% wave distribution after threshold
-  assert.equal(pickSiniCollectibleMultiplier(5, 2200, () => 0.1), 3);
-  assert.equal(pickSiniCollectibleMultiplier(5, 2200, () => 0.39), 3);
-  assert.equal(pickSiniCollectibleMultiplier(5, 2200, () => 0.41), 1);
+  // Inactive before threshold
+  assert.equal(pickSiniCollectibleMultiplier(5, 1999, () => 0.1), 1);
+  assert.equal(pickSiniCollectibleMultiplier(5, 1999, () => 0.3), 1);
+
+  // When both 2x Red & 3x Blue are unlocked (Tier 5 >= 2000m):
+  // 40% chance of multiplier cup, with more 2x Red (60% of boosted = 24%) and rarer 3x Blue (40% of boosted = 16%)
+  assert.equal(pickSiniCollectibleMultiplier(5, 2200, () => 0.1), 2); // < 0.24 -> 2x Red
+  assert.equal(pickSiniCollectibleMultiplier(5, 2200, () => 0.23), 2); // < 0.24 -> 2x Red
+  assert.equal(pickSiniCollectibleMultiplier(5, 2200, () => 0.25), 3); // 0.24..0.40 -> 3x Blue
+  assert.equal(pickSiniCollectibleMultiplier(5, 2200, () => 0.39), 3); // 0.24..0.40 -> 3x Blue
+  assert.equal(pickSiniCollectibleMultiplier(5, 2200, () => 0.41), 1); // >= 0.40 -> 1x Yellow
+  assert.equal(pickSiniCollectibleMultiplier(5, 2200, () => 0.85), 1); // >= 0.40 -> 1x Yellow
+
+  // When only 2x Red is active (Tier 2 at 2200m or Tier 3 at 2500m):
   assert.equal(pickSiniCollectibleMultiplier(2, 2200, () => 0.2), 2);
+  assert.equal(pickSiniCollectibleMultiplier(2, 2200, () => 0.39), 2);
+  assert.equal(pickSiniCollectibleMultiplier(2, 2200, () => 0.41), 1);
+  assert.equal(pickSiniCollectibleMultiplier(3, 2500, () => 0.1), 2);
+  assert.equal(pickSiniCollectibleMultiplier(3, 2500, () => 0.45), 1);
 
-  // Track pattern propagates siniMultiplier per Sini so 2x/3x mix directly with 1x inside the same streak
-  const boostedPattern = generateTrackPattern(2600, () => 0.15, false, 18, 45, {
-    multiplierSiniTier: 5,
-  });
-  const siniItems = boostedPattern.collectibles.filter((c) => c.kind === 'sini');
-  assert.ok(siniItems.length > 0);
-  assert.ok(siniItems.every((c) => c.siniMultiplier === 3));
+  // Statistical distribution test over 10,000 rolls
+  const counts = { 1: 0, 2: 0, 3: 0 };
+  let pseudoState = 42;
+  const pseudoRng = () => {
+    pseudoState = (pseudoState * 9301 + 49297) % 233280;
+    return pseudoState / 233280;
+  };
+  for (let i = 0; i < 10000; i++) {
+    const mult = pickSiniCollectibleMultiplier(5, 2500, pseudoRng);
+    counts[mult] += 1;
+  }
+  // ~60% 1x Yellow (expect 5700..6300)
+  assert.ok(counts[1] > 5700 && counts[1] < 6300, `Expected ~60% 1x, got ${counts[1]}`);
+  // ~24% 2x Red (expect 2100..2700)
+  assert.ok(counts[2] > 2100 && counts[2] < 2700, `Expected ~24% 2x, got ${counts[2]}`);
+  // ~16% 3x Blue (expect 1300..1900)
+  assert.ok(counts[3] > 1300 && counts[3] < 1900, `Expected ~16% 3x, got ${counts[3]}`);
+  // Confirm 2x Red is more common than 3x Blue
+  assert.ok(counts[2] > counts[3], `Expected 2x Red (${counts[2]}) to exceed 3x Blue (${counts[3]})`);
 
+  // Track patterns mix 1x, 2x, and 3x within rows
   let seqIdx = 0;
   const seqRng = () => {
-    const vals = [0.1, 0.2, 0.2, 0.1, 0.1, 0.85, 0.2, 0.85, 0.2, 0.85, 0.2];
+    const vals = [0.1, 0.3, 0.85, 0.15, 0.28, 0.85, 0.1, 0.85, 0.35, 0.85, 0.2];
     const v = vals[seqIdx % vals.length] ?? 0.5;
     seqIdx += 1;
     return v;
@@ -1221,15 +1250,18 @@ test('multiplier Sini progression enforces exact tier thresholds (1x, 2x red, 3x
   );
 
   seqIdx = 0;
-  const mixed3xChunks = Array.from({ length: 12 }, () =>
+  const mixedAllChunks = Array.from({ length: 16 }, () =>
     generateTrackPattern(2600, seqRng, false, 18, 45, { multiplierSiniTier: 5 })
       .collectibles.filter((c) => c.kind === 'sini'),
   );
   assert.ok(
-    mixed3xChunks.some(
-      (chunk) => chunk.some((c) => c.siniMultiplier === 1) && chunk.some((c) => c.siniMultiplier === 3),
+    mixedAllChunks.some(
+      (chunk) =>
+        chunk.some((c) => c.siniMultiplier === 1) &&
+        chunk.some((c) => c.siniMultiplier === 2) &&
+        chunk.some((c) => c.siniMultiplier === 3),
     ),
-    'Expected at least one single streak to mix 1x and 3x Sinis together',
+    'Expected at least one single streak to mix 1x, 2x, and 3x Sinis all together in the same row',
   );
 });
 
