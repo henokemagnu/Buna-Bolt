@@ -215,6 +215,8 @@ export interface LaunchOverlayProgress {
   lobbyUiOffsetY: number;
   hudOpacity: number;
   hudOffsetY: number;
+  shoutPopVisible?: boolean;
+  shoutPopProgress?: number;
 }
 
 export interface WorldCallbacks {
@@ -507,8 +509,8 @@ export function mountBunaWorld(
   streetWarmFill.position.set(14, 9, 12);
   scene.add(streetWarmFill);
 
-  // Enclosed modern + traditional Addis Ababa kitchen lobby stage
-  const kitchenStage = createAddisKitchenStage(effectiveAnisotropy);
+  // Enclosed modern + traditional Addis Ababa kitchen lobby stage + moonlit garden
+  const kitchenStage = createAddisKitchenStage(effectiveAnisotropy, textures);
   kitchenStage.group.visible = !initialLoadingPreview;
   scene.add(kitchenStage.group);
 
@@ -744,6 +746,36 @@ export function mountBunaWorld(
   const auntieRig: ChasingAuntieRig = createChasingAuntieRig(textures);
   auntieRig.root.visible = false;
   scene.add(auntieRig.root);
+
+  // Small stolen-coffee cloth pouch attached to the runner's hip during lobby heist & launch chase
+  const pouchGeo = new THREE.SphereGeometry(0.115, 10, 8);
+  const pouchKnotGeo = new THREE.ConeGeometry(0.065, 0.08, 8);
+  const pouchMat = new THREE.MeshStandardMaterial({
+    color: 0x8f6b43,
+    roughness: 0.88,
+  });
+  const pouchTieMat = new THREE.MeshStandardMaterial({
+    color: 0x4b2e19,
+    roughness: 0.9,
+  });
+  const stolenPouch = new THREE.Group();
+  stolenPouch.name = 'runner_stolen_bean_pouch';
+  const pouchBody = new THREE.Mesh(pouchGeo, pouchMat);
+  pouchBody.scale.set(0.95, 1.15, 0.82);
+  stolenPouch.add(pouchBody);
+  const pouchTop = new THREE.Mesh(pouchKnotGeo, pouchTieMat);
+  pouchTop.position.y = 0.125;
+  pouchTop.rotation.x = Math.PI;
+  stolenPouch.add(pouchTop);
+  stolenPouch.position.set(-0.2, -0.02, 0.06);
+  const attachStolenPouch = (rig: RunnerRig) => {
+    if (stolenPouch.parent !== rig.hips) {
+      rig.hips.add(stolenPouch);
+    }
+  };
+  attachStolenPouch(runnerRig);
+  stolenPouch.visible = !initialLoadingPreview;
+  const _pouchWorldPos = new THREE.Vector3();
 
   // Pooled particle ring buffer (Zero GC inside rAF)
   const PARTICLE_POOL_SIZE = 60;
@@ -1220,13 +1252,17 @@ export function mountBunaWorld(
   // Core simulation state
   let gameState: GameState = 'title';
   let launchElapsed = 0;
+  let launchShoutFired = false;
   let launchLatchFired = false;
   let launchDoorFired = false;
+  let launchBeanSpillFired = false;
   let launchWhooshFired = false;
   let launchDustFired = false;
   let launchStepCursor = 0;
   let prevLaunchScrollOffset = 0;
   let lastLaunchNotifyMs = 0;
+  let heistScoopClock = 0;
+  let heistTearLevel = 0.35;
   let baseMultiplier = Math.max(1, initialMultiplier);
   let physics = createInitialRunnerPhysics();
   let distanceMeters = 0;
@@ -1610,6 +1646,7 @@ export function mountBunaWorld(
   function startRun() {
     prepareFreshRunState();
     kitchenStage.group.visible = false;
+    stolenPouch.visible = false;
     applyLightingBlend(1);
     introTimer = 0.42; // Quick intro celebration animation
     auntieRig.root.visible = true;
@@ -1640,16 +1677,21 @@ export function mountBunaWorld(
     prepareFreshRunState();
     kitchenStage.reset();
     kitchenStage.group.visible = true;
+    kitchenStage.setJonyaTearProgress(0.85);
     applyLightingBlend(0);
     introTimer = 0;
-    // Runner exits the kitchen alone; Auntie joins on the street at hand-off
-    auntieRig.root.visible = false;
+    stolenPouch.visible = true;
+    // Auntie begins hidden inside the back-right archway alcove, bursting in immediately at 0.00s
+    auntieRig.root.visible = true;
+    auntieRig.root.position.set(4.37, KITCHEN_RUNNER_START_Y, -0.6);
     runnerRig.root.position.set(KITCHEN_RUNNER_START_X, KITCHEN_RUNNER_START_Y, KITCHEN_RUNNER_START_Z);
     runnerRig.root.rotation.y = KITCHEN_RUNNER_IDLE_YAW;
     runCycle = 0;
     launchElapsed = 0;
+    launchShoutFired = false;
     launchLatchFired = false;
     launchDoorFired = false;
+    launchBeanSpillFired = false;
     launchWhooshFired = false;
     launchDustFired = false;
     launchStepCursor = 0;
@@ -1665,6 +1707,8 @@ export function mountBunaWorld(
       lobbyUiOffsetY: initialSample.lobbyUiOffsetY,
       hudOpacity: initialSample.hudOpacity,
       hudOffsetY: initialSample.hudOffsetY,
+      shoutPopVisible: initialSample.shoutPopVisible,
+      shoutPopProgress: initialSample.shoutPopProgress,
     });
     setState('launching');
     callbacks.onHudUpdate(buildSnapshot());
@@ -1672,8 +1716,9 @@ export function mountBunaWorld(
 
   function finishLaunchToPlaying() {
     if (gameState !== 'launching') return;
-    kitchenStage.setDoorAngle(-(112 * Math.PI) / 180, 1);
+    kitchenStage.reset();
     kitchenStage.group.visible = false;
+    stolenPouch.visible = false;
     applyLightingBlend(1);
 
     // Clear runway slightly further ahead on hand-off so no instant unavoidable collision occurs
@@ -1857,10 +1902,15 @@ export function mountBunaWorld(
     hideReviveShockwave();
     kitchenStage.reset();
     kitchenStage.group.visible = true;
+    stolenPouch.visible = true;
+    heistScoopClock = 0;
+    heistTearLevel = 0.35;
     applyLightingBlend(0);
     launchElapsed = 0;
+    launchShoutFired = false;
     launchLatchFired = false;
     launchDoorFired = false;
+    launchBeanSpillFired = false;
     launchWhooshFired = false;
     launchDustFired = false;
     launchStepCursor = 0;
@@ -1903,6 +1953,7 @@ export function mountBunaWorld(
     const char = RUNNER_CHARACTERS.find((c) => c.id === id) ?? RUNNER_CHARACTERS[0];
     runnerRig = createRunnerRig(char, textures);
     runnerRig.root.position.copy(prevPos);
+    attachStolenPouch(runnerRig);
     scene.add(runnerRig.root);
     if (celebrate && !wardrobeMode) {
       introTimer = 0.48; // Celebrate when switching character on lobby!
@@ -2233,15 +2284,15 @@ export function mountBunaWorld(
       } else {
         kitchenStage.group.visible = true;
         kitchenStage.update(dt, elapsedTime);
-        kitchenStage.setDoorAngle(0, 0);
         applyLightingBlend(0);
         runnerRig.root.visible = true;
+        stolenPouch.visible = !wardrobeMode;
         if (blushTimer > 0) {
           blushTimer = Math.max(0, blushTimer - dt);
         }
         const blushAmount = Math.min(1, blushTimer / 0.45);
 
-        // Idle behavior + occasional head turn toward left door + random funny emotes & tap-for-blush
+        // Idle bean-stealing heist loop (or startled blush emote on tap, then resumes stealing!)
         if (introTimer > 0) {
           introTimer = Math.max(0, introTimer - dt);
           animateRunnerRig(runnerRig, {
@@ -2258,21 +2309,21 @@ export function mountBunaWorld(
             hasNitro: false,
           });
         } else {
-          idleElapsed += dt;
-          const emoteThreshold = wardrobeMode ? 2.8 : IDLE_EMOTE_THRESHOLD_SEC;
-          if (idleElapsed >= emoteThreshold) {
+          if (emoteTimer > 0) {
+            emoteTimer = Math.max(0, emoteTimer - dt);
             if (emoteTimer <= 0) {
+              currentEmote = null;
+            }
+          } else if (wardrobeMode) {
+            idleElapsed += dt;
+            if (idleElapsed >= 2.8) {
               currentEmote = pickNextIdleEmote(currentEmote);
-              emoteTimer = 3.2;
+              emoteTimer = 2.8;
+              idleElapsed = 0.4;
               audioManager.playEmoteCue();
-            } else {
-              emoteTimer -= dt;
-              if (emoteTimer <= 0) {
-                idleElapsed = wardrobeMode ? 0.4 : 6.5; // Short breath before next funny emote
-                currentEmote = null;
-              }
             }
           }
+
           animateRunnerRig(runnerRig, {
             mode: currentEmote ? 'emote' : 'idle',
             emoteId: currentEmote,
@@ -2283,25 +2334,55 @@ export function mountBunaWorld(
             collisionElapsed: 0,
             introProgress: 0,
             blushAmount,
+            fearAmount: !wardrobeMode && blushTimer > 3.1 ? (blushTimer - 3.1) / 0.7 : 0,
             hasShield: false,
             hasNitro: false,
           });
-          if (!currentEmote) {
-            // Angle 3/4 toward camera & subtly toward the left exit door, with occasional glance toward door
+
+          if (!currentEmote && !wardrobeMode) {
+            // Active mischievous coffee-bean heist loop beside the hero jonya!
             runnerRig.root.rotation.y = KITCHEN_RUNNER_IDLE_YAW;
-            const glanceWave = Math.sin(elapsedTime * 0.85);
-            const leftGlance = glanceWave > 0.35 ? -(glanceWave - 0.35) * 0.58 : 0;
-            runnerRig.head.rotation.y += leftGlance;
-            // Subtle relaxed weight shift between feet
-            const shift = Math.sin(elapsedTime * 1.15) * 0.032;
-            runnerRig.hips.position.x = shift;
-            runnerRig.hips.rotation.z = -shift * 0.9;
+            const cycle = elapsedTime * 2.05;
+            const scoopWave = Math.sin(cycle);
+            const crouch = 0.08 + Math.max(0, scoopWave) * 0.055;
+            runnerRig.hips.position.y = 0.938 - crouch;
+            runnerRig.hips.position.x = 0.04;
+            runnerRig.torso.rotation.x = 0.24 + Math.max(0, scoopWave) * 0.14;
+            runnerRig.torso.rotation.y = -0.18 + scoopWave * 0.16;
+
+            // Right arm reaches into hero jonya tear, scoops beans, sweeps toward hip pouch
+            runnerRig.rightArm.rotation.x = -0.92 - scoopWave * 0.34;
+            runnerRig.rightArm.rotation.z = 0.28 + Math.max(0, -scoopWave) * 0.22;
+            runnerRig.rightElbow.rotation.x = -0.68 - Math.max(0, -scoopWave) * 0.42;
+            // Left arm clutches the stolen cloth bean pouch eagerly
+            runnerRig.leftArm.rotation.x = -0.45;
+            runnerRig.leftArm.rotation.z = -0.22;
+            runnerRig.leftElbow.rotation.x = -0.82;
+
+            // Nervous glances toward the back-right archway where Auntie will burst in!
+            const glancePhase = Math.sin(elapsedTime * 0.95);
+            const archwayGlance = glancePhase > 0.45 ? (glancePhase - 0.45) * 0.95 : 0;
+            runnerRig.head.rotation.y = 0.12 + archwayGlance;
+            runnerRig.head.rotation.x = -0.06 + Math.max(0, scoopWave) * 0.1;
+
+            // Periodically emit roasted coffee beans pouring from the ripped jonya into runner's pouch
+            heistScoopClock += dt;
+            if (heistScoopClock >= 0.48) {
+              heistScoopClock = 0;
+              heistTearLevel = Math.min(1, heistTearLevel + 0.04);
+              kitchenStage.setJonyaTearProgress(heistTearLevel);
+              stolenPouch.getWorldPosition(_pouchWorldPos);
+              kitchenStage.emitHeistScoopBean(_pouchWorldPos.x, _pouchWorldPos.y + 0.06, _pouchWorldPos.z);
+            }
+          } else if (!currentEmote) {
+            runnerRig.root.rotation.y = KITCHEN_RUNNER_IDLE_YAW;
+            runnerRig.hips.position.x = 0;
           } else {
             runnerRig.hips.position.x = 0;
           }
         }
 
-        // Keep outer Addis traffic moving smoothly so the reveal behind the door is immediately alive
+        // Keep outer Addis traffic moving smoothly so the distant street stays alive
         stepOuterTraffic(dt, 0);
 
         runnerRig.root.position.set(
@@ -2339,15 +2420,25 @@ export function mountBunaWorld(
         baseSpeed: BASE_SPEED,
       });
 
-      // Fire synchronized launch audio beats exactly once per run
+      // Fire synchronized 2.0s heist-chase audio cues exactly once per launch
+      if (!launchShoutFired && launchElapsed >= LAUNCH_AUDIO_CUE_TIMES.auntieShout) {
+        launchShoutFired = true;
+        audioManager.playAuntieShout();
+      }
       if (!launchLatchFired && launchElapsed >= LAUNCH_AUDIO_CUE_TIMES.latchCreak) {
         launchLatchFired = true;
         audioManager.playDoorLatchCreak();
       }
       if (!launchDoorFired && launchElapsed >= LAUNCH_AUDIO_CUE_TIMES.doorBurst) {
         launchDoorFired = true;
+        kitchenStage.impulseDoorOpen(9.8);
         audioManager.playDoorBurstThud();
         audioManager.playStreetAmbienceSwell();
+      }
+      if (!launchBeanSpillFired && launchElapsed >= LAUNCH_AUDIO_CUE_TIMES.beanSpill) {
+        launchBeanSpillFired = true;
+        kitchenStage.emitBeanSpill();
+        audioManager.playBeanSpill();
       }
       if (!launchWhooshFired && launchElapsed >= LAUNCH_AUDIO_CUE_TIMES.cameraWhoosh) {
         launchWhooshFired = true;
@@ -2359,7 +2450,7 @@ export function mountBunaWorld(
       ) {
         const mark = LAUNCH_STEP_MARKS_SEC[launchStepCursor];
         const side: -1 | 1 = launchStepCursor % 2 === 0 ? -1 : 1;
-        if (mark < 0.85) {
+        if (mark < 0.92) {
           audioManager.playTileFootstep(side);
         } else {
           audioManager.playAsphaltFootstep(side);
@@ -2367,17 +2458,17 @@ export function mountBunaWorld(
         launchStepCursor += 1;
       }
 
-      // Kitchen door burst, dust/steam threshold puff, & smooth exterior lighting cross-fade
+      // Physics-driven door burst, dust/steam threshold puff, & smooth lighting cross-fade
       kitchenStage.group.visible = true;
-      kitchenStage.setDoorAngle(sample.doorAngleRad, sample.doorOpenFactor);
-      if (!launchDustFired && sample.dustBurstActive) {
+      if (!launchDustFired && sample.doorBurstActive) {
         launchDustFired = true;
         kitchenStage.emitDoorBurst();
       }
       kitchenStage.update(dt, elapsedTime);
       applyLightingBlend(sample.lightingBlend);
+      kitchenStage.setGardenLightFactor(1.0 + Math.sin(sample.lightingBlend * Math.PI) * 0.25);
 
-      // Scroll world segments & kitchen backward smoothly once runner hits the street (1.10s..2.40s)
+      // Scroll world segments & kitchen backward smoothly as runner curves onto the main road
       const deltaScroll = sample.streetScrollOffset - prevLaunchScrollOffset;
       prevLaunchScrollOffset = sample.streetScrollOffset;
       if (deltaScroll > 0) {
@@ -2392,12 +2483,11 @@ export function mountBunaWorld(
         }
         kitchenStage.group.position.z = sample.streetScrollOffset;
       }
-      // Keep live moving street traffic passing continuously outside the doorway
       stepOuterTraffic(dt, deltaScroll);
 
-      // Grounded root-motion-synced runner turn, door push, & center-lane sprint arc
+      // Runner panic reaction, door slam, 2m moonlit garden dash & crisp right turn into lane 0
       runCycle += sample.runnerStrideSpeed * dt;
-      auntieRig.root.visible = false;
+      stolenPouch.visible = sample.runnerCarryingPouch;
       runnerRig.root.visible = true;
       runnerRig.root.position.set(sample.runnerPos.x, sample.runnerPos.y, sample.runnerPos.z);
 
@@ -2410,6 +2500,7 @@ export function mountBunaWorld(
         runnerY: sample.runnerPos.y,
         collisionElapsed: 0,
         introProgress: 0,
+        fearAmount: sample.runnerFearAmount,
         hasShield: false,
         hasNitro: false,
       });
@@ -2423,7 +2514,23 @@ export function mountBunaWorld(
         runnerRig.leftArm.rotation.x += (-0.95 - runnerRig.leftArm.rotation.x) * (push * 0.55);
       }
 
-      // Single unbroken camera spline + subtle 5.2° Dutch roll tilt damping cleanly back to 0°
+      // Auntie bursts in from the back-right archway brandishing her wooden mamaseya!
+      auntieRig.root.visible = sample.auntieVisible;
+      if (sample.auntieVisible) {
+        auntieRig.root.position.set(sample.auntiePos.x, sample.auntiePos.y, sample.auntiePos.z);
+        animateChasingAuntieRig(auntieRig, elapsedTime, runCycle * 1.08, true, {
+          isSurging: true,
+        });
+        auntieRig.root.rotation.y = sample.auntieYaw;
+        if (sample.auntieMamaseyaRaise > 0.01) {
+          const raise = sample.auntieMamaseyaRaise;
+          auntieRig.rightArm.rotation.x = -1.65 - raise * 0.65 + Math.sin(elapsedTime * 22) * 0.25;
+          auntieRig.rightArm.rotation.z = 0.26;
+          auntieRig.rightElbow.rotation.x = -0.35;
+        }
+      }
+
+      // Single unbroken camera spline + dynamic FOV kick + subtle Dutch roll tilt settling to exact 0°
       if (Math.abs(sample.cameraFov - camera.fov) > 0.01) {
         camera.fov = sample.cameraFov;
         camera.updateProjectionMatrix();
@@ -2436,7 +2543,7 @@ export function mountBunaWorld(
         camera.rotateZ(sample.cameraRollRad);
       }
 
-      // Push smooth lobby UI exit & HUD fade-in progress to overlay layer
+      // Push lobby UI exit, comic "!" shout pop, & exact 0.5s HUD fade-in progress
       if (now - lastLaunchNotifyMs > 16 || sample.done) {
         lastLaunchNotifyMs = now;
         callbacks.onLaunchProgress?.({
@@ -2444,6 +2551,8 @@ export function mountBunaWorld(
           lobbyUiOffsetY: sample.lobbyUiOffsetY,
           hudOpacity: sample.hudOpacity,
           hudOffsetY: sample.hudOffsetY,
+          shoutPopVisible: sample.shoutPopVisible,
+          shoutPopProgress: sample.shoutPopProgress,
         });
       }
 
@@ -3216,16 +3325,13 @@ export function mountBunaWorld(
       kitchenStage.group.position.z = gameOverDragDistRemaining;
       kitchenStage.update(dt, elapsedTime);
 
-      // Door stays wide open during street haul + entry, then swings firmly shut inside the lobby
-      const closeRaw = enteredDoorPhase
-        ? Math.max(0, Math.min(1, (gameOverEnterElapsed - DOOR_CLOSE_START) / DOOR_CLOSE_DURATION))
-        : 0;
-      const closeEased = closeRaw * closeRaw * (3 - 2 * closeRaw);
-      const doorOpenFactor = 1 - closeEased;
-      kitchenStage.setDoorAngle(-doorOpenFactor * KITCHEN_DOOR_OPEN_ANGLE_RAD, doorOpenFactor);
+      // Door stays wide open during street haul + entry, then swings firmly shut via hinge physics
       if (enteredDoorPhase && !gameOverDoorCloseCueFired && gameOverEnterElapsed >= DOOR_CLOSE_START) {
         gameOverDoorCloseCueFired = true;
+        kitchenStage.startDoorClose(-2.0);
         audioManager.playDoorBurstThud();
+      } else if (!enteredDoorPhase || gameOverEnterElapsed < DOOR_CLOSE_START) {
+        kitchenStage.setDoorAngle(-KITCHEN_DOOR_OPEN_ANGLE_RAD, 1);
       }
 
       // Cross-fade night street lighting -> dim cozy tungsten Addis kitchen as Auntie drags them inside
@@ -3529,6 +3635,10 @@ export function mountBunaWorld(
       clearDynamicEntities();
       obstaclePools.clear();
       kitchenStage.dispose();
+      pouchGeo.dispose();
+      pouchKnotGeo.dispose();
+      pouchMat.dispose();
+      pouchTieMat.dispose();
       disposeStackedBurlapCache(textures);
       disposeWorldTextures(textures);
       shockwaveRingGeo.dispose();

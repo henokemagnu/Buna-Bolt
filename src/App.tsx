@@ -1714,7 +1714,28 @@ function BunaBoltApp() {
           aria-label="Skip intro"
           onClick={handleSkipLaunch}
           className="absolute inset-0 z-20 cursor-pointer"
-        />
+        >
+          {launchProgress?.shoutPopVisible && (() => {
+            const p = Math.max(0, Math.min(1, launchProgress.shoutPopProgress ?? 0));
+            const scale = p < 0.28 ? 0.35 + (p / 0.28) * 0.85 : p > 0.78 ? 1 - (p - 0.78) / 0.22 : 1.05 + Math.sin(p * Math.PI * 3) * 0.08;
+            const opacity = p < 0.14 ? p / 0.14 : p > 0.78 ? Math.max(0, 1 - (p - 0.78) / 0.22) : 1;
+            return (
+              <div
+                aria-hidden="true"
+                className="pointer-events-none absolute right-[18%] top-[24%] select-none"
+                style={{
+                  opacity,
+                  transform: `translate3d(0, ${-p * 14}px, 0) scale(${scale}) rotate(-8deg)`,
+                }}
+              >
+                <div className="relative flex h-16 w-16 items-center justify-center rounded-full border-4 border-amber-100 bg-red-600 shadow-[0_8px_24px_rgba(0,0,0,0.45)] sm:h-20 sm:w-20">
+                  <span className="font-black leading-none text-amber-100 text-4xl sm:text-5xl">!</span>
+                  <span className="absolute -bottom-2 left-3 h-4 w-4 rotate-45 border-b-4 border-r-4 border-amber-100 bg-red-600" />
+                </div>
+              </div>
+            );
+          })()}
+        </div>
       )}
 
       {(gameState === 'playing' ||

@@ -1832,6 +1832,7 @@ export interface RunnerAnimInput {
   dragBlend?: number; // 0 -> 1 smooth transition into being dragged by collar
   dragActive?: boolean; // true while actively scraping backward along the road
   dragPitchX?: number; // optional hip tilt override so collar locks to Auntie's fist
+  fearAmount?: number; // 0..1 wide-eyed frightened reaction beat when caught by Auntie
 }
 
 function animateAbebeFace(rig: RunnerRig, input: RunnerAnimInput) {
@@ -1849,6 +1850,7 @@ function animateAbebeFace(rig: RunnerRig, input: RunnerAnimInput) {
     stumbleProgress = 0,
     fastDropping = false,
     blushAmount = 0,
+    fearAmount = 0,
   } = input;
 
   const s = face.state;
@@ -1925,6 +1927,24 @@ function animateAbebeFace(rig: RunnerRig, input: RunnerAnimInput) {
     tTeeth = 0.52;
     tMustacheLift = 0.004;
     dampSpeed = 16;
+  } else if (fearAmount > 0.15) {
+    // Wide-eyed comic caught-red-handed panic face!
+    tLLid = 0;
+    tRLid = 0;
+    tEyeScaleY = 1.38 + 0.08 * fearAmount;
+    tPupilScale = 0.66;
+    tPupilX = 0.012 * Math.sin(time * 22);
+    tPupilY = 0.004;
+    tLBrowY = 0.028;
+    tRBrowY = 0.028;
+    tLBrowRot = 0.36;
+    tRBrowRot = -0.36;
+    tMouthOpen = 0.96 * fearAmount;
+    tMouthWidth = 0.84;
+    tMouthSmile = -0.88;
+    tTeeth = 0.55;
+    tMustacheLift = 0.008;
+    dampSpeed = 28;
   } else if (mode === 'collision') {
     const { collisionElapsed = 0, crashScenario = null } = input;
     if (crashScenario && collisionElapsed >= 0.58) {

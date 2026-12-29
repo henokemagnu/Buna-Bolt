@@ -1,17 +1,37 @@
 import * as THREE from 'three';
 import {
+  createDoorPhysicsState,
+  impulseDoorPhysics,
+  KITCHEN_ARCHWAY_CENTER_Z,
+  KITCHEN_ARCHWAY_HEIGHT,
+  KITCHEN_ARCHWAY_WIDTH,
   KITCHEN_DOOR_CENTER_Z,
   KITCHEN_DOOR_HEIGHT,
   KITCHEN_DOOR_HINGE_Z,
+  KITCHEN_DOOR_OPEN_ANGLE_RAD,
   KITCHEN_DOOR_WALL_X,
   KITCHEN_DOOR_WIDTH,
+  KITCHEN_HERO_JONYA_POS,
+  resetDoorPhysicsState,
+  setDoorCloseTarget,
+  stepDoorPhysics,
+  type DoorPhysicsState,
 } from './cutscene';
+import type { WorldTextures } from './textures';
 
 export interface KitchenStage {
   group: THREE.Group;
+  doorPhysics: DoorPhysicsState;
   setDoorAngle: (angleRad: number, openFactor: number) => void;
+  impulseDoorOpen: (angularImpulse?: number) => void;
+  startDoorClose: (initialPush?: number) => void;
   setLightingFactor: (interiorWeight: number) => void;
+  setGardenLightFactor: (gardenWeight: number) => void;
+  setJonyaTearProgress: (progress: number) => void;
   emitDoorBurst: () => void;
+  emitBeanSpill: (originX?: number, originY?: number, originZ?: number) => void;
+  emitHeistScoopBean: (destX: number, destY: number, destZ: number) => void;
+  resetHeistProps: () => void;
   update: (dt: number, time: number) => void;
   reset: () => void;
   dispose: () => void;
@@ -26,6 +46,24 @@ interface DustPuff {
   life: number;
   maxLife: number;
   baseScale: number;
+}
+
+interface BeanParticle {
+  mesh: THREE.Mesh;
+  mode: 'none' | 'pour' | 'spill';
+  vx: number;
+  vy: number;
+  vz: number;
+  rx: number;
+  ry: number;
+  life: number;
+  maxLife: number;
+  startX: number;
+  startY: number;
+  startZ: number;
+  destX: number;
+  destY: number;
+  destZ: number;
 }
 
 const FLOOR_Y = 0.03;
@@ -91,7 +129,6 @@ function createKitchenTextures(anisotropy: number) {
             g.addColorStop(1, `rgb(${205 + shade}, ${183 + shade}, ${152 + shade})`);
             ctx.fillStyle = g;
             ctx.fillRect(x + 3, y + 3, step - 6, step - 6);
-            // Subtle warm marble veins
             ctx.strokeStyle = 'rgba(255, 246, 230, 0.22)';
             ctx.lineWidth = 1.6;
             ctx.beginPath();
@@ -107,7 +144,6 @@ function createKitchenTextures(anisotropy: number) {
             ctx.stroke();
           }
         }
-        // Grout lines
         ctx.strokeStyle = '#9a8266';
         ctx.lineWidth = 5;
         for (let i = 0; i <= cells; i++) {
@@ -201,7 +237,7 @@ function createKitchenTextures(anisotropy: number) {
     ),
   );
 
-  // 4. Warm cream plaster (upper walls & left wall)
+  // 4. Warm cream plaster
   const creamPlasterMap = register(
     makeCanvasTexture(
       256,
@@ -253,7 +289,7 @@ function createKitchenTextures(anisotropy: number) {
     ),
   );
 
-  // 6. Warm dark wood grain (door, trim, hanging rail)
+  // 6. Warm dark wood grain
   const woodMap = register(
     makeCanvasTexture(
       256,
@@ -293,7 +329,6 @@ function createKitchenTextures(anisotropy: number) {
         for (const [start, height, color] of stripes) {
           ctx.fillStyle = color;
           ctx.fillRect(0, h * start, w, h * height);
-          // Geometric diamond ticks
           ctx.fillStyle = '#fef3c7';
           for (let x = 8; x < w; x += 24) {
             ctx.beginPath();
@@ -313,6 +348,41 @@ function createKitchenTextures(anisotropy: number) {
     ),
   );
 
+  // 8. Moonlit garden moss/grass ground texture
+  const grassMap = register(
+    makeCanvasTexture(
+      256,
+      256,
+      (ctx, w, h) => {
+        ctx.fillStyle = '#182b1e';
+        ctx.fillRect(0, 0, w, h);
+        let seed = 521;
+        const rand = () => {
+          seed = (seed * 16807) % 2147483647;
+          return (seed - 1) / 2147483646;
+        };
+        for (let i = 0; i < 650; i++) {
+          const x = rand() * w;
+          const y = rand() * h;
+          const r = 4 + rand() * 14;
+          ctx.fillStyle =
+            i % 3 === 0
+              ? 'rgba(38, 72, 46, 0.34)'
+              : i % 3 === 1
+                ? 'rgba(18, 34, 24, 0.38)'
+                : 'rgba(56, 94, 58, 0.2)';
+          ctx.beginPath();
+          ctx.ellipse(x, y, r, r * 0.65, rand() * Math.PI, 0, Math.PI * 2);
+          ctx.fill();
+        }
+      },
+      anisotropy,
+      true,
+      4.0,
+      4.0,
+    ),
+  );
+
   return {
     tileMap,
     mosaicMap,
@@ -321,11 +391,104 @@ function createKitchenTextures(anisotropy: number) {
     steelMap,
     woodMap,
     mesobMap,
+    grassMap,
     all: textures,
   };
 }
 
-export function createAddisKitchenStage(anisotropy: number): KitchenStage {
+/**
+ * Generates an organic bulging burlap jonya sack geometry (bottom-center pivot for grounded placement).
+ */
+function buildJonyaGeometry(
+  length: number,
+  height: number,
+  width: number,
+  seed: number,
+  cinchU: number | null,
+  upright = false,
+): THREE.BufferGeometry {
+  const uSteps = 22;
+  const vSteps = 18;
+  const cols = uSteps + 1;
+  const rows = vSteps + 1;
+  const positions = new Float32Array(cols * rows * 3);
+  const uvs = new Float32Array(cols * rows * 2);
+
+  for (let i = 0; i <= uSteps; i++) {
+    const u = i / uSteps;
+    const s = Math.sin(Math.PI * u);
+    const endDist = Math.abs(2 * u - 1);
+    const earMask = Math.pow(Math.max(0, (endDist - 0.52) / 0.48), 1.5);
+    const cinchScale =
+      cinchU !== null ? 1 - 0.16 * Math.exp(-Math.pow((u - cinchU) / 0.055, 2)) : 1.0;
+
+    for (let j = 0; j <= vSteps; j++) {
+      const v = j / vSteps;
+      const theta = v * Math.PI * 2;
+      const rawY = -Math.cos(theta);
+      const rawZ = Math.sin(theta);
+
+      const bulge = Math.pow(Math.max(0, s), 0.52);
+      const wrinkle =
+        (Math.sin(u * 13 + seed) * Math.cos(theta * 3 + seed * 0.7) * 0.014 +
+          Math.sin(u * 23 - theta * 2 + seed) * 0.008) *
+        s;
+
+      const idx = i * rows + j;
+      if (upright) {
+        // Upright stuffed coffee sack resting heavy on bottom (u=0 flat floor base, u=1 gathered cinched neck)
+        const y = u * height;
+        const baseSquash = 1 + 0.16 * Math.exp(-Math.pow(u / 0.22, 2));
+        const rx = (rawY * length * 0.5 * bulge * baseSquash + wrinkle) * cinchScale;
+        const rz = (rawZ * width * 0.5 * bulge * baseSquash + wrinkle) * cinchScale;
+        positions[idx * 3] = rx;
+        positions[idx * 3 + 1] = y;
+        positions[idx * 3 + 2] = rz;
+      } else {
+        // Horizontal pillow-style resting jonya sack
+        const x = (u - 0.5) * length;
+        const compY = rawY < 0 ? -Math.pow(Math.abs(rawY), 0.7) * 0.78 : Math.pow(rawY, 0.88) * 1.05;
+        const y = (compY * height * 0.5 * bulge + height * 0.36 + wrinkle) * cinchScale;
+        const z = (rawZ * width * 0.5 * (0.82 + 0.18 * bulge) * (1 + 0.12 * earMask) + wrinkle) * cinchScale;
+        positions[idx * 3] = x;
+        positions[idx * 3 + 1] = Math.max(0, y);
+        positions[idx * 3 + 2] = z;
+      }
+      uvs[idx * 2] = u;
+      uvs[idx * 2 + 1] = v;
+    }
+  }
+
+  const indices: number[] = [];
+  for (let i = 0; i < uSteps; i++) {
+    for (let j = 0; j < vSteps; j++) {
+      const a = i * rows + j;
+      const b = (i + 1) * rows + j;
+      const c = i * rows + (j + 1);
+      const d = (i + 1) * rows + (j + 1);
+      if (upright) {
+        indices.push(a, d, b);
+        indices.push(a, c, d);
+      } else {
+        indices.push(a, b, d);
+        indices.push(a, d, c);
+      }
+    }
+  }
+
+  const geo = new THREE.BufferGeometry();
+  geo.setAttribute('position', new THREE.BufferAttribute(positions, 3));
+  geo.setAttribute('uv', new THREE.BufferAttribute(uvs, 2));
+  geo.setAttribute('uv2', new THREE.BufferAttribute(new Float32Array(uvs), 2));
+  geo.setIndex(indices);
+  geo.computeVertexNormals();
+  return geo;
+}
+
+export function createAddisKitchenStage(
+  anisotropy: number,
+  worldTextures: WorldTextures,
+): KitchenStage {
   const group = new THREE.Group();
   group.name = 'addis_kitchen_stage';
   const kTex = createKitchenTextures(anisotropy);
@@ -346,7 +509,7 @@ export function createAddisKitchenStage(anisotropy: number): KitchenStage {
     new THREE.MeshStandardMaterial({
       color: 0xffffff,
       map: kTex.tileMap,
-      roughness: 0.19,
+      roughness: 0.18,
       metalness: 0.08,
     }),
   );
@@ -403,7 +566,7 @@ export function createAddisKitchenStage(anisotropy: number): KitchenStage {
     new THREE.MeshStandardMaterial({
       color: 0x3b352f,
       roughness: 0.28,
-      metalness: 0.12,
+      metalness: 0.14,
     }),
   );
   const mosaicMat = trackMat(
@@ -480,6 +643,58 @@ export function createAddisKitchenStage(anisotropy: number): KitchenStage {
       roughness: 0.15,
     }),
   );
+  const contactShadowMat = trackMat(
+    new THREE.MeshBasicMaterial({
+      map: worldTextures.contactShadowMap,
+      transparent: true,
+      depthWrite: false,
+      opacity: 0.52,
+    }),
+  );
+
+  // Reuse organic woven burlap PBR textures from street obstacle library
+  const bpbr = worldTextures.burlap;
+  const jonyaMats = [0, 1, 2].map((i) =>
+    trackMat(
+      new THREE.MeshPhysicalMaterial({
+        color: 0xffffff,
+        map: bpbr.albedoVariants[i],
+        normalMap: bpbr.normalMap,
+        normalScale: new THREE.Vector2(1.15, 1.15),
+        roughnessMap: bpbr.roughnessMap,
+        roughness: 1.0,
+        metalness: 0.0,
+        aoMap: bpbr.aoMap,
+        aoMapIntensity: 0.85,
+        sheen: 0.4,
+        sheenRoughness: 0.86,
+        sheenColor: new THREE.Color(0xf6e2b8),
+      }),
+    ),
+  );
+  const twineMat = trackMat(
+    new THREE.MeshStandardMaterial({
+      color: 0xffffff,
+      map: bpbr.twineMap,
+      normalMap: bpbr.twineNormalMap,
+      roughnessMap: bpbr.twineRoughnessMap,
+      roughness: 1.0,
+      metalness: 0.0,
+    }),
+  );
+  const beanMat = trackMat(
+    new THREE.MeshStandardMaterial({
+      color: 0x3b2214,
+      roughness: 0.36,
+      metalness: 0.08,
+    }),
+  );
+  const tearCavityMat = trackMat(
+    new THREE.MeshStandardMaterial({
+      color: 0x1b0f08,
+      roughness: 0.96,
+    }),
+  );
 
   // --- 1. Glossy Warm-Beige Tiled Floor ---
   const floor = new THREE.Mesh(trackGeo(new THREE.PlaneGeometry(ROOM_WIDTH, ROOM_DEPTH)), floorMat);
@@ -488,20 +703,12 @@ export function createAddisKitchenStage(anisotropy: number): KitchenStage {
   floor.receiveShadow = true;
   group.add(floor);
 
-  // Baseboard trim along back & right walls
   const backBaseboard = new THREE.Mesh(
     trackGeo(new THREE.BoxGeometry(ROOM_WIDTH, 0.12, 0.06)),
     woodMat,
   );
   backBaseboard.position.set(ROOM_CENTER_X, FLOOR_Y + 0.06, ROOM_BACK_Z + 0.03);
   group.add(backBaseboard);
-
-  const rightBaseboard = new THREE.Mesh(
-    trackGeo(new THREE.BoxGeometry(0.06, 0.12, ROOM_DEPTH)),
-    woodMat,
-  );
-  rightBaseboard.position.set(ROOM_RIGHT_X - 0.03, FLOOR_Y + 0.06, ROOM_CENTER_Z);
-  group.add(rightBaseboard);
 
   // --- 2. Recessed Tray Ceiling + Stepped Crown Molding + Central Warm Hanging Bulb ---
   const ceilingSlab = new THREE.Mesh(
@@ -518,49 +725,34 @@ export function createAddisKitchenStage(anisotropy: number): KitchenStage {
     band.position.set(x, y, z);
     group.add(band);
   };
-  // Outer soffit frame
   addTrayBand(ROOM_WIDTH + 0.2, trayDepth, ROOM_CENTER_X, ROOM_BACK_Z + trayDepth / 2, CEILING_Y, 0.34);
   addTrayBand(ROOM_WIDTH + 0.2, trayDepth, ROOM_CENTER_X, ROOM_FRONT_Z - trayDepth / 2, CEILING_Y, 0.34);
   addTrayBand(trayDepth, ROOM_DEPTH, ROOM_LEFT_X + trayDepth / 2, ROOM_CENTER_Z, CEILING_Y, 0.34);
   addTrayBand(trayDepth, ROOM_DEPTH, ROOM_RIGHT_X - trayDepth / 2, ROOM_CENTER_Z, CEILING_Y, 0.34);
-  // Inner stepped crown lip
   addTrayBand(ROOM_WIDTH - trayDepth * 1.6, 0.14, ROOM_CENTER_X, ROOM_BACK_Z + trayDepth + 0.05, CEILING_Y + 0.14, 0.14);
   addTrayBand(ROOM_WIDTH - trayDepth * 1.6, 0.14, ROOM_CENTER_X, ROOM_FRONT_Z - trayDepth - 0.05, CEILING_Y + 0.14, 0.14);
   addTrayBand(0.14, ROOM_DEPTH - trayDepth * 1.6, ROOM_LEFT_X + trayDepth + 0.05, ROOM_CENTER_Z, CEILING_Y + 0.14, 0.14);
   addTrayBand(0.14, ROOM_DEPTH - trayDepth * 1.6, ROOM_RIGHT_X - trayDepth - 0.05, ROOM_CENTER_Z, CEILING_Y + 0.14, 0.14);
 
-  // Hanging brass cord + warm filament bulb
   const bulbX = 0.85;
   const bulbZ = 0.65;
-  const cord = new THREE.Mesh(
-    trackGeo(new THREE.CylinderGeometry(0.014, 0.014, 0.92, 8)),
-    darkIronMat,
-  );
+  const cord = new THREE.Mesh(trackGeo(new THREE.CylinderGeometry(0.014, 0.014, 0.92, 8)), darkIronMat);
   cord.position.set(bulbX, CEILING_Y - 0.12, bulbZ);
   group.add(cord);
 
-  const canopy = new THREE.Mesh(
-    trackGeo(new THREE.CylinderGeometry(0.12, 0.06, 0.08, 12)),
-    brassMat,
-  );
+  const canopy = new THREE.Mesh(trackGeo(new THREE.CylinderGeometry(0.12, 0.06, 0.08, 12)), brassMat);
   canopy.position.set(bulbX, CEILING_Y + 0.31, bulbZ);
   group.add(canopy);
 
-  const shade = new THREE.Mesh(
-    trackGeo(new THREE.ConeGeometry(0.24, 0.16, 16, 1, true)),
-    brassMat,
-  );
+  const shade = new THREE.Mesh(trackGeo(new THREE.ConeGeometry(0.24, 0.16, 16, 1, true)), brassMat);
   shade.position.set(bulbX, CEILING_Y - 0.56, bulbZ);
   group.add(shade);
 
-  const bulbMesh = new THREE.Mesh(
-    trackGeo(new THREE.SphereGeometry(0.085, 14, 14)),
-    bulbMat,
-  );
+  const bulbMesh = new THREE.Mesh(trackGeo(new THREE.SphereGeometry(0.085, 14, 14)), bulbMat);
   bulbMesh.position.set(bulbX, CEILING_Y - 0.62, bulbZ);
   group.add(bulbMesh);
 
-  // --- 3. Back Wall (Left Terracotta Calm Panel + Right Modern Kitchen Run) ---
+  // --- 3. Back Wall (Terracotta Accent Panel + Modern Kitchen Run) ---
   const backWallLeft = new THREE.Mesh(
     trackGeo(new THREE.BoxGeometry(1.95, CEILING_Y + 0.4, 0.14)),
     terracottaWallMat,
@@ -577,7 +769,7 @@ export function createAddisKitchenStage(anisotropy: number): KitchenStage {
   backWallRight.receiveShadow = true;
   group.add(backWallRight);
 
-  // Subtle decorative Ethiopia-inspired woven wall plate high on back-left terracotta panel
+  // Woven decorative wall plate on back-left terracotta panel
   const wallPlate = new THREE.Mesh(
     trackGeo(new THREE.CylinderGeometry(0.32, 0.3, 0.04, 20)),
     mesobMat,
@@ -587,29 +779,19 @@ export function createAddisKitchenStage(anisotropy: number): KitchenStage {
   group.add(wallPlate);
 
   // Dark speckled mosaic tile backsplash behind stove & microwave
-  const backsplash = new THREE.Mesh(
-    trackGeo(new THREE.PlaneGeometry(2.35, 0.92)),
-    mosaicMat,
-  );
+  const backsplash = new THREE.Mesh(trackGeo(new THREE.PlaneGeometry(2.35, 0.92)), mosaicMat);
   backsplash.position.set(1.42, FLOOR_Y + 1.38, ROOM_BACK_Z + 0.012);
   group.add(backsplash);
 
-  // Modern Counter Run (lower cabinets + countertop)
-  const lowerCab = new THREE.Mesh(
-    trackGeo(new THREE.BoxGeometry(1.08, 0.88, 0.64)),
-    cabinetMat,
-  );
+  // Modern Counter Run (lower cabinets + stone countertop)
+  const lowerCab = new THREE.Mesh(trackGeo(new THREE.BoxGeometry(1.08, 0.88, 0.64)), cabinetMat);
   lowerCab.position.set(2.04, FLOOR_Y + 0.44, ROOM_BACK_Z + 0.34);
   group.add(lowerCab);
 
-  const counterTop = new THREE.Mesh(
-    trackGeo(new THREE.BoxGeometry(1.14, 0.06, 0.7)),
-    counterMat,
-  );
+  const counterTop = new THREE.Mesh(trackGeo(new THREE.BoxGeometry(1.14, 0.06, 0.7)), counterMat);
   counterTop.position.set(2.04, FLOOR_Y + 0.91, ROOM_BACK_Z + 0.36);
   group.add(counterTop);
 
-  // Cabinet door trims & brass knobs
   for (let i = 0; i < 2; i++) {
     const cx = 1.78 + i * 0.52;
     const panel = new THREE.Mesh(trackGeo(new THREE.BoxGeometry(0.46, 0.68, 0.03)), moldingMat);
@@ -620,29 +802,36 @@ export function createAddisKitchenStage(anisotropy: number): KitchenStage {
     group.add(knob);
   }
 
-  // Freestanding Gas Stove / Oven (x = 0.98)
-  const stoveBody = new THREE.Mesh(
-    trackGeo(new THREE.BoxGeometry(0.84, 0.89, 0.68)),
-    steelMat,
-  );
+  // Freestanding Gas Stove / Oven WITH open glass lid
+  const stoveBody = new THREE.Mesh(trackGeo(new THREE.BoxGeometry(0.84, 0.89, 0.68)), steelMat);
   stoveBody.position.set(0.98, FLOOR_Y + 0.445, ROOM_BACK_Z + 0.36);
   group.add(stoveBody);
 
-  const stoveTop = new THREE.Mesh(
-    trackGeo(new THREE.BoxGeometry(0.86, 0.05, 0.7)),
-    darkIronMat,
-  );
+  const stoveTop = new THREE.Mesh(trackGeo(new THREE.BoxGeometry(0.86, 0.05, 0.7)), darkIronMat);
   stoveTop.position.set(0.98, FLOOR_Y + 0.91, ROOM_BACK_Z + 0.36);
   group.add(stoveTop);
 
-  // 4 Gas burners
-  const burnerOffsets: [number, number][] = [
+  // Raised tempered-glass stove lid mounted upright at rear edge
+  const stoveLid = new THREE.Mesh(
+    trackGeo(new THREE.BoxGeometry(0.84, 0.58, 0.025)),
+    glassMullionMat,
+  );
+  stoveLid.position.set(0.98, FLOOR_Y + 1.22, ROOM_BACK_Z + 0.06);
+  stoveLid.rotation.x = -0.08;
+  group.add(stoveLid);
+  const stoveLidFrame = new THREE.Mesh(
+    trackGeo(new THREE.BoxGeometry(0.86, 0.03, 0.035)),
+    darkIronMat,
+  );
+  stoveLidFrame.position.set(0.98, FLOOR_Y + 1.5, ROOM_BACK_Z + 0.08);
+  group.add(stoveLidFrame);
+
+  for (const [bx, bz] of [
     [-0.22, -0.14],
     [0.22, -0.14],
     [-0.22, 0.14],
     [0.22, 0.14],
-  ];
-  for (const [bx, bz] of burnerOffsets) {
+  ] as [number, number][]) {
     const grate = new THREE.Mesh(
       trackGeo(new THREE.TorusGeometry(0.095, 0.014, 6, 12)),
       darkIronMat,
@@ -651,17 +840,10 @@ export function createAddisKitchenStage(anisotropy: number): KitchenStage {
     grate.position.set(0.98 + bx, FLOOR_Y + 0.945, ROOM_BACK_Z + 0.36 + bz);
     group.add(grate);
   }
-  // Oven glass window + bar handle + knobs
-  const ovenGlass = new THREE.Mesh(
-    trackGeo(new THREE.BoxGeometry(0.62, 0.42, 0.03)),
-    darkIronMat,
-  );
+  const ovenGlass = new THREE.Mesh(trackGeo(new THREE.BoxGeometry(0.62, 0.42, 0.03)), darkIronMat);
   ovenGlass.position.set(0.98, FLOOR_Y + 0.4, ROOM_BACK_Z + 0.705);
   group.add(ovenGlass);
-  const ovenHandle = new THREE.Mesh(
-    trackGeo(new THREE.BoxGeometry(0.58, 0.03, 0.05)),
-    steelMat,
-  );
+  const ovenHandle = new THREE.Mesh(trackGeo(new THREE.BoxGeometry(0.58, 0.03, 0.05)), steelMat);
   ovenHandle.position.set(0.98, FLOOR_Y + 0.65, ROOM_BACK_Z + 0.735);
   group.add(ovenHandle);
   for (let k = 0; k < 5; k++) {
@@ -671,7 +853,7 @@ export function createAddisKitchenStage(anisotropy: number): KitchenStage {
     group.add(knob);
   }
 
-  // Range hood above stove
+  // Range hood
   const hoodBase = new THREE.Mesh(trackGeo(new THREE.BoxGeometry(0.86, 0.16, 0.5)), steelMat);
   hoodBase.position.set(0.98, FLOOR_Y + 1.88, ROOM_BACK_Z + 0.27);
   group.add(hoodBase);
@@ -679,23 +861,14 @@ export function createAddisKitchenStage(anisotropy: number): KitchenStage {
   hoodFlue.position.set(0.98, FLOOR_Y + 2.6, ROOM_BACK_Z + 0.15);
   group.add(hoodFlue);
 
-  // Countertop Microwave (on countertop next to stove, x = 2.02)
-  const mwBody = new THREE.Mesh(
-    trackGeo(new THREE.BoxGeometry(0.56, 0.34, 0.38)),
-    steelMat,
-  );
+  // Countertop Microwave
+  const mwBody = new THREE.Mesh(trackGeo(new THREE.BoxGeometry(0.56, 0.34, 0.38)), steelMat);
   mwBody.position.set(2.02, FLOOR_Y + 1.11, ROOM_BACK_Z + 0.32);
   group.add(mwBody);
-  const mwDoor = new THREE.Mesh(
-    trackGeo(new THREE.BoxGeometry(0.38, 0.24, 0.02)),
-    darkIronMat,
-  );
+  const mwDoor = new THREE.Mesh(trackGeo(new THREE.BoxGeometry(0.38, 0.24, 0.02)), darkIronMat);
   mwDoor.position.set(1.94, FLOOR_Y + 1.11, ROOM_BACK_Z + 0.515);
   group.add(mwDoor);
-  const mwHandle = new THREE.Mesh(
-    trackGeo(new THREE.BoxGeometry(0.024, 0.18, 0.03)),
-    brassMat,
-  );
+  const mwHandle = new THREE.Mesh(trackGeo(new THREE.BoxGeometry(0.024, 0.18, 0.03)), brassMat);
   mwHandle.position.set(2.11, FLOOR_Y + 1.11, ROOM_BACK_Z + 0.53);
   group.add(mwHandle);
 
@@ -711,7 +884,6 @@ export function createAddisKitchenStage(anisotropy: number): KitchenStage {
     backing.position.set(cx, cabY, ROOM_BACK_Z + cabDepth / 2);
     group.add(backing);
 
-    // Top/bottom/side frame rails
     const tRail = new THREE.Mesh(trackGeo(new THREE.BoxGeometry(width, 0.09, cabDepth)), cabinetMat);
     tRail.position.set(cx, cabY + cabHeight / 2 - 0.045, ROOM_BACK_Z + cabDepth / 2);
     group.add(tRail);
@@ -725,7 +897,6 @@ export function createAddisKitchenStage(anisotropy: number): KitchenStage {
     rRail.position.set(cx + width / 2 - 0.04, cabY, ROOM_BACK_Z + cabDepth / 2);
     group.add(rRail);
 
-    // Glass pane + delicate wooden mullions
     const glass = new THREE.Mesh(
       trackGeo(new THREE.PlaneGeometry(width - 0.14, cabHeight - 0.16)),
       glassMullionMat,
@@ -740,7 +911,6 @@ export function createAddisKitchenStage(anisotropy: number): KitchenStage {
     hMullion.position.set(cx, cabY + 0.04, ROOM_BACK_Z + cabDepth + 0.01);
     group.add(hMullion);
 
-    // Stacked white sini cups visible warmly inside the glass cabinet
     for (let s = -1; s <= 1; s++) {
       const cup = new THREE.Mesh(trackGeo(new THREE.CylinderGeometry(0.06, 0.045, 0.08, 10)), siniMat);
       cup.position.set(cx + s * 0.2, cabY - 0.25, ROOM_BACK_Z + 0.2);
@@ -750,22 +920,14 @@ export function createAddisKitchenStage(anisotropy: number): KitchenStage {
   addUpperGlassCabinet(2.04, 1.06);
   addUpperGlassCabinet(3.04, 0.92);
 
-  // Brushed Stainless-Steel Refrigerator (far back-right, x = 3.08)
-  const fridgeBody = new THREE.Mesh(
-    trackGeo(new THREE.BoxGeometry(0.92, 2.02, 0.8)),
-    steelMat,
-  );
+  // Brushed Stainless-Steel Refrigerator
+  const fridgeBody = new THREE.Mesh(trackGeo(new THREE.BoxGeometry(0.92, 2.02, 0.8)), steelMat);
   fridgeBody.position.set(3.08, FLOOR_Y + 1.01, ROOM_BACK_Z + 0.42);
   fridgeBody.castShadow = true;
   group.add(fridgeBody);
-
-  const fridgeSplit = new THREE.Mesh(
-    trackGeo(new THREE.BoxGeometry(0.93, 0.025, 0.03)),
-    darkIronMat,
-  );
+  const fridgeSplit = new THREE.Mesh(trackGeo(new THREE.BoxGeometry(0.93, 0.025, 0.03)), darkIronMat);
   fridgeSplit.position.set(3.08, FLOOR_Y + 1.36, ROOM_BACK_Z + 0.825);
   group.add(fridgeSplit);
-
   const topHandle = new THREE.Mesh(trackGeo(new THREE.BoxGeometry(0.035, 0.34, 0.055)), brassMat);
   topHandle.position.set(2.74, FLOOR_Y + 1.56, ROOM_BACK_Z + 0.855);
   group.add(topHandle);
@@ -773,27 +935,131 @@ export function createAddisKitchenStage(anisotropy: number): KitchenStage {
   botHandle.position.set(2.74, FLOOR_Y + 1.04, ROOM_BACK_Z + 0.855);
   group.add(botHandle);
 
-  // --- 4. Right Traditional Terracotta Accent Wall + Skillet Rail + Coffee-Ceremony Corner ---
-  const rightWall = new THREE.Mesh(
-    trackGeo(new THREE.BoxGeometry(0.14, CEILING_Y + 0.4, ROOM_DEPTH)),
+  // --- 4. Right Terracotta Wall + NEW BACK-RIGHT ARCHWAY (Auntie's Entrance!) + Coffee Corner ---
+  const archBackEdge = KITCHEN_ARCHWAY_CENTER_Z - KITCHEN_ARCHWAY_WIDTH / 2; // -1.26
+  const archFrontEdge = KITCHEN_ARCHWAY_CENTER_Z + KITCHEN_ARCHWAY_WIDTH / 2; // +0.06
+  const rightWallThick = 0.16;
+  const rBackLen = archBackEdge - ROOM_BACK_Z; // 0.94
+  const rFrontLen = ROOM_FRONT_Z - archFrontEdge; // 8.94
+
+  const rightWallBack = new THREE.Mesh(
+    trackGeo(new THREE.BoxGeometry(rightWallThick, CEILING_Y + 0.4, rBackLen)),
     terracottaWallMat,
   );
-  rightWall.position.set(ROOM_RIGHT_X + 0.07, (CEILING_Y + 0.4) / 2, ROOM_CENTER_Z);
-  rightWall.receiveShadow = true;
-  group.add(rightWall);
+  rightWallBack.position.set(ROOM_RIGHT_X + rightWallThick / 2, (CEILING_Y + 0.4) / 2, ROOM_BACK_Z + rBackLen / 2);
+  rightWallBack.receiveShadow = true;
+  group.add(rightWallBack);
 
-  // Rustic wooden hanging rail + seasoned metal skillets & ladles
-  const railZ = 0.25;
-  const rail = new THREE.Mesh(trackGeo(new THREE.BoxGeometry(0.08, 0.09, 2.2)), woodMat);
-  rail.position.set(ROOM_RIGHT_X - 0.06, 2.02, railZ);
+  const rightWallFront = new THREE.Mesh(
+    trackGeo(new THREE.BoxGeometry(rightWallThick, CEILING_Y + 0.4, rFrontLen)),
+    terracottaWallMat,
+  );
+  rightWallFront.position.set(ROOM_RIGHT_X + rightWallThick / 2, (CEILING_Y + 0.4) / 2, archFrontEdge + rFrontLen / 2);
+  rightWallFront.receiveShadow = true;
+  group.add(rightWallFront);
+
+  const archHeaderH = CEILING_Y + 0.4 - KITCHEN_ARCHWAY_HEIGHT;
+  const rightWallHeader = new THREE.Mesh(
+    trackGeo(new THREE.BoxGeometry(rightWallThick, archHeaderH, KITCHEN_ARCHWAY_WIDTH)),
+    terracottaWallMat,
+  );
+  rightWallHeader.position.set(
+    ROOM_RIGHT_X + rightWallThick / 2,
+    KITCHEN_ARCHWAY_HEIGHT + archHeaderH / 2,
+    KITCHEN_ARCHWAY_CENTER_Z,
+  );
+  group.add(rightWallHeader);
+
+  // Warm wooden archway jambs & curved header trim
+  const archJambBack = new THREE.Mesh(
+    trackGeo(new THREE.BoxGeometry(rightWallThick + 0.08, KITCHEN_ARCHWAY_HEIGHT, 0.09)),
+    woodMat,
+  );
+  archJambBack.position.set(ROOM_RIGHT_X + rightWallThick / 2, FLOOR_Y + KITCHEN_ARCHWAY_HEIGHT / 2 - 0.02, archBackEdge - 0.03);
+  group.add(archJambBack);
+  const archJambFront = new THREE.Mesh(
+    trackGeo(new THREE.BoxGeometry(rightWallThick + 0.08, KITCHEN_ARCHWAY_HEIGHT, 0.09)),
+    woodMat,
+  );
+  archJambFront.position.set(ROOM_RIGHT_X + rightWallThick / 2, FLOOR_Y + KITCHEN_ARCHWAY_HEIGHT / 2 - 0.02, archFrontEdge + 0.03);
+  group.add(archJambFront);
+  const archTopTrim = new THREE.Mesh(
+    trackGeo(new THREE.BoxGeometry(rightWallThick + 0.08, 0.1, KITCHEN_ARCHWAY_WIDTH + 0.16)),
+    woodMat,
+  );
+  archTopTrim.position.set(ROOM_RIGHT_X + rightWallThick / 2, KITCHEN_ARCHWAY_HEIGHT + 0.02, KITCHEN_ARCHWAY_CENTER_Z);
+  group.add(archTopTrim);
+
+  // Subtle decorative curved inner arch spandrel
+  const archCurve = new THREE.Mesh(
+    trackGeo(
+      new THREE.TorusGeometry(
+        KITCHEN_ARCHWAY_WIDTH * 0.5 - 0.02,
+        0.045,
+        8,
+        20,
+        Math.PI,
+      ),
+    ),
+    woodMat,
+  );
+  archCurve.rotation.y = Math.PI / 2;
+  archCurve.position.set(ROOM_RIGHT_X + 0.02, KITCHEN_ARCHWAY_HEIGHT - KITCHEN_ARCHWAY_WIDTH * 0.45, KITCHEN_ARCHWAY_CENTER_Z);
+  group.add(archCurve);
+
+  // Warm adjacent dining/roasting alcove room behind the back-right archway (never a black void!)
+  const alcoveDepth = 1.9;
+  const alcoveFloor = new THREE.Mesh(
+    trackGeo(new THREE.PlaneGeometry(alcoveDepth, KITCHEN_ARCHWAY_WIDTH + 0.8)),
+    floorMat,
+  );
+  alcoveFloor.rotation.x = -Math.PI / 2;
+  alcoveFloor.position.set(ROOM_RIGHT_X + alcoveDepth / 2, FLOOR_Y, KITCHEN_ARCHWAY_CENTER_Z);
+  group.add(alcoveFloor);
+  const alcoveBackWall = new THREE.Mesh(
+    trackGeo(new THREE.BoxGeometry(0.12, CEILING_Y, KITCHEN_ARCHWAY_WIDTH + 1.2)),
+    creamWallMat,
+  );
+  alcoveBackWall.position.set(ROOM_RIGHT_X + alcoveDepth, CEILING_Y / 2, KITCHEN_ARCHWAY_CENTER_Z);
+  group.add(alcoveBackWall);
+  const alcoveSideBack = new THREE.Mesh(
+    trackGeo(new THREE.BoxGeometry(alcoveDepth, CEILING_Y, 0.12)),
+    terracottaWallMat,
+  );
+  alcoveSideBack.position.set(ROOM_RIGHT_X + alcoveDepth / 2, CEILING_Y / 2, archBackEdge - 0.42);
+  group.add(alcoveSideBack);
+  const alcoveSideFront = new THREE.Mesh(
+    trackGeo(new THREE.BoxGeometry(alcoveDepth, CEILING_Y, 0.12)),
+    terracottaWallMat,
+  );
+  alcoveSideFront.position.set(ROOM_RIGHT_X + alcoveDepth / 2, CEILING_Y / 2, archFrontEdge + 0.42);
+  group.add(alcoveSideFront);
+  const alcoveLight = new THREE.PointLight(0xffb562, 3.2, 5.2, 1.6);
+  alcoveLight.position.set(ROOM_RIGHT_X + 0.95, 2.05, KITCHEN_ARCHWAY_CENTER_Z);
+  group.add(alcoveLight);
+
+  // Wooden baseboard along front segment of right wall
+  const rightBaseboard = new THREE.Mesh(
+    trackGeo(new THREE.BoxGeometry(0.06, 0.12, rFrontLen)),
+    woodMat,
+  );
+  rightBaseboard.position.set(ROOM_RIGHT_X - 0.03, FLOOR_Y + 0.06, archFrontEdge + rFrontLen / 2);
+  group.add(rightBaseboard);
+
+  // Rustic wooden hanging rail + skillets, ladle & metal colander (shifted neatly beside archway)
+  const railZ = 1.28;
+  const rail = new THREE.Mesh(trackGeo(new THREE.BoxGeometry(0.08, 0.09, 2.15)), woodMat);
+  rail.position.set(ROOM_RIGHT_X - 0.06, 2.04, railZ);
   group.add(rail);
 
-  const skilletOffsets = [-0.72, -0.18, 0.36];
-  skilletOffsets.forEach((dz, i) => {
+  [-0.7, -0.18, 0.34].forEach((dz, i) => {
     const skGroup = new THREE.Group();
-    skGroup.position.set(ROOM_RIGHT_X - 0.1, 1.98, railZ + dz);
-    const radius = i === 1 ? 0.21 : 0.16;
-    const pan = new THREE.Mesh(trackGeo(new THREE.CylinderGeometry(radius, radius * 0.88, 0.05, 16)), darkIronMat);
+    skGroup.position.set(ROOM_RIGHT_X - 0.1, 2.0, railZ + dz);
+    const radius = i === 1 ? 0.2 : 0.15;
+    const pan = new THREE.Mesh(
+      trackGeo(new THREE.CylinderGeometry(radius, radius * 0.88, 0.05, 16)),
+      darkIronMat,
+    );
     pan.rotation.z = Math.PI / 2;
     pan.position.y = -0.34 - i * 0.03;
     skGroup.add(pan);
@@ -804,21 +1070,32 @@ export function createAddisKitchenStage(anisotropy: number): KitchenStage {
   });
   // Ladle
   const ladleHandle = new THREE.Mesh(trackGeo(new THREE.CylinderGeometry(0.012, 0.012, 0.42, 6)), steelMat);
-  ladleHandle.position.set(ROOM_RIGHT_X - 0.1, 1.77, railZ + 0.82);
+  ladleHandle.position.set(ROOM_RIGHT_X - 0.1, 1.79, railZ + 0.68);
   group.add(ladleHandle);
-  const ladleBowl = new THREE.Mesh(trackGeo(new THREE.SphereGeometry(0.065, 10, 8, 0, Math.PI * 2, 0, Math.PI * 0.55)), steelMat);
+  const ladleBowl = new THREE.Mesh(
+    trackGeo(new THREE.SphereGeometry(0.065, 10, 8, 0, Math.PI * 2, 0, Math.PI * 0.55)),
+    steelMat,
+  );
   ladleBowl.rotation.x = Math.PI;
-  ladleBowl.position.set(ROOM_RIGHT_X - 0.1, 1.56, railZ + 0.82);
+  ladleBowl.position.set(ROOM_RIGHT_X - 0.1, 1.58, railZ + 0.68);
   group.add(ladleBowl);
 
-  // Coffee-Ceremony Corner (tucked against right terracotta wall, completely clear of door lane!)
-  const coffeeX = ROOM_RIGHT_X - 0.62;
-  const coffeeZ = 0.92;
-  const lowTable = new THREE.Mesh(trackGeo(new THREE.BoxGeometry(0.84, 0.44, 1.45)), woodMat);
+  // Metal colander hanging on far-right hook
+  const colanderBowl = new THREE.Mesh(
+    trackGeo(new THREE.SphereGeometry(0.125, 14, 10, 0, Math.PI * 2, 0, Math.PI * 0.58)),
+    steelMat,
+  );
+  colanderBowl.rotation.z = Math.PI * 0.5;
+  colanderBowl.position.set(ROOM_RIGHT_X - 0.12, 1.74, railZ + 0.94);
+  group.add(colanderBowl);
+
+  // Coffee-Ceremony Corner beside the back-right archway (clear of Auntie's entrance path!)
+  const coffeeX = ROOM_RIGHT_X - 0.58;
+  const coffeeZ = 1.24;
+  const lowTable = new THREE.Mesh(trackGeo(new THREE.BoxGeometry(0.8, 0.44, 1.42)), woodMat);
   lowTable.position.set(coffeeX, FLOOR_Y + 0.22, coffeeZ);
   group.add(lowTable);
 
-  // Glowing charcoal brazier (midija) + clay jebena
   const addBrazierJebena = (bx: number, bz: number, scale: number) => {
     const brazier = new THREE.Mesh(
       trackGeo(new THREE.CylinderGeometry(0.16 * scale, 0.13 * scale, 0.18 * scale, 10)),
@@ -834,25 +1111,21 @@ export function createAddisKitchenStage(anisotropy: number): KitchenStage {
     embers.position.set(bx, FLOOR_Y + 0.44 + 0.18 * scale, bz);
     group.add(embers);
 
-    // Classic Ethiopian clay Jebena (round belly + tall neck + flared lip + spout)
     const belly = new THREE.Mesh(trackGeo(new THREE.SphereGeometry(0.13 * scale, 14, 12)), clayMat);
     belly.position.set(bx, FLOOR_Y + 0.44 + 0.3 * scale, bz);
     group.add(belly);
-
     const neck = new THREE.Mesh(
       trackGeo(new THREE.CylinderGeometry(0.032 * scale, 0.055 * scale, 0.22 * scale, 10)),
       clayMat,
     );
     neck.position.set(bx, FLOOR_Y + 0.44 + 0.46 * scale, bz);
     group.add(neck);
-
     const lip = new THREE.Mesh(
       trackGeo(new THREE.CylinderGeometry(0.052 * scale, 0.034 * scale, 0.05 * scale, 10)),
       clayMat,
     );
     lip.position.set(bx, FLOOR_Y + 0.44 + 0.57 * scale, bz);
     group.add(lip);
-
     const spout = new THREE.Mesh(
       trackGeo(new THREE.CylinderGeometry(0.015 * scale, 0.024 * scale, 0.16 * scale, 8)),
       clayMat,
@@ -861,60 +1134,137 @@ export function createAddisKitchenStage(anisotropy: number): KitchenStage {
     spout.position.set(bx - 0.1 * scale, FLOOR_Y + 0.44 + 0.39 * scale, bz);
     group.add(spout);
   };
-  addBrazierJebena(coffeeX - 0.04, coffeeZ - 0.32, 1.0);
-  addBrazierJebena(coffeeX + 0.14, coffeeZ + 0.44, 0.72);
+  addBrazierJebena(coffeeX - 0.04, coffeeZ - 0.34, 1.0);
+  addBrazierJebena(coffeeX + 0.14, coffeeZ + 0.42, 0.72);
 
-  // Stacked white sini cups on wooden rekebot tray
   const rekebot = new THREE.Mesh(trackGeo(new THREE.BoxGeometry(0.38, 0.05, 0.48)), woodMat);
   rekebot.position.set(coffeeX - 0.08, FLOOR_Y + 0.465, coffeeZ + 0.08);
   group.add(rekebot);
   for (let r = 0; r < 2; r++) {
     for (let c = 0; c < 3; c++) {
       const cup = new THREE.Mesh(trackGeo(new THREE.CylinderGeometry(0.045, 0.034, 0.065, 10)), siniMat);
-      cup.position.set(
-        coffeeX - 0.16 + r * 0.13,
-        FLOOR_Y + 0.525,
-        coffeeZ - 0.06 + c * 0.12,
-      );
+      cup.position.set(coffeeX - 0.16 + r * 0.13, FLOOR_Y + 0.525, coffeeZ - 0.06 + c * 0.12);
       group.add(cup);
     }
   }
 
   // Woven Mesob baskets beside the coffee corner
-  const mesob1 = new THREE.Mesh(
-    trackGeo(new THREE.CylinderGeometry(0.34, 0.24, 0.46, 16)),
-    mesobMat,
-  );
-  mesob1.position.set(ROOM_RIGHT_X - 0.52, FLOOR_Y + 0.23, 2.08);
+  const mesob1 = new THREE.Mesh(trackGeo(new THREE.CylinderGeometry(0.34, 0.24, 0.46, 16)), mesobMat);
+  mesob1.position.set(ROOM_RIGHT_X - 0.52, FLOOR_Y + 0.23, 2.38);
   group.add(mesob1);
-  const mesob1Lid = new THREE.Mesh(
-    trackGeo(new THREE.ConeGeometry(0.35, 0.28, 16)),
-    mesobMat,
-  );
-  mesob1Lid.position.set(ROOM_RIGHT_X - 0.52, FLOOR_Y + 0.6, 2.08);
+  const mesob1Lid = new THREE.Mesh(trackGeo(new THREE.ConeGeometry(0.35, 0.28, 16)), mesobMat);
+  mesob1Lid.position.set(ROOM_RIGHT_X - 0.52, FLOOR_Y + 0.6, 2.38);
   group.add(mesob1Lid);
 
-  const mesob2 = new THREE.Mesh(
-    trackGeo(new THREE.CylinderGeometry(0.24, 0.18, 0.34, 14)),
-    mesobMat,
-  );
-  mesob2.position.set(ROOM_RIGHT_X - 0.98, FLOOR_Y + 0.17, 2.38);
+  const mesob2 = new THREE.Mesh(trackGeo(new THREE.CylinderGeometry(0.24, 0.18, 0.34, 14)), mesobMat);
+  mesob2.position.set(ROOM_RIGHT_X - 0.96, FLOOR_Y + 0.17, 2.66);
   group.add(mesob2);
-  const mesob2Lid = new THREE.Mesh(
-    trackGeo(new THREE.ConeGeometry(0.25, 0.2, 14)),
-    mesobMat,
-  );
-  mesob2Lid.position.set(ROOM_RIGHT_X - 0.98, FLOOR_Y + 0.44, 2.38);
+  const mesob2Lid = new THREE.Mesh(trackGeo(new THREE.ConeGeometry(0.25, 0.2, 14)), mesobMat);
+  mesob2Lid.position.set(ROOM_RIGHT_X - 0.96, FLOOR_Y + 0.44, 2.66);
   group.add(mesob2Lid);
 
-  // --- 5. Left Wall With Prominent Hinged Exterior Door + Warm Street Light Leaks ---
+  // --- 5. Three Distinct Jonya (Burlap Coffee Sacks) Near the Runner ---
+  const jonyaGroup = new THREE.Group();
+  jonyaGroup.name = 'kitchen_jonya_sacks';
+  group.add(jonyaGroup);
+
+  const addGroundShadow = (x: number, z: number, radius: number) => {
+    const sh = new THREE.Mesh(trackGeo(new THREE.CircleGeometry(radius, 18)), contactShadowMat);
+    sh.rotation.x = -Math.PI / 2;
+    sh.position.set(x, FLOOR_Y + 0.004, z);
+    jonyaGroup.add(sh);
+  };
+
+  // Hero Jonya #1: Upright stuffed red/blue Ethiopian Arabica export sack right next to runner!
+  const heroJonya = new THREE.Group();
+  heroJonya.position.set(KITCHEN_HERO_JONYA_POS.x, KITCHEN_HERO_JONYA_POS.y, KITCHEN_HERO_JONYA_POS.z);
+  heroJonya.rotation.y = -0.35;
+  jonyaGroup.add(heroJonya);
+  addGroundShadow(KITCHEN_HERO_JONYA_POS.x, KITCHEN_HERO_JONYA_POS.z, 0.56);
+
+  const heroGeo = trackGeo(buildJonyaGeometry(0.68, 0.92, 0.64, 17, 0.84, true));
+  const heroMesh = new THREE.Mesh(heroGeo, jonyaMats[1]);
+  heroMesh.castShadow = true;
+  heroMesh.receiveShadow = true;
+  heroJonya.add(heroMesh);
+
+  // Braided twine cinch collar tying the top of the hero sack
+  const heroTwine = new THREE.Mesh(trackGeo(new THREE.TorusGeometry(0.18, 0.018, 7, 18)), twineMat);
+  heroTwine.rotation.x = Math.PI / 2;
+  heroTwine.position.y = 0.77;
+  heroJonya.add(heroTwine);
+
+  // Visible torn rip / dark cavity & peeking roasted beans on the runner-facing upper shoulder
+  const tearGroup = new THREE.Group();
+  tearGroup.position.set(-0.24, 0.6, 0.14);
+  tearGroup.rotation.set(0.12, -1.05, 0.08);
+  heroJonya.add(tearGroup);
+
+  const tearHole = new THREE.Mesh(trackGeo(new THREE.CircleGeometry(0.105, 10)), tearCavityMat);
+  tearHole.scale.set(1.25, 0.82, 1);
+  tearGroup.add(tearHole);
+
+  // Peeking roasted bean cluster inside the tear
+  const peekBeanGeo = trackGeo(new THREE.SphereGeometry(0.022, 6, 5));
+  for (let b = 0; b < 8; b++) {
+    const bm = new THREE.Mesh(peekBeanGeo, beanMat);
+    bm.scale.set(1.25, 0.75, 0.88);
+    const ang = (b / 8) * Math.PI * 2;
+    bm.position.set(Math.cos(ang) * 0.05, Math.sin(ang) * 0.032 - 0.01, 0.01);
+    bm.rotation.set(b * 0.5, b * 0.9, 0.3);
+    tearGroup.add(bm);
+  }
+  // Frayed burlap tear flaps curling outward slightly
+  const flapGeo = trackGeo(new THREE.BoxGeometry(0.08, 0.045, 0.012));
+  const topFlap = new THREE.Mesh(flapGeo, jonyaMats[1]);
+  topFlap.position.set(0, 0.085, 0.018);
+  topFlap.rotation.x = -0.65;
+  tearGroup.add(topFlap);
+  const botFlap = new THREE.Mesh(flapGeo, jonyaMats[1]);
+  botFlap.position.set(0, -0.075, 0.022);
+  botFlap.rotation.x = 0.75;
+  tearGroup.add(botFlap);
+
+  // Resting small spilled bean mound right at the base of the hero jonya
+  const moundGroup = new THREE.Group();
+  moundGroup.position.set(KITCHEN_HERO_JONYA_POS.x - 0.28, FLOOR_Y + 0.012, KITCHEN_HERO_JONYA_POS.z + 0.26);
+  jonyaGroup.add(moundGroup);
+  for (let m = 0; m < 10; m++) {
+    const bm = new THREE.Mesh(peekBeanGeo, beanMat);
+    bm.scale.set(1.25, 0.7, 0.85);
+    const r = 0.03 + (m % 4) * 0.045;
+    const a = m * 1.15;
+    bm.position.set(Math.cos(a) * r, 0, Math.sin(a) * r);
+    bm.rotation.y = a;
+    moundGroup.add(bm);
+  }
+
+  // Jonya #2: Green-banded "WASHED BUNA" horizontal pillow sack resting beside hero sack
+  const sack2Geo = trackGeo(buildJonyaGeometry(0.96, 0.42, 0.58, 31, 0.34, false));
+  const sack2 = new THREE.Mesh(sack2Geo, jonyaMats[2]);
+  sack2.position.set(1.98, FLOOR_Y, 1.16);
+  sack2.rotation.y = 0.42;
+  sack2.castShadow = true;
+  sack2.receiveShadow = true;
+  jonyaGroup.add(sack2);
+  addGroundShadow(1.98, 1.16, 0.62);
+
+  // Jonya #3: Natural golden-tan "ADDIS · LOT 04" sack stacked slightly atop Jonya #2
+  const sack3Geo = trackGeo(buildJonyaGeometry(0.84, 0.38, 0.52, 53, 0.62, false));
+  const sack3 = new THREE.Mesh(sack3Geo, jonyaMats[0]);
+  sack3.position.set(1.92, FLOOR_Y + 0.32, 1.12);
+  sack3.rotation.set(0.06, -0.22, -0.14);
+  sack3.castShadow = true;
+  sack3.receiveShadow = true;
+  jonyaGroup.add(sack3);
+
+  // --- 6. Left Wall + Physics-Driven Hinged Exterior Door + Light Leaks ---
   const doorFarEdge = KITCHEN_DOOR_HINGE_Z; // -1.26
   const doorNearEdge = KITCHEN_DOOR_CENTER_Z + KITCHEN_DOOR_WIDTH / 2; // +0.46
   const leftBackLen = doorFarEdge - ROOM_BACK_Z; // 0.94
-  const leftFrontLen = ROOM_FRONT_Z - doorNearEdge; // 5.14
+  const leftFrontLen = ROOM_FRONT_Z - doorNearEdge; // 8.54
   const wallThick = 0.18;
 
-  // Section behind door (closer to back wall)
   const leftWallBack = new THREE.Mesh(
     trackGeo(new THREE.BoxGeometry(wallThick, CEILING_Y + 0.4, leftBackLen)),
     creamWallMat,
@@ -923,7 +1273,6 @@ export function createAddisKitchenStage(anisotropy: number): KitchenStage {
   leftWallBack.receiveShadow = true;
   group.add(leftWallBack);
 
-  // Section in front of door (closer to camera)
   const leftWallFront = new THREE.Mesh(
     trackGeo(new THREE.BoxGeometry(wallThick, CEILING_Y + 0.4, leftFrontLen)),
     creamWallMat,
@@ -932,7 +1281,6 @@ export function createAddisKitchenStage(anisotropy: number): KitchenStage {
   leftWallFront.receiveShadow = true;
   group.add(leftWallFront);
 
-  // Header lintel above doorway
   const headerH = CEILING_Y + 0.4 - KITCHEN_DOOR_HEIGHT;
   const leftWallHeader = new THREE.Mesh(
     trackGeo(new THREE.BoxGeometry(wallThick, headerH, KITCHEN_DOOR_WIDTH)),
@@ -945,7 +1293,6 @@ export function createAddisKitchenStage(anisotropy: number): KitchenStage {
   );
   group.add(leftWallHeader);
 
-  // Thick wooden doorway casing & threshold plate
   const frameFar = new THREE.Mesh(
     trackGeo(new THREE.BoxGeometry(wallThick + 0.08, KITCHEN_DOOR_HEIGHT + 0.1, 0.11)),
     woodMat,
@@ -972,7 +1319,6 @@ export function createAddisKitchenStage(anisotropy: number): KitchenStage {
   threshold.position.set(ROOM_LEFT_X - wallThick / 2, FLOOR_Y, KITCHEN_DOOR_CENTER_Z);
   group.add(threshold);
 
-  // Hinged exterior door pivot at far-left doorway edge (swings swiftly outward to -X)
   const doorPivot = new THREE.Group();
   doorPivot.name = 'kitchen_door_pivot';
   doorPivot.position.set(ROOM_LEFT_X - wallThick * 0.45, FLOOR_Y + 0.02, doorFarEdge);
@@ -992,21 +1338,19 @@ export function createAddisKitchenStage(anisotropy: number): KitchenStage {
   doorLeaf.position.set(0, (KITCHEN_DOOR_HEIGHT - 0.07) / 2, KITCHEN_DOOR_WIDTH / 2 - 0.01);
   doorPivot.add(doorLeaf);
 
-  // Recessed raised molding panels on interior face of the door
-  const panelHeights: [number, number][] = [
+  const panelMat = trackMat(new THREE.MeshStandardMaterial({ color: 0x452614, roughness: 0.56 }));
+  for (const [py, ph] of [
     [0.62, 0.88],
     [1.76, 1.04],
-  ];
-  for (const [py, ph] of panelHeights) {
+  ] as [number, number][]) {
     const pMesh = new THREE.Mesh(
       trackGeo(new THREE.BoxGeometry(0.02, ph, KITCHEN_DOOR_WIDTH - 0.42)),
-      trackMat(new THREE.MeshStandardMaterial({ color: 0x452614, roughness: 0.56 })),
+      panelMat,
     );
     pMesh.position.set(0.048, py, KITCHEN_DOOR_WIDTH / 2 - 0.01);
     doorPivot.add(pMesh);
   }
 
-  // Brass lever handle & deadbolt on the near (latch) side
   const handlePlate = new THREE.Mesh(trackGeo(new THREE.BoxGeometry(0.03, 0.24, 0.07)), brassMat);
   handlePlate.position.set(0.055, 1.06, KITCHEN_DOOR_WIDTH - 0.2);
   doorPivot.add(handlePlate);
@@ -1014,12 +1358,12 @@ export function createAddisKitchenStage(anisotropy: number): KitchenStage {
   lever.position.set(0.09, 1.04, KITCHEN_DOOR_WIDTH - 0.24);
   doorPivot.add(lever);
 
-  // Warm exterior street light leak seams (visible while closed, fade gracefully as door swings open)
+  // Subtle moonlight/lantern leak seams along closed left door
   const leakMat = trackMat(
     new THREE.MeshBasicMaterial({
-      color: 0xffd08a,
+      color: 0xb8d4ff,
       transparent: true,
-      opacity: 0.92,
+      opacity: 0.72,
       blending: THREE.AdditiveBlending,
       depthWrite: false,
     }),
@@ -1040,14 +1384,13 @@ export function createAddisKitchenStage(anisotropy: number): KitchenStage {
   bottomLeak.position.set(ROOM_LEFT_X + 0.008, FLOOR_Y + 0.034, KITCHEN_DOOR_CENTER_Z);
   group.add(bottomLeak);
 
-  // Warm light spill cast softly onto the glossy tile right inside the door seam
   const spillCanvas = document.createElement('canvas');
   spillCanvas.width = 128;
   spillCanvas.height = 128;
   const spCtx = spillCanvas.getContext('2d')!;
   const spGrad = spCtx.createLinearGradient(0, 64, 128, 64);
-  spGrad.addColorStop(0, 'rgba(255, 206, 125, 0.65)');
-  spGrad.addColorStop(0.45, 'rgba(255, 190, 100, 0.22)');
+  spGrad.addColorStop(0, 'rgba(176, 208, 255, 0.42)');
+  spGrad.addColorStop(0.35, 'rgba(255, 198, 122, 0.24)');
   spGrad.addColorStop(1, 'rgba(255, 180, 90, 0.0)');
   spCtx.fillStyle = spGrad;
   spCtx.fillRect(0, 0, 128, 128);
@@ -1059,7 +1402,7 @@ export function createAddisKitchenStage(anisotropy: number): KitchenStage {
     new THREE.MeshBasicMaterial({
       map: spillTex,
       transparent: true,
-      opacity: 0.72,
+      opacity: 0.65,
       blending: THREE.AdditiveBlending,
       depthWrite: false,
     }),
@@ -1072,7 +1415,158 @@ export function createAddisKitchenStage(anisotropy: number): KitchenStage {
   floorSpill.position.set(ROOM_LEFT_X + 0.72, FLOOR_Y + 0.006, KITCHEN_DOOR_CENTER_Z);
   group.add(floorSpill);
 
-  // --- 6. Warm Interior Tungsten Lights (dim, cozy lobby mood; zero shadows for rock-solid FPS) ---
+  // --- 7. Lush Moonlit Night Garden Outside Left Door (warm lantern + cool moonlight) ---
+  const gardenGroup = new THREE.Group();
+  gardenGroup.name = 'moonlit_garden_exterior';
+  group.add(gardenGroup);
+
+  const lawnMat = trackMat(
+    new THREE.MeshStandardMaterial({
+      color: 0xffffff,
+      map: kTex.grassMap,
+      roughness: 0.94,
+    }),
+  );
+  const lawn = new THREE.Mesh(trackGeo(new THREE.PlaneGeometry(9.2, 12.6)), lawnMat);
+  lawn.rotation.x = -Math.PI / 2;
+  lawn.position.set(-6.45, 0.008, -1.35);
+  lawn.receiveShadow = true;
+  gardenGroup.add(lawn);
+
+  // Curved stone stepping path (~2.2m out from doorway, turning crisply right toward -Z road)
+  const stoneMat = trackMat(new THREE.MeshStandardMaterial({ color: 0x827b71, roughness: 0.88 }));
+  const pathSteps: [number, number, number, number][] = [
+    [-2.28, -0.4, 0.72, 0.92],
+    [-2.96, -0.52, 0.76, 0.86],
+    [-3.52, -0.78, 0.78, 0.84],
+    [-3.68, -1.36, 0.86, 0.72],
+    [-3.3, -1.96, 0.84, 0.72],
+    [-2.62, -2.42, 0.82, 0.74],
+    [-1.85, -2.8, 0.9, 0.76],
+  ];
+  const stepGeo = trackGeo(new THREE.CylinderGeometry(0.42, 0.46, 0.04, 9));
+  for (const [sx, sz, scx, scz] of pathSteps) {
+    const stone = new THREE.Mesh(stepGeo, stoneMat);
+    stone.position.set(sx, 0.022, sz);
+    stone.scale.set(scx, 1, scz);
+    stone.rotation.y = (sx + sz) * 0.6;
+    gardenGroup.add(stone);
+  }
+
+  // Layered tropical shrubs & foliage clusters framing the garden path
+  const foliageMats = [
+    trackMat(new THREE.MeshStandardMaterial({ color: 0x1e4d2b, roughness: 0.82 })),
+    trackMat(new THREE.MeshStandardMaterial({ color: 0x2b6636, roughness: 0.78 })),
+    trackMat(new THREE.MeshStandardMaterial({ color: 0x163920, roughness: 0.86 })),
+  ];
+  const shrubGeo = trackGeo(new THREE.DodecahedronGeometry(0.42, 1));
+  const shrubSpots: [number, number, number, number][] = [
+    [-2.65, 0.34, 0.92, 1.0],
+    [-3.28, 0.4, 1.15, 1.2],
+    [-4.1, 0.46, 0.55, 1.35],
+    [-4.45, 0.52, -0.35, 1.45],
+    [-4.48, 0.44, -1.48, 1.32],
+    [-4.18, 0.38, -2.35, 1.18],
+    [-2.65, 0.32, -1.55, 0.86],
+    [-3.45, 0.55, -2.95, 1.4],
+    [-5.15, 0.72, 0.85, 1.75],
+    [-5.25, 0.68, -2.25, 1.65],
+  ];
+  shrubSpots.forEach(([x, y, z, s], i) => {
+    const m = new THREE.Mesh(shrubGeo, foliageMats[i % foliageMats.length]);
+    m.position.set(x, y, z);
+    m.scale.set(s * 1.15, s * 0.82, s * 1.05);
+    m.rotation.set(i * 0.4, i * 1.1, 0);
+    gardenGroup.add(m);
+  });
+
+  // Broad Ethiopian enset/banana-style curved leaves near garden wall
+  const leafGeo = trackGeo(new THREE.PlaneGeometry(0.48, 1.65, 2, 4));
+  const lPos = leafGeo.attributes.position;
+  for (let i = 0; i < lPos.count; i++) {
+    const py = lPos.getY(i);
+    const curve = -Math.pow(py + 0.8, 2) * 0.14;
+    lPos.setZ(i, curve);
+  }
+  leafGeo.computeVertexNormals();
+  const ensetMat = trackMat(
+    new THREE.MeshStandardMaterial({
+      color: 0x2f7438,
+      roughness: 0.7,
+      side: THREE.DoubleSide,
+    }),
+  );
+  const ensetCenters: [number, number][] = [
+    [-4.95, 1.1],
+    [-4.85, -1.6],
+  ];
+  for (const [ex, ez] of ensetCenters) {
+    for (let k = 0; k < 5; k++) {
+      const leaf = new THREE.Mesh(leafGeo, ensetMat);
+      leaf.position.set(ex, 1.35, ez);
+      leaf.rotation.order = 'YXZ';
+      leaf.rotation.y = (k / 5) * Math.PI * 2 + ex;
+      leaf.rotation.x = 0.58 + (k % 2) * 0.22;
+      gardenGroup.add(leaf);
+    }
+  }
+
+  // Soft bougainvillea blossoms accenting one garden bush
+  const blossomMat = trackMat(new THREE.MeshStandardMaterial({ color: 0xc0266d, roughness: 0.72 }));
+  const blossomGeo = trackGeo(new THREE.SphereGeometry(0.085, 6, 5));
+  [
+    [-3.15, 0.72, 1.02],
+    [-3.38, 0.62, 0.94],
+    [-3.05, 0.6, 1.18],
+    [-4.32, 0.82, -1.35],
+    [-4.15, 0.74, -1.55],
+  ].forEach(([bx, by, bz]) => {
+    const fl = new THREE.Mesh(blossomGeo, blossomMat);
+    fl.position.set(bx, by, bz);
+    gardenGroup.add(fl);
+  });
+
+  // Low residential compound stucco wall edge along far left perimeter
+  const gardenWall = new THREE.Mesh(
+    trackGeo(new THREE.BoxGeometry(0.24, 1.18, 9.6)),
+    creamWallMat,
+  );
+  gardenWall.position.set(-5.8, 0.59, -0.7);
+  gardenGroup.add(gardenWall);
+
+  // Warm brass garden lantern post beside the path curve
+  const lanternX = -2.36;
+  const lanternZ = 0.68;
+  const post = new THREE.Mesh(trackGeo(new THREE.CylinderGeometry(0.04, 0.055, 1.72, 8)), darkIronMat);
+  post.position.set(lanternX, 0.86, lanternZ);
+  gardenGroup.add(post);
+  const lanternCap = new THREE.Mesh(trackGeo(new THREE.ConeGeometry(0.18, 0.14, 6)), darkIronMat);
+  lanternCap.position.set(lanternX, 1.84, lanternZ);
+  gardenGroup.add(lanternCap);
+  const lanternGlass = new THREE.Mesh(
+    trackGeo(new THREE.CylinderGeometry(0.1, 0.085, 0.22, 6)),
+    trackMat(
+      new THREE.MeshStandardMaterial({
+        color: 0xffefc9,
+        emissive: 0xffb347,
+        emissiveIntensity: 2.0,
+        roughness: 0.2,
+      }),
+    ),
+  );
+  lanternGlass.position.set(lanternX, 1.7, lanternZ);
+  gardenGroup.add(lanternGlass);
+
+  // Warm lantern glow + cool moonlight rim over the garden path
+  const gardenLanternLight = new THREE.PointLight(0xffb45c, 4.6, 8.5, 1.5);
+  gardenLanternLight.position.set(lanternX, 1.75, lanternZ);
+  gardenGroup.add(gardenLanternLight);
+
+  const gardenMoonLight = new THREE.PointLight(0x7ca6ff, 3.4, 11, 1.35);
+  gardenMoonLight.position.set(-4.2, 4.2, -1.6);
+  gardenGroup.add(gardenMoonLight);
+
+  // --- 8. Warm Dim Interior Tungsten Lights ---
   const bulbLight = new THREE.PointLight(0xffbe6b, 5.2, 13, 1.55);
   bulbLight.position.set(bulbX, CEILING_Y - 0.75, bulbZ);
   group.add(bulbLight);
@@ -1085,7 +1579,7 @@ export function createAddisKitchenStage(anisotropy: number): KitchenStage {
   brazierGlow.position.set(coffeeX - 0.1, FLOOR_Y + 0.85, coffeeZ - 0.1);
   group.add(brazierGlow);
 
-  // Soft warm dust/steam puff pool around doorway threshold
+  // --- 9. Dust/Steam Puff Pool & Roasted Coffee Bean Particle Pool ---
   const puffGeo = trackGeo(new THREE.SphereGeometry(0.18, 7, 6));
   const dustPuffs: DustPuff[] = [];
   for (let i = 0; i < 20; i++) {
@@ -1103,16 +1597,52 @@ export function createAddisKitchenStage(anisotropy: number): KitchenStage {
     dustPuffs.push({ mesh, mat, vx: 0, vy: 0, vz: 0, life: 0, maxLife: 0.55, baseScale: 1 });
   }
 
+  const beanGeo = trackGeo(new THREE.SphereGeometry(0.024, 6, 5));
+  const beans: BeanParticle[] = [];
+  for (let i = 0; i < 36; i++) {
+    const mesh = new THREE.Mesh(beanGeo, beanMat);
+    mesh.scale.set(1.25, 0.72, 0.88);
+    mesh.visible = false;
+    group.add(mesh);
+    beans.push({
+      mesh,
+      mode: 'none',
+      vx: 0,
+      vy: 0,
+      vz: 0,
+      rx: 0,
+      ry: 0,
+      life: 0,
+      maxLife: 0.6,
+      startX: 0,
+      startY: 0,
+      startZ: 0,
+      destX: 0,
+      destY: 0,
+      destZ: 0,
+    });
+  }
+
+  const doorPhysics = createDoorPhysicsState();
   let currentOpenFactor = 0;
 
   function setDoorAngle(angleRad: number, openFactor: number) {
     doorPivot.rotation.y = angleRad;
+    doorPhysics.angleRad = Math.max(0, -angleRad);
     currentOpenFactor = Math.max(0, Math.min(1, openFactor));
     const leakFade = Math.max(0, 1 - currentOpenFactor * 2.4);
-    leakMat.opacity = 0.92 * leakFade;
+    leakMat.opacity = 0.72 * leakFade;
     vertLeak.visible = leakFade > 0.01;
     bottomLeak.visible = leakFade > 0.01;
-    floorSpillMat.opacity = 0.72 * Math.max(0, 1 - currentOpenFactor * 1.4);
+    floorSpillMat.opacity = 0.65 * Math.max(0, 1 - currentOpenFactor * 1.4);
+  }
+
+  function impulseDoorOpen(angularImpulse = 9.4) {
+    impulseDoorPhysics(doorPhysics, angularImpulse, KITCHEN_DOOR_OPEN_ANGLE_RAD, 46, 5.8);
+  }
+
+  function startDoorClose(initialPush = -1.8) {
+    setDoorCloseTarget(doorPhysics, initialPush);
   }
 
   function setLightingFactor(interiorWeight: number) {
@@ -1120,6 +1650,20 @@ export function createAddisKitchenStage(anisotropy: number): KitchenStage {
     bulbLight.intensity = 5.2 * w;
     bounceLight.intensity = 2.4 * w;
     brazierGlow.intensity = 1.1 * w;
+    alcoveLight.intensity = 3.2 * w;
+  }
+
+  function setGardenLightFactor(gardenWeight: number) {
+    const w = Math.max(0, Math.min(1.5, gardenWeight));
+    gardenLanternLight.intensity = 4.6 * w;
+    gardenMoonLight.intensity = 3.4 * w;
+  }
+
+  function setJonyaTearProgress(progress: number) {
+    const p = Math.max(0, Math.min(1, progress));
+    const s = 0.52 + p * 0.58;
+    tearGroup.scale.set(s, s, 1);
+    moundGroup.scale.setScalar(0.4 + p * 0.75);
   }
 
   function emitDoorBurst() {
@@ -1128,8 +1672,8 @@ export function createAddisKitchenStage(anisotropy: number): KitchenStage {
       const alongZ = KITCHEN_DOOR_CENTER_Z + (Math.random() - 0.5) * (KITCHEN_DOOR_WIDTH * 0.92);
       const height = i < 12 ? FLOOR_Y + 0.08 + Math.random() * 0.35 : FLOOR_Y + 0.35 + Math.random() * 1.9;
       p.mesh.position.set(ROOM_LEFT_X - 0.1 + (Math.random() - 0.5) * 0.25, height, alongZ);
-      p.vx = -0.8 - Math.random() * 2.4;
-      p.vy = 0.25 + Math.random() * 0.9;
+      p.vx = -1.1 - Math.random() * 2.8;
+      p.vy = 0.25 + Math.random() * 0.95;
       p.vz = (Math.random() - 0.5) * 1.4;
       p.maxLife = 0.42 + Math.random() * 0.36;
       p.life = p.maxLife;
@@ -1140,10 +1684,73 @@ export function createAddisKitchenStage(anisotropy: number): KitchenStage {
     }
   }
 
+  function emitBeanSpill(
+    originX = KITCHEN_HERO_JONYA_POS.x - 0.25,
+    originY = 0.68,
+    originZ = KITCHEN_HERO_JONYA_POS.z + 0.05,
+  ) {
+    let spawned = 0;
+    for (const b of beans) {
+      if (b.mode !== 'none') continue;
+      b.mode = 'spill';
+      b.mesh.position.set(originX, originY, originZ);
+      b.vx = -1.6 - Math.random() * 2.6;
+      b.vy = 1.4 + Math.random() * 2.2;
+      b.vz = (Math.random() - 0.5) * 2.1;
+      b.rx = (Math.random() - 0.5) * 14;
+      b.ry = (Math.random() - 0.5) * 14;
+      b.maxLife = 1.15 + Math.random() * 0.55;
+      b.life = b.maxLife;
+      b.mesh.visible = true;
+      spawned += 1;
+      if (spawned >= 20) break;
+    }
+  }
+
+  function emitHeistScoopBean(destX: number, destY: number, destZ: number) {
+    for (const b of beans) {
+      if (b.mode !== 'none') continue;
+      b.mode = 'pour';
+      b.startX = KITCHEN_HERO_JONYA_POS.x - 0.2;
+      b.startY = 0.64;
+      b.startZ = KITCHEN_HERO_JONYA_POS.z + 0.1;
+      b.destX = destX;
+      b.destY = destY;
+      b.destZ = destZ;
+      b.maxLife = 0.42;
+      b.life = b.maxLife;
+      b.rx = (Math.random() - 0.5) * 10;
+      b.ry = (Math.random() - 0.5) * 10;
+      b.mesh.position.set(b.startX, b.startY, b.startZ);
+      b.mesh.visible = true;
+      break;
+    }
+  }
+
+  function resetHeistProps() {
+    setJonyaTearProgress(0.35);
+    for (const b of beans) {
+      b.mode = 'none';
+      b.life = 0;
+      b.mesh.visible = false;
+    }
+  }
+
   function update(dt: number, time: number) {
-    // Subtle alive warm flicker on the hanging bulb & charcoal brazier embers
     const emberFlicker = 0.88 + Math.sin(time * 9.5) * 0.08 + Math.sin(time * 16.3) * 0.04;
     emberMat.emissiveIntensity = 1.2 * emberFlicker;
+
+    // Advance real angular spring/hinge physics when unlatched
+    if (!doorPhysics.latched) {
+      const stepped = stepDoorPhysics(doorPhysics, dt);
+      doorPivot.rotation.y = stepped.angleRad;
+      currentOpenFactor = stepped.openFactor;
+      const leakFade = Math.max(0, 1 - currentOpenFactor * 2.4);
+      leakMat.opacity = 0.72 * leakFade;
+      vertLeak.visible = leakFade > 0.01;
+      bottomLeak.visible = leakFade > 0.01;
+      floorSpillMat.opacity = 0.65 * Math.max(0, 1 - currentOpenFactor * 1.4);
+    }
 
     for (const p of dustPuffs) {
       if (!p.mesh.visible) continue;
@@ -1162,13 +1769,52 @@ export function createAddisKitchenStage(anisotropy: number): KitchenStage {
       p.mesh.scale.set(scale, scale * 0.72, scale);
       p.mat.opacity = 0.44 * (1 - t) * (1 - t);
     }
+
+    for (const b of beans) {
+      if (b.mode === 'none') continue;
+      b.life -= dt;
+      if (b.life <= 0) {
+        b.mode = 'none';
+        b.mesh.visible = false;
+        continue;
+      }
+      b.mesh.rotation.x += b.rx * dt;
+      b.mesh.rotation.y += b.ry * dt;
+      if (b.mode === 'pour') {
+        const t = 1 - b.life / b.maxLife;
+        const x = b.startX + (b.destX - b.startX) * t;
+        const z = b.startZ + (b.destZ - b.startZ) * t;
+        const arc = Math.sin(t * Math.PI) * 0.16;
+        const y = b.startY + (b.destY - b.startY) * t + arc;
+        b.mesh.position.set(x, y, z);
+      } else {
+        b.vy -= 9.8 * dt;
+        b.mesh.position.x += b.vx * dt;
+        b.mesh.position.y += b.vy * dt;
+        b.mesh.position.z += b.vz * dt;
+        if (b.mesh.position.y < FLOOR_Y + 0.018) {
+          b.mesh.position.y = FLOOR_Y + 0.018;
+          b.vy = -b.vy * 0.38;
+          b.vx *= 0.68;
+          b.vz *= 0.68;
+        }
+      }
+    }
   }
 
   function reset() {
     group.position.set(0, 0, 0);
     group.visible = true;
-    setDoorAngle(0, 0);
+    resetDoorPhysicsState(doorPhysics);
+    doorPivot.rotation.y = 0;
+    currentOpenFactor = 0;
+    leakMat.opacity = 0.72;
+    vertLeak.visible = true;
+    bottomLeak.visible = true;
+    floorSpillMat.opacity = 0.65;
     setLightingFactor(1);
+    setGardenLightFactor(1);
+    resetHeistProps();
     for (const p of dustPuffs) {
       p.life = 0;
       p.mesh.visible = false;
@@ -1186,9 +1832,17 @@ export function createAddisKitchenStage(anisotropy: number): KitchenStage {
 
   return {
     group,
+    doorPhysics,
     setDoorAngle,
+    impulseDoorOpen,
+    startDoorClose,
     setLightingFactor,
+    setGardenLightFactor,
+    setJonyaTearProgress,
     emitDoorBurst,
+    emitBeanSpill,
+    emitHeistScoopBean,
+    resetHeistProps,
     update,
     reset,
     dispose,

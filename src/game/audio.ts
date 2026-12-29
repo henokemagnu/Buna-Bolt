@@ -699,6 +699,87 @@ class BunaAudioManager {
     noise.stop(now + 0.56);
   }
 
+  public playAuntieShout() {
+    const ctx = this.ensureContext();
+    const out = this.createPannedNode(0.2);
+    if (!ctx || !out) return;
+    const now = ctx.currentTime;
+
+    // Playful comic scolding shout ("EYYY-YAA!") using formant-like pitched sawtooth + bandpass sweep
+    const voice = ctx.createOscillator();
+    const bp = ctx.createBiquadFilter();
+    const gain = ctx.createGain();
+    voice.type = 'sawtooth';
+    voice.frequency.setValueAtTime(360, now);
+    voice.frequency.exponentialRampToValueAtTime(640, now + 0.08);
+    voice.frequency.exponentialRampToValueAtTime(490, now + 0.19);
+    voice.frequency.exponentialRampToValueAtTime(720, now + 0.27);
+    voice.frequency.exponentialRampToValueAtTime(390, now + 0.42);
+
+    bp.type = 'bandpass';
+    bp.frequency.setValueAtTime(1150, now);
+    bp.frequency.exponentialRampToValueAtTime(1950, now + 0.12);
+    bp.frequency.exponentialRampToValueAtTime(1420, now + 0.3);
+    bp.frequency.exponentialRampToValueAtTime(860, now + 0.42);
+    bp.Q.value = 3.2;
+
+    gain.gain.setValueAtTime(0.001, now);
+    gain.gain.linearRampToValueAtTime(0.26, now + 0.025);
+    gain.gain.setValueAtTime(0.24, now + 0.16);
+    gain.gain.exponentialRampToValueAtTime(0.001, now + 0.44);
+
+    voice.connect(bp);
+    bp.connect(gain);
+    gain.connect(out);
+    voice.start(now);
+    voice.stop(now + 0.45);
+
+    // Quick wooden mamaseya whoosh accent
+    const swish = ctx.createBufferSource();
+    swish.buffer = this.createNoiseBuffer(ctx, 0.18);
+    const sFilter = ctx.createBiquadFilter();
+    sFilter.type = 'bandpass';
+    sFilter.frequency.setValueAtTime(900, now);
+    sFilter.frequency.exponentialRampToValueAtTime(2400, now + 0.14);
+    sFilter.Q.value = 1.8;
+    const sGain = ctx.createGain();
+    sGain.gain.setValueAtTime(0.001, now);
+    sGain.gain.linearRampToValueAtTime(0.14, now + 0.03);
+    sGain.gain.exponentialRampToValueAtTime(0.001, now + 0.17);
+    swish.connect(sFilter);
+    sFilter.connect(sGain);
+    sGain.connect(out);
+    swish.start(now);
+    swish.stop(now + 0.18);
+  }
+
+  public playBeanSpill() {
+    const ctx = this.ensureContext();
+    const out = this.createPannedNode(-0.14);
+    if (!ctx || !out) return;
+    const now = ctx.currentTime;
+
+    // Rapid dry rattle of roasted coffee beans bouncing off glossy tile
+    const delays = [0, 0.032, 0.058, 0.088, 0.125, 0.155, 0.195, 0.24];
+    for (let i = 0; i < delays.length; i++) {
+      const t = now + delays[i];
+      const osc = ctx.createOscillator();
+      const gain = ctx.createGain();
+      osc.type = 'triangle';
+      const baseFreq = 1650 + ((i * 347) % 920);
+      osc.frequency.setValueAtTime(baseFreq, t);
+      osc.frequency.exponentialRampToValueAtTime(baseFreq * 0.52, t + 0.022);
+      const amp = 0.075 * (1 - i * 0.075);
+      gain.gain.setValueAtTime(0.001, t);
+      gain.gain.linearRampToValueAtTime(Math.max(0.02, amp), t + 0.003);
+      gain.gain.exponentialRampToValueAtTime(0.001, t + 0.026);
+      osc.connect(gain);
+      gain.connect(out);
+      osc.start(t);
+      osc.stop(t + 0.03);
+    }
+  }
+
   // --- Original Soundtrack Slot (Section 10.3) ---
   public subscribeMusicStatus(cb: (status: MusicSlotStatus) => void) {
     this.onStatusChange = cb;
