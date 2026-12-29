@@ -81,6 +81,8 @@ import {
   POWERUP_STEP_BONUS,
   POWERUP_BASE_SPAWN_CHANCE,
   POWERUP_ABUNDANCE_STEP,
+  POWERUP_SPAWN_WEIGHTS,
+  pickPowerUpType,
   SURPRISE_BOX_AIR_Y,
   SURPRISE_BOX_COST_SINI,
   SURPRISE_BOX_INTERVALS_METERS,
@@ -1399,7 +1401,7 @@ test('Upgrades economy, atomic deduction, free Surprise Box tokens, server/clien
   }
 });
 
-test('Power-Up Abundance adds +5% road spawn chance per tier (14% to 39%) across all 3 power-ups equally and persists cleanly', () => {
+test('Power-Up Abundance adds +5% road spawn chance per tier (14% to 39%) with Gasha Shield reduced by 50% and persists cleanly', () => {
   assert.equal(POWERUP_BASE_SPAWN_CHANCE, 0.14);
   assert.equal(POWERUP_ABUNDANCE_STEP, 0.05);
   assert.deepEqual(
@@ -1429,7 +1431,15 @@ test('Power-Up Abundance adds +5% road spawn chance per tier (14% to 39%) across
   });
   assert.equal(tier5Chunk.collectibles.some((c) => c.kind === 'powerup'), true);
 
-  // Deterministic PRNG empirical check: Tier 5 (~39%) boosts overall drops equally across all 3 power-ups
+  // Deterministic PRNG empirical check: Tier 5 (~39%) boosts overall drops with Gasha Shield at 50% of original share (1/3 -> 1/6)
+  assert.deepEqual(POWERUP_SPAWN_WEIGHTS, { buna_magnet: 5, jebena_boost: 5, teff_shield: 2 });
+  assert.equal(pickPowerUpType(() => 0.0), 'buna_magnet');
+  assert.equal(pickPowerUpType(() => 5 / 12 - 0.001), 'buna_magnet');
+  assert.equal(pickPowerUpType(() => 5 / 12 + 0.001), 'jebena_boost');
+  assert.equal(pickPowerUpType(() => 10 / 12 - 0.001), 'jebena_boost');
+  assert.equal(pickPowerUpType(() => 10 / 12 + 0.001), 'teff_shield');
+  assert.equal(pickPowerUpType(() => 0.999), 'teff_shield');
+
   let seed = 1337;
   const seededRng = () => {
     seed = (seed * 1664525 + 1013904223) >>> 0;
@@ -1452,9 +1462,13 @@ test('Power-Up Abundance adds +5% road spawn chance per tier (14% to 39%) across
   }
   assert.ok(Math.abs(tier0Drops / 3000 - 0.14) < 0.025, `Expected ~14%, got ${tier0Drops / 3000}`);
   assert.ok(Math.abs(tier5Drops / 3000 - 0.39) < 0.025, `Expected ~39%, got ${tier5Drops / 3000}`);
+  const expectedShares = { buna_magnet: 5 / 12, jebena_boost: 5 / 12, teff_shield: 2 / 12 };
   for (const k of ['buna_magnet', 'jebena_boost', 'teff_shield'] as const) {
     const share = typeCounts[k] / tier5Drops;
-    assert.ok(Math.abs(share - 1 / 3) < 0.05, `Expected ~33.3% share for ${k}, got ${share}`);
+    assert.ok(
+      Math.abs(share - expectedShares[k]) < 0.05,
+      `Expected ~${(expectedShares[k] * 100).toFixed(1)}% share for ${k}, got ${(share * 100).toFixed(1)}%`,
+    );
   }
 
   // Purchase economy: insufficient Sini rejected cleanly, Tiers 1..5 deduct 250..4000 Sini

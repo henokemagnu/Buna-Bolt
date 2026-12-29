@@ -211,6 +211,29 @@ export function getSurpriseBoxIntervalMeters(tier: number): number {
 export const POWERUP_BASE_SPAWN_CHANCE = 0.14;
 export const POWERUP_ABUNDANCE_STEP = 0.05;
 
+/**
+ * Relative spawn weights when a power-up slot rolls.
+ * Gasha Shield (teff_shield) is reduced by 50% compared to the original
+ * 1/3 equal share (1/3 -> 1/6 = 2/12), while total power-up drop cadence
+ * remains unchanged (buna_magnet 5/12, jebena_boost 5/12, teff_shield 2/12).
+ */
+export const POWERUP_SPAWN_WEIGHTS: Readonly<Record<PowerUpType, number>> = {
+  buna_magnet: 5,
+  jebena_boost: 5,
+  teff_shield: 2,
+};
+
+export function pickPowerUpType(rng: () => number = Math.random): PowerUpType {
+  const roll = rng() * (POWERUP_SPAWN_WEIGHTS.buna_magnet + POWERUP_SPAWN_WEIGHTS.jebena_boost + POWERUP_SPAWN_WEIGHTS.teff_shield);
+  if (roll < POWERUP_SPAWN_WEIGHTS.buna_magnet) {
+    return 'buna_magnet';
+  }
+  if (roll < POWERUP_SPAWN_WEIGHTS.buna_magnet + POWERUP_SPAWN_WEIGHTS.jebena_boost) {
+    return 'jebena_boost';
+  }
+  return 'teff_shield';
+}
+
 export function getPowerUpSpawnChance(tier: number): number {
   const safeTier = clampUpgradeTier(tier);
   return Math.min(1, Number((POWERUP_BASE_SPAWN_CHANCE + safeTier * POWERUP_ABUNDANCE_STEP).toFixed(4)));
@@ -1434,8 +1457,7 @@ export function generateTrackPattern(
       zOffset: 5.0,
     });
   } else if (rng() < powerUpSpawnChance) {
-    const powerTypes: PowerUpType[] = ['buna_magnet', 'jebena_boost', 'teff_shield'];
-    const powerUpType = powerTypes[Math.floor(rng() * powerTypes.length)];
+    const powerUpType = pickPowerUpType(rng);
     collectibles.push({
       lane: safeExtraLane,
       kind: 'powerup',
