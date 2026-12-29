@@ -172,6 +172,18 @@ export function animateArticulatedHand(
   hand.thumbTip.rotation.z = -side * (0.2 + c * 0.34);
 }
 
+interface EthiopianCourtSneakerMaterials {
+  suedeMat: THREE.MeshStandardMaterial;
+  toePerfMat: THREE.MeshStandardMaterial;
+  tibebMat: THREE.MeshStandardMaterial;
+  eyestayTrimMat: THREE.MeshStandardMaterial;
+  tongueMat: THREE.MeshStandardMaterial;
+  laceMat: THREE.MeshStandardMaterial;
+  flagTabMat: THREE.MeshStandardMaterial;
+  sockLinerMat: THREE.MeshStandardMaterial;
+  eyeletMetalMat: THREE.MeshStandardMaterial;
+}
+
 interface LegBuildOptions {
   side: -1 | 1;
   hips: THREE.Group;
@@ -186,6 +198,81 @@ interface LegBuildOptions {
   trimMat: THREE.Material;
   accentMat: THREE.Material;
   outsoleMat: THREE.Material;
+  ethiopianCourtSneaker?: EthiopianCourtSneakerMaterials;
+}
+
+function createExtrudedFootSection(
+  shape: THREE.Shape,
+  height: number,
+  bevelSize = 0.002,
+  bevelThickness = 0.002,
+  normalizeSidewallUVs = false,
+  uRepeat = 1,
+): THREE.BufferGeometry {
+  const innerDepth = Math.max(0.004, height - bevelThickness * 2);
+  const geo = new THREE.ExtrudeGeometry(shape, {
+    depth: innerDepth,
+    bevelEnabled: bevelSize > 0 && bevelThickness > 0,
+    bevelSegments: 2,
+    steps: 1,
+    bevelSize,
+    bevelThickness,
+    curveSegments: 14,
+  });
+  // Extrude spans z in [-bevelThickness, innerDepth + bevelThickness]; rotateX(PI/2) puts top at +bevelThickness, bottom at -(innerDepth + bevelThickness)
+  geo.rotateX(Math.PI / 2);
+  geo.translate(0, -bevelThickness, 0);
+  if (normalizeSidewallUVs) {
+    const pos = geo.getAttribute('position');
+    const norm = geo.getAttribute('normal');
+    const uv = geo.getAttribute('uv');
+    if (pos && norm && uv) {
+      geo.computeBoundingBox();
+      const bb = geo.boundingBox!;
+      const hSpan = Math.max(0.001, bb.max.y - bb.min.y);
+      const zSpan = Math.max(0.001, bb.max.z - bb.min.z);
+      for (let i = 0; i < pos.count; i++) {
+        const ny = Math.abs(norm.getY(i));
+        if (ny < 0.72) {
+          const px = pos.getX(i);
+          const pz = pos.getZ(i);
+          const uCoord = ((pz - bb.min.z) / zSpan + (px >= 0 ? 0 : 0.5)) * uRepeat;
+          const vCoord = (pos.getY(i) - bb.min.y) / hSpan;
+          uv.setXY(i, uCoord, THREE.MathUtils.clamp(vCoord, 0.02, 0.98));
+        }
+      }
+      uv.needsUpdate = true;
+    }
+  }
+  geo.computeVertexNormals();
+  return geo;
+}
+
+function makeRearFootShape(halfW: number, zBack: number, zFront: number, waistPinch = 0.005): THREE.Shape {
+  const s = new THREE.Shape();
+  const heelR = halfW * 0.9;
+  const waistW = halfW - waistPinch;
+  s.moveTo(-halfW * 0.96, zFront);
+  s.lineTo(-halfW * 0.95, zFront * 0.42);
+  s.quadraticCurveTo(-waistW, 0, -heelR, zBack + heelR * 0.55);
+  s.quadraticCurveTo(-heelR * 0.72, zBack, 0, zBack);
+  s.quadraticCurveTo(heelR * 0.72, zBack, heelR, zBack + heelR * 0.55);
+  s.quadraticCurveTo(waistW, 0, halfW * 0.95, zFront * 0.42);
+  s.lineTo(halfW * 0.96, zFront);
+  s.closePath();
+  return s;
+}
+
+function makeForeFootShape(halfW: number, zBack: number, zFront: number): THREE.Shape {
+  const s = new THREE.Shape();
+  const tipStart = zFront * 0.56;
+  s.moveTo(-halfW * 0.96, zBack);
+  s.lineTo(-halfW * 0.96, tipStart);
+  s.quadraticCurveTo(-halfW * 0.92, zFront, 0, zFront);
+  s.quadraticCurveTo(halfW * 0.92, zFront, halfW * 0.96, tipStart);
+  s.lineTo(halfW * 0.96, zBack);
+  s.closePath();
+  return s;
 }
 
 function createArticulatedLeg(opts: LegBuildOptions): ArticulatedLegRig {
@@ -203,6 +290,7 @@ function createArticulatedLeg(opts: LegBuildOptions): ArticulatedLegRig {
     trimMat,
     accentMat,
     outsoleMat,
+    ethiopianCourtSneaker,
   } = opts;
 
   const leg = new THREE.Group();
@@ -307,8 +395,8 @@ function createArticulatedLeg(opts: LegBuildOptions): ArticulatedLegRig {
     cuffLagPivot.position.set(0, -shinLength + 0.042, 0);
     knee.add(cuffLagPivot);
     const sockCollar = new THREE.Mesh(
-      new THREE.CylinderGeometry(0.056, 0.055, 0.044, 12),
-      shoeMat,
+      new THREE.CylinderGeometry(0.054, 0.053, 0.044, 12),
+      ethiopianCourtSneaker ? ethiopianCourtSneaker.sockLinerMat : shoeMat,
     );
     sockCollar.position.y = -0.01;
     cuffLagPivot.add(sockCollar);
@@ -399,6 +487,338 @@ function createArticulatedLeg(opts: LegBuildOptions): ArticulatedLegRig {
     ballSoleHinge.rotation.z = Math.PI / 2;
     ballSoleHinge.position.set(0, -0.046, 0);
     ballPivot.add(ballSoleHinge);
+  } else if (shoeStyle === 'sneaker' && ethiopianCourtSneaker) {
+    const cs = ethiopianCourtSneaker;
+
+    // 1. Rear + Midfoot Sculpted Cupsole & Honey-Gum Outsole (bottom flush at y = -0.118)
+    const rearOutsoleGeo = createExtrudedFootSection(
+      makeRearFootShape(0.072, -0.068, 0.105, 0.005),
+      0.016,
+      0.002,
+      0.0015,
+    );
+    const heelMidOutsole = new THREE.Mesh(rearOutsoleGeo, outsoleMat);
+    heelMidOutsole.position.y = -0.102;
+    heelMidOutsole.castShadow = true;
+    midsoleGroup.add(heelMidOutsole);
+
+    const rearMidsoleGeo = createExtrudedFootSection(
+      makeRearFootShape(0.071, -0.067, 0.104, 0.005),
+      0.034,
+      0.002,
+      0.002,
+      true,
+      1.35,
+    );
+    const cushionedMidsole = new THREE.Mesh(rearMidsoleGeo, soleMat);
+    cushionedMidsole.position.y = -0.069;
+    cushionedMidsole.castShadow = true;
+    cushionedMidsole.userData.nitroSilhouette = true;
+    midsoleGroup.add(cushionedMidsole);
+
+    // 2. Smooth Off-White Tumbled Leather Upper Quarter & Heel Body (tapered from collar down to forefoot flex)
+    const rearUpperGeo = createExtrudedFootSection(
+      makeRearFootShape(0.067, -0.063, 0.102, 0.004),
+      0.066,
+      0.003,
+      0.003,
+    );
+    {
+      const pos = rearUpperGeo.getAttribute('position');
+      for (let i = 0; i < pos.count; i++) {
+        const py = pos.getY(i);
+        const pz = pos.getZ(i);
+        if (py > -0.045) {
+          const zNorm = THREE.MathUtils.clamp((pz + 0.063) / 0.165, 0, 1);
+          const collarDip = Math.sin(THREE.MathUtils.clamp((zNorm - 0.1) * 1.9, 0, Math.PI)) * 0.006;
+          const targetTopOffset = THREE.MathUtils.lerp(0, -0.035, Math.pow(zNorm, 1.15)) - collarDip;
+          const weight = THREE.MathUtils.clamp((py + 0.045) / 0.045, 0, 1);
+          pos.setY(i, py + targetTopOffset * weight);
+        }
+      }
+      pos.needsUpdate = true;
+      rearUpperGeo.computeVertexNormals();
+    }
+    const rearUpper = new THREE.Mesh(rearUpperGeo, shoeMat);
+    rearUpper.position.y = -0.005;
+    rearUpper.castShadow = true;
+    rearUpper.userData.nitroSilhouette = true;
+    midsoleGroup.add(rearUpper);
+
+    // 3. Matte Cream-Grey Suede Heel Foxing / Counter Overlay
+    const heelSuedeShape = makeRearFootShape(0.069, -0.066, -0.004, 0.002);
+    const heelSuedeGeo = createExtrudedFootSection(heelSuedeShape, 0.056, 0.002, 0.002);
+    const heelSuedeCounter = new THREE.Mesh(heelSuedeGeo, cs.suedeMat);
+    heelSuedeCounter.position.y = -0.015;
+    heelSuedeCounter.castShadow = true;
+    heelSuedeCounter.userData.nitroSilhouette = true;
+    midsoleGroup.add(heelSuedeCounter);
+
+    // 4. Sculpted Padded Low-Top Collar & Soft Off-White Textile Sockliner
+    const collarRim = new THREE.Mesh(
+      new THREE.TorusGeometry(0.053, 0.015, 10, 18),
+      shoeMat,
+    );
+    collarRim.rotation.x = Math.PI / 2 + 0.12;
+    collarRim.scale.set(1.04, 1.3, 0.92);
+    collarRim.position.set(0, -0.002, -0.008);
+    midsoleGroup.add(collarRim);
+
+    const sockLinerCap = new THREE.Mesh(
+      new THREE.CylinderGeometry(0.047, 0.047, 0.018, 14),
+      cs.sockLinerMat,
+    );
+    sockLinerCap.scale.set(1.0, 1.0, 1.24);
+    sockLinerCap.position.set(0, -0.007, -0.008);
+    midsoleGroup.add(sockLinerCap);
+
+    // Raised Achilles heel tab & curved woven Ethiopian tibeb heel patch
+    const heelTabBase = new THREE.Mesh(
+      new THREE.CylinderGeometry(0.046, 0.054, 0.036, 14, 1, false, Math.PI * 0.65, Math.PI * 0.7),
+      shoeMat,
+    );
+    heelTabBase.position.set(0, 0.002, -0.02);
+    midsoleGroup.add(heelTabBase);
+
+    const heelTibebPatch = new THREE.Mesh(
+      new THREE.CylinderGeometry(0.055, 0.06, 0.03, 14, 1, true, Math.PI * 0.66, Math.PI * 0.68),
+      cs.tibebMat,
+    );
+    heelTibebPatch.position.set(0, 0.001, -0.014);
+    midsoleGroup.add(heelTibebPatch);
+
+    // Vertical Ethiopian tricolor (Green-Yellow-Red) woven heel pull loop
+    const pullCurve = new THREE.CatmullRomCurve3([
+      new THREE.Vector3(0, 0.01, -0.06),
+      new THREE.Vector3(0, 0.036, -0.073),
+      new THREE.Vector3(0, 0.05, -0.068),
+      new THREE.Vector3(0, 0.034, -0.055),
+      new THREE.Vector3(0, 0.012, -0.051),
+    ]);
+    const pullLoopGeo = new THREE.TubeGeometry(pullCurve, 12, 0.009, 6, false);
+    pullLoopGeo.scale(1.35, 1.0, 0.65);
+    const heelPullTab = new THREE.Mesh(pullLoopGeo, cs.flagTabMat);
+    heelPullTab.castShadow = true;
+    midsoleGroup.add(heelPullTab);
+
+    // 5. Diagonal Woven Ethiopian Tibeb Side Quarter Bands (both lateral & medial sides)
+    for (const qSide of [-1, 1] as const) {
+      const tibebBand = new THREE.Mesh(
+        new THREE.BoxGeometry(0.006, 0.038, 0.064),
+        cs.tibebMat,
+      );
+      tibebBand.position.set(qSide * 0.068, -0.047, 0.024);
+      tibebBand.rotation.x = -0.84;
+      tibebBand.rotation.y = qSide * 0.05;
+      midsoleGroup.add(tibebBand);
+
+      // White leather eyestay flap + gold/tricolor embroidered border strip + top eyelet ring
+      const eyestayFlap = new THREE.Mesh(
+        new THREE.BoxGeometry(0.014, 0.014, 0.088),
+        shoeMat,
+      );
+      eyestayFlap.position.set(qSide * 0.04, -0.019, 0.064);
+      eyestayFlap.rotation.x = 0.44;
+      eyestayFlap.rotation.z = -qSide * 0.28;
+      midsoleGroup.add(eyestayFlap);
+
+      const eyestayEmbroidery = new THREE.Mesh(
+        new THREE.BoxGeometry(0.005, 0.014, 0.086),
+        cs.eyestayTrimMat,
+      );
+      eyestayEmbroidery.position.set(qSide * 0.051, -0.026, 0.064);
+      eyestayEmbroidery.rotation.x = 0.44;
+      eyestayEmbroidery.rotation.z = -qSide * 0.2;
+      midsoleGroup.add(eyestayEmbroidery);
+
+      const topEyelet = new THREE.Mesh(
+        new THREE.TorusGeometry(0.0042, 0.0014, 6, 10),
+        cs.eyeletMetalMat,
+      );
+      topEyelet.rotation.x = -Math.PI / 2 + 0.44;
+      topEyelet.position.set(qSide * 0.036, 0.002, 0.029);
+      midsoleGroup.add(topEyelet);
+    }
+
+    // 6. Padded White Leather Tongue with Gold Meskel Cross & "ETHIOPIA" Badge
+    // Positive rotation.x tilts the -Z crest (where Meskel Cross sits) UP & forward toward camera
+    const tongueGroup = new THREE.Group();
+    tongueGroup.position.set(0, -0.006, 0.056);
+    tongueGroup.rotation.x = 0.64;
+    midsoleGroup.add(tongueGroup);
+
+    const tonguePad = new THREE.Mesh(new THREE.BoxGeometry(0.068, 0.014, 0.088), shoeMat);
+    tonguePad.castShadow = true;
+    tongueGroup.add(tonguePad);
+
+    const tongueBadge = new THREE.Mesh(new THREE.PlaneGeometry(0.064, 0.084), cs.tongueMat);
+    tongueBadge.rotation.x = -Math.PI / 2;
+    tongueBadge.position.y = 0.0076;
+    tongueGroup.add(tongueBadge);
+
+    // 7. Criss-Crossing Cream Flat Woven Laces + White Leather Center Keeper Loop
+    for (let li = 0; li < 5; li++) {
+      const t = li / 4;
+      const lz = THREE.MathUtils.lerp(0.095, 0.044, t);
+      const ly = THREE.MathUtils.lerp(-0.028, -0.002, t);
+      const laceCrossA = new THREE.Mesh(new THREE.BoxGeometry(0.06, 0.004, 0.0085), cs.laceMat);
+      laceCrossA.position.set(0, ly, lz);
+      laceCrossA.rotation.x = 0.56;
+      laceCrossA.rotation.y = 0.34;
+      midsoleGroup.add(laceCrossA);
+
+      const laceCrossB = new THREE.Mesh(new THREE.BoxGeometry(0.06, 0.004, 0.0085), cs.laceMat);
+      laceCrossB.position.set(0, ly + 0.002, lz);
+      laceCrossB.rotation.x = 0.56;
+      laceCrossB.rotation.y = -0.34;
+      midsoleGroup.add(laceCrossB);
+    }
+
+    const laceKeeper = new THREE.Mesh(new THREE.BoxGeometry(0.02, 0.006, 0.024), shoeMat);
+    laceKeeper.position.set(0, -0.009, 0.064);
+    laceKeeper.rotation.x = 0.56;
+    midsoleGroup.add(laceKeeper);
+
+    // Dynamic cream bow loops on lacePivot for realistic sprint whip
+    lacePivot.position.set(0, 0.003, 0.042);
+    midsoleGroup.add(lacePivot);
+    const bowLoopL = new THREE.Mesh(new THREE.TorusGeometry(0.013, 0.0035, 6, 10), cs.laceMat);
+    bowLoopL.rotation.set(0.48, 0.42, 0.12);
+    bowLoopL.position.set(-0.015, 0.004, 0.003);
+    lacePivot.add(bowLoopL);
+    const bowLoopR = new THREE.Mesh(new THREE.TorusGeometry(0.013, 0.0035, 6, 10), cs.laceMat);
+    bowLoopR.rotation.set(0.48, -0.42, -0.12);
+    bowLoopR.position.set(0.015, 0.004, 0.003);
+    lacePivot.add(bowLoopR);
+
+    // 8. Forefoot Flexing Zone (inside ballPivot at y = -0.058, z = 0.102)
+    // Outsole bottom sits at y = -0.060 (i.e. -0.118 total)
+    const foreOutsoleGeo = createExtrudedFootSection(
+      makeForeFootShape(0.072, -0.002, 0.115),
+      0.016,
+      0.002,
+      0.0015,
+    );
+    const forefootOutsole = new THREE.Mesh(foreOutsoleGeo, outsoleMat);
+    forefootOutsole.position.y = -0.044;
+    forefootOutsole.castShadow = true;
+    ballPivot.add(forefootOutsole);
+
+    const foreMidsoleGeo = createExtrudedFootSection(
+      makeForeFootShape(0.071, -0.002, 0.113),
+      0.034,
+      0.002,
+      0.002,
+      true,
+      0.95,
+    );
+    const forefootMidsole = new THREE.Mesh(foreMidsoleGeo, soleMat);
+    forefootMidsole.position.y = -0.011;
+    forefootMidsole.castShadow = true;
+    forefootMidsole.userData.nitroSilhouette = true;
+    ballPivot.add(forefootMidsole);
+
+    // Smooth white leather forefoot core base (gently sloped toward toe tip)
+    const foreUpperGeo = createExtrudedFootSection(
+      makeForeFootShape(0.066, -0.002, 0.104),
+      0.026,
+      0.003,
+      0.003,
+    );
+    {
+      const pos = foreUpperGeo.getAttribute('position');
+      for (let i = 0; i < pos.count; i++) {
+        const py = pos.getY(i);
+        if (py > -0.01) {
+          const zNorm = THREE.MathUtils.clamp(pos.getZ(i) / 0.104, 0, 1);
+          pos.setY(i, py - zNorm * 0.007);
+        }
+      }
+      pos.needsUpdate = true;
+      foreUpperGeo.computeVertexNormals();
+    }
+    const forefootUpper = new THREE.Mesh(foreUpperGeo, shoeMat);
+    forefootUpper.position.y = 0.014;
+    forefootUpper.castShadow = true;
+    forefootUpper.userData.nitroSilhouette = true;
+    ballPivot.add(forefootUpper);
+
+    // Matte cream-grey suede toe mudguard U-overlay & midfoot side connectors
+    const mudguardOuterShape = makeForeFootShape(0.069, 0.002, 0.109);
+    const mudguardHole = new THREE.Path();
+    mudguardHole.moveTo(-0.045, 0.002);
+    mudguardHole.lineTo(-0.045, 0.048);
+    mudguardHole.quadraticCurveTo(-0.043, 0.088, 0, 0.088);
+    mudguardHole.quadraticCurveTo(0.043, 0.088, 0.045, 0.048);
+    mudguardHole.lineTo(0.045, 0.002);
+    mudguardHole.closePath();
+    mudguardOuterShape.holes.push(mudguardHole);
+    const mudguardGeo = createExtrudedFootSection(mudguardOuterShape, 0.029, 0.002, 0.002);
+    {
+      const pos = mudguardGeo.getAttribute('position');
+      for (let i = 0; i < pos.count; i++) {
+        const py = pos.getY(i);
+        if (py > -0.01) {
+          const zNorm = THREE.MathUtils.clamp(pos.getZ(i) / 0.109, 0, 1);
+          pos.setY(i, py - zNorm * 0.008);
+        }
+      }
+      pos.needsUpdate = true;
+      mudguardGeo.computeVertexNormals();
+    }
+    const toeMudguard = new THREE.Mesh(mudguardGeo, cs.suedeMat);
+    toeMudguard.position.y = 0.017;
+    toeMudguard.castShadow = true;
+    ballPivot.add(toeMudguard);
+
+    // Vertical suede side connector strips linking mudguard to eyestay throat seam
+    for (const qSide of [-1, 1] as const) {
+      const connector = new THREE.Mesh(new THREE.BoxGeometry(0.009, 0.028, 0.02), cs.suedeMat);
+      connector.position.set(qSide * 0.062, 0.018, 0.002);
+      connector.rotation.x = -0.25;
+      ballPivot.add(connector);
+    }
+
+    // Domed white leather toe vamp with punched Ethiopian cross perforation cluster
+    const toeVampGeo = new THREE.PlaneGeometry(0.088, 0.08, 8, 8);
+    const tvPos = toeVampGeo.getAttribute('position');
+    for (let i = 0; i < tvPos.count; i++) {
+      const px = tvPos.getX(i) / 0.044;
+      const py = tvPos.getY(i) / 0.04;
+      const dome = Math.max(0, 1 - (px * px * 0.65 + py * py * 0.65)) * 0.007;
+      tvPos.setZ(i, dome);
+    }
+    toeVampGeo.rotateX(-Math.PI / 2);
+    toeVampGeo.computeVertexNormals();
+    const toePerfVamp = new THREE.Mesh(toeVampGeo, cs.toePerfMat);
+    toePerfVamp.position.set(0, 0.016, 0.045);
+    toePerfVamp.rotation.x = 0.1;
+    ballPivot.add(toePerfVamp);
+
+    // Seamless metatarsal flex hinge cylinders (zero gap across ballPivot flexion)
+    const ballSoleHinge = new THREE.Mesh(
+      new THREE.CylinderGeometry(0.009, 0.009, 0.141, 10),
+      outsoleMat,
+    );
+    ballSoleHinge.rotation.z = Math.PI / 2;
+    ballSoleHinge.position.set(0, -0.051, 0);
+    ballPivot.add(ballSoleHinge);
+
+    const ballMidsoleHinge = new THREE.Mesh(
+      new THREE.CylinderGeometry(0.017, 0.017, 0.139, 10),
+      soleMat,
+    );
+    ballMidsoleHinge.rotation.z = Math.PI / 2;
+    ballMidsoleHinge.position.set(0, -0.028, 0);
+    ballPivot.add(ballMidsoleHinge);
+
+    const ballUpperHinge = new THREE.Mesh(
+      new THREE.CylinderGeometry(0.02, 0.02, 0.131, 10),
+      shoeMat,
+    );
+    ballUpperHinge.rotation.z = Math.PI / 2;
+    ballUpperHinge.position.set(0, -0.004, 0);
+    ballPivot.add(ballUpperHinge);
   } else if (shoeStyle === 'sneaker') {
     // Firm heel cup stabilizer + padded collar & cushioned midsole arch
     const heelCounter = new THREE.Mesh(new THREE.BoxGeometry(0.136, 0.088, 0.102), shoeMat);
@@ -784,21 +1204,86 @@ export function createRunnerRig(
     metalness: 0.02,
   });
   const shoeMat = new THREE.MeshStandardMaterial({
-    color: isAbebe ? 0xf8f8f6 : 0xf8fafc,
+    color: isAbebe ? 0xffffff : 0xf8fafc,
+    map: isAbebe ? (textures.abebeShoeLeatherMap ?? null) : null,
+    bumpMap: isAbebe ? (textures.abebeShoeLeatherBump ?? null) : null,
+    bumpScale: isAbebe ? 0.008 : 0,
     roughness: isAbebe ? 0.42 : 0.4,
     metalness: 0.04,
   });
   const soleMat = new THREE.MeshStandardMaterial({
-    color: isAbebe ? 0xe5e3dd : char.accentColor,
-    roughness: 0.56,
+    color: isAbebe ? 0xffffff : char.accentColor,
+    map: isAbebe ? (textures.abebeShoeSoleMap ?? null) : null,
+    bumpMap: isAbebe ? (textures.abebeShoeSoleBump ?? null) : null,
+    bumpScale: isAbebe ? 0.012 : 0,
+    roughness: isAbebe ? 0.56 : 0.56,
   });
   const outsoleMat = new THREE.MeshStandardMaterial({
-    color: isAbebe ? 0xb8b4aa : 0x374151,
+    color: isAbebe ? 0xa86730 : 0x374151,
     map: textures.shoeTreadMap,
     bumpMap: textures.shoeTreadBump,
     bumpScale: 0.02,
-    roughness: 0.86,
+    roughness: isAbebe ? 0.84 : 0.86,
   });
+  const abebeSneakerMaterials: EthiopianCourtSneakerMaterials | undefined = isAbebe
+    ? {
+        suedeMat: new THREE.MeshStandardMaterial({
+          color: 0xffffff,
+          map: textures.abebeShoeSuedeMap ?? null,
+          roughness: 0.92,
+          metalness: 0.02,
+        }),
+        toePerfMat: new THREE.MeshStandardMaterial({
+          color: 0xffffff,
+          map: textures.abebeShoeToePerfMap ?? null,
+          bumpMap: textures.abebeShoeLeatherBump ?? null,
+          bumpScale: 0.006,
+          roughness: 0.42,
+          metalness: 0.04,
+        }),
+        tibebMat: new THREE.MeshStandardMaterial({
+          color: 0xffffff,
+          map: textures.abebeShoeTibebMap ?? null,
+          roughness: 0.78,
+          metalness: 0.12,
+        }),
+        eyestayTrimMat: new THREE.MeshStandardMaterial({
+          color: 0xffffff,
+          map: textures.abebeShoeEyestayMap ?? null,
+          roughness: 0.55,
+          metalness: 0.34,
+        }),
+        tongueMat: new THREE.MeshStandardMaterial({
+          color: 0xffffff,
+          map: textures.abebeShoeTongueMap ?? null,
+          bumpMap: textures.abebeShoeLeatherBump ?? null,
+          bumpScale: 0.005,
+          roughness: 0.44,
+          metalness: 0.14,
+        }),
+        laceMat: new THREE.MeshStandardMaterial({
+          color: 0xf1ece0,
+          roughness: 0.84,
+          metalness: 0.02,
+        }),
+        flagTabMat: new THREE.MeshStandardMaterial({
+          color: 0xffffff,
+          map: textures.abebeShoeFlagTabMap ?? null,
+          roughness: 0.8,
+          metalness: 0.04,
+        }),
+        sockLinerMat: new THREE.MeshStandardMaterial({
+          color: 0xf1ede3,
+          roughness: 0.9,
+          metalness: 0.01,
+        }),
+        eyeletMetalMat: new THREE.MeshStandardMaterial({
+          color: 0xd9b35b,
+          roughness: 0.28,
+          metalness: 0.82,
+        }),
+      }
+    : undefined;
   const hairMat = new THREE.MeshStandardMaterial({
     color: 0x151110,
     roughness: 0.96,
@@ -1504,7 +1989,7 @@ export function createRunnerRig(
   const leftArmRig = makeArm(-1);
   const rightArmRig = makeArm(1);
 
-  // Articulated Legs + Signature Multi-Zone Flexing Footwear (white sneakers for Abebe)
+  // Articulated Legs + Signature Multi-Zone Flexing Footwear (Ethiopian Court Sneakers for Abebe)
   const makeRunnerLeg = (side: -1 | 1) =>
     createArticulatedLeg({
       side,
@@ -1520,6 +2005,7 @@ export function createRunnerRig(
       trimMat: shirtMat,
       accentMat: goldTrimMat,
       outsoleMat,
+      ethiopianCourtSneaker: abebeSneakerMaterials,
     });
   const leftLegRig = makeRunnerLeg(-1);
   const rightLegRig = makeRunnerLeg(1);

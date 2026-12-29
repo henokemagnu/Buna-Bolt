@@ -37,16 +37,12 @@ import {
   applyStackedBurlapVariant,
   createAcaciaTree,
   createAddisBuilding,
-  createAddisCityBus,
-  createAddisMinibus,
   createAddisSkyline,
   createAuntieBunaCorner,
   createChasingAuntieRig,
-  createCitySedan,
   createCorridorPalmTree,
   createCorridorPineTree,
   createGoldLotusStreetlamp,
-  createLadaTaxi,
   createObstacleMesh,
   createPowerUpMesh,
   createRekebotMesh,
@@ -57,6 +53,7 @@ import {
   type ChasingAuntieRig,
   type RunnerRig,
 } from './models';
+import { createAddisTrafficSystem, type AddisTrafficSystem } from './traffic';
 import {
   activatePowerUpInStack,
   AUNTIE_DODGE_DURATION,
@@ -532,9 +529,12 @@ export function mountBunaWorld(
   const _nightHemiSky = new THREE.Color(0x5a7cb8);
   const _nightHemiGround = new THREE.Color(0x161f33);
 
+  let trafficSystem: AddisTrafficSystem | null = null;
+
   function applyLightingBlend(streetWeight: number) {
     const b = Math.max(0, Math.min(1, streetWeight));
     kitchenStage.setLightingFactor(1 - b);
+    trafficSystem?.setNightStrength(b);
     hemiLight.color.copy(_kitchenHemiSky).lerp(_nightHemiSky, b);
     hemiLight.groundColor.copy(_kitchenHemiGround).lerp(_nightHemiGround, b);
     hemiLight.intensity = 0.38 + (0.56 - 0.38) * b;
@@ -707,43 +707,14 @@ export function mountBunaWorld(
     segments.push({ group: segGroup, zStart });
   }
 
-  // 10. Pooled Moving Background Addis Traffic on Outer Parallel Avenue Lanes (x = -8.55 oncoming, +8.55 forward)
-  interface OuterTrafficItem {
-    mesh: THREE.Group;
-    laneX: number;
-    direction: 1 | -1; // +1 moves toward +Z (oncoming), -1 moves toward -Z (forward)
-    speed: number;
-    z: number;
-  }
-  const outerTraffic: OuterTrafficItem[] = [];
-  const sedanColors = [0xcbd5e1, 0xb91c1c, 0xf1f5f9, 0x475569];
-  const makeTrafficVehicle = (idx: number): THREE.Group => {
-    const mod = idx % 5;
-    if (mod === 0) return createLadaTaxi(textures);
-    if (mod === 1) return createAddisMinibus(textures);
-    if (mod === 2) return createCitySedan(sedanColors[idx % sedanColors.length], textures);
-    if (mod === 3) return createAddisCityBus(textures);
-    return createLadaTaxi(textures);
-  };
-
-  for (let i = 0; i < 10; i++) {
-    const isLeftOncoming = i < 5;
-    const slot = i % 5;
-    const direction: 1 | -1 = isLeftOncoming ? 1 : -1;
-    const laneX = isLeftOncoming ? -8.55 : 8.55;
-    const mesh = makeTrafficVehicle(i + (isLeftOncoming ? 0 : 1));
-    mesh.rotation.y = direction === 1 ? 0 : Math.PI;
-    const z = isLeftOncoming ? -28 - slot * 34 : -8 - slot * 34;
-    mesh.position.set(laneX, 0.015, z);
-    scene.add(mesh);
-    outerTraffic.push({
-      mesh,
-      laneX,
-      direction,
-      speed: 9.2 + (slot % 3) * 1.4,
-      z,
-    });
-  }
+  // 10. Multi-Archetype Addis Ababa Outer Parallel Avenue Traffic (left oncoming x=-9.68/-7.38, right forward x=+7.38/+9.68)
+  trafficSystem = createAddisTrafficSystem(
+    scene,
+    textures,
+    effectiveAnisotropy,
+    perfProfile.textureScale,
+  );
+  trafficSystem.setNightStrength(initialLoadingPreview ? 1 : 0);
 
   // Runner rig
   let currentRunnerId: RunnerId = initialRunnerId;
@@ -1405,23 +1376,7 @@ export function mountBunaWorld(
   }
 
   function stepOuterTraffic(dt: number, playerWorldMove: number) {
-    for (const v of outerTraffic) {
-      v.z += v.direction * v.speed * dt + playerWorldMove;
-      if (v.z > 24) {
-        let minZ = Infinity;
-        for (const other of outerTraffic) {
-          if (other.laneX === v.laneX && other.z < minZ) minZ = other.z;
-        }
-        v.z = Math.min(-185, minZ - 36);
-      } else if (v.z < -205) {
-        let maxZ = -Infinity;
-        for (const other of outerTraffic) {
-          if (other.laneX === v.laneX && other.z > maxZ) maxZ = other.z;
-        }
-        v.z = Math.max(18, maxZ + 36);
-      }
-      v.mesh.position.z = v.z;
-    }
+    trafficSystem?.step(dt, playerWorldMove);
   }
 
   function spawnNextChunk() {
@@ -1936,6 +1891,7 @@ export function mountBunaWorld(
     clearSiniEffects();
     audioManager.resetSiniStreak();
     resetSegmentPositions();
+    trafficSystem?.reset();
     physics = createInitialRunnerPhysics();
     distanceMeters = 0;
     coinsCollected = 0;
@@ -3869,6 +3825,7 @@ export function mountBunaWorld(
       window.removeEventListener('pointermove', onWindowPointerMove);
       clearDynamicEntities();
       obstaclePools.clear();
+      trafficSystem?.dispose();
       kitchenStage.dispose();
       pouchGeo.dispose();
       pouchKnotGeo.dispose();

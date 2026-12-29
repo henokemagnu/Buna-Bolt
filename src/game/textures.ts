@@ -48,6 +48,16 @@ export interface WorldTextures {
   bajajRimMap: THREE.CanvasTexture;
   shoeTreadMap: THREE.CanvasTexture;
   shoeTreadBump: THREE.CanvasTexture;
+  abebeShoeLeatherMap: THREE.CanvasTexture;
+  abebeShoeLeatherBump: THREE.CanvasTexture;
+  abebeShoeSuedeMap: THREE.CanvasTexture;
+  abebeShoeTibebMap: THREE.CanvasTexture;
+  abebeShoeEyestayMap: THREE.CanvasTexture;
+  abebeShoeToePerfMap: THREE.CanvasTexture;
+  abebeShoeTongueMap: THREE.CanvasTexture;
+  abebeShoeFlagTabMap: THREE.CanvasTexture;
+  abebeShoeSoleMap: THREE.CanvasTexture;
+  abebeShoeSoleBump: THREE.CanvasTexture;
   wovenArchMaps: [
     THREE.CanvasTexture,
     THREE.CanvasTexture,
@@ -1593,6 +1603,373 @@ export function createWorldTextures(maxAnisotropy: number, textureScale = 1): Wo
   shoeTreadBump.wrapS = THREE.RepeatWrapping;
   shoeTreadBump.wrapT = THREE.RepeatWrapping;
 
+  // 6b. Abebe Signature Ethiopian Court Sneaker Textures (leather, suede, toe perforations, woven tibeb, tongue badge, tricolor tab, speckled cupsole)
+  const shoeRand = (seed: number) => {
+    const x = Math.sin(seed * 91.7 + 193.3) * 43758.5453;
+    return x - Math.floor(x);
+  };
+
+  // Smooth warm-white tumbled leather (color + micro-grain bump)
+  const { canvas: abLeatherCanvas, ctx: alCtx } = makeCanvas(256, 256);
+  const { canvas: abLeatherBmpCanvas, ctx: albCtx } = makeCanvas(256, 256);
+  alCtx.fillStyle = '#f5f2eb';
+  alCtx.fillRect(0, 0, 256, 256);
+  albCtx.fillStyle = '#808080';
+  albCtx.fillRect(0, 0, 256, 256);
+  for (let i = 0; i < 2400; i++) {
+    const lx = shoeRand(i * 1.3) * 256;
+    const ly = shoeRand(i * 2.9 + 7) * 256;
+    const lr = 1.1 + shoeRand(i * 4.1) * 1.8;
+    const isLight = i % 2 === 0;
+    alCtx.fillStyle = isLight ? 'rgba(255, 253, 249, 0.28)' : 'rgba(216, 209, 196, 0.16)';
+    alCtx.beginPath();
+    alCtx.arc(lx, ly, lr, 0, Math.PI * 2);
+    alCtx.fill();
+    albCtx.fillStyle = isLight ? 'rgba(165, 165, 165, 0.32)' : 'rgba(98, 98, 98, 0.28)';
+    albCtx.beginPath();
+    albCtx.arc(lx, ly, lr, 0, Math.PI * 2);
+    albCtx.fill();
+  }
+  const abebeShoeLeatherMap = tuneTex(new THREE.CanvasTexture(abLeatherCanvas), true);
+  abebeShoeLeatherMap.wrapS = THREE.RepeatWrapping;
+  abebeShoeLeatherMap.wrapT = THREE.RepeatWrapping;
+  const abebeShoeLeatherBump = tuneTex(new THREE.CanvasTexture(abLeatherBmpCanvas), false);
+  abebeShoeLeatherBump.wrapS = THREE.RepeatWrapping;
+  abebeShoeLeatherBump.wrapT = THREE.RepeatWrapping;
+
+  // Velvety matte cream-grey suede overlay texture
+  const { canvas: abSuedeCanvas, ctx: asCtx } = makeCanvas(256, 256);
+  asCtx.fillStyle = '#dcd7cd';
+  asCtx.fillRect(0, 0, 256, 256);
+  for (let i = 0; i < 3200; i++) {
+    const sx = shoeRand(i * 3.7 + 11) * 256;
+    const sy = shoeRand(i * 5.3 + 23) * 256;
+    const ang = shoeRand(i * 7.1) * Math.PI * 2;
+    const len = 2.5 + shoeRand(i * 2.3) * 3.5;
+    asCtx.strokeStyle =
+      i % 3 === 0 ? 'rgba(248, 245, 239, 0.24)' : 'rgba(154, 146, 134, 0.19)';
+    asCtx.lineWidth = 1.1;
+    asCtx.beginPath();
+    asCtx.moveTo(sx, sy);
+    asCtx.lineTo(sx + Math.cos(ang) * len, sy + Math.sin(ang) * len);
+    asCtx.stroke();
+  }
+  const abebeShoeSuedeMap = tuneTex(new THREE.CanvasTexture(abSuedeCanvas), true);
+  abebeShoeSuedeMap.wrapS = THREE.RepeatWrapping;
+  abebeShoeSuedeMap.wrapT = THREE.RepeatWrapping;
+
+  // Woven Ethiopian tibeb quarter & heel-patch ribbon (indigo, crimson, emerald, gold diamond weave)
+  const { canvas: abTibebCanvas, ctx: atCtx } = makeCanvas(256, 128);
+  atCtx.fillStyle = '#1b3568';
+  atCtx.fillRect(0, 0, 256, 128);
+  // Subtle indigo loom warp/weft texture
+  for (let y = 0; y < 128; y += 4) {
+    atCtx.fillStyle = y % 8 === 0 ? 'rgba(255,255,255,0.05)' : 'rgba(8,14,30,0.18)';
+    atCtx.fillRect(0, y, 256, 2);
+  }
+  for (let x = 0; x < 256; x += 4) {
+    atCtx.fillStyle = x % 8 === 0 ? 'rgba(255,255,255,0.04)' : 'rgba(8,14,30,0.12)';
+    atCtx.fillRect(x, 0, 2, 128);
+  }
+  // Outer gold + red/green woven edge piping along top & bottom edges of ribbon
+  for (const edgeY of [4, 118]) {
+    atCtx.fillStyle = '#d9a438';
+    atCtx.fillRect(0, edgeY, 256, 5);
+  }
+  for (const trackY of [16, 102]) {
+    atCtx.fillStyle = '#11244a';
+    atCtx.fillRect(0, trackY - 4, 256, 18);
+    for (let x = 0; x < 256; x += 16) {
+      atCtx.fillStyle = x % 32 === 0 ? '#15803d' : '#b91c1c';
+      atCtx.beginPath();
+      atCtx.moveTo(x + 8, trackY - 2);
+      atCtx.lineTo(x + 14, trackY + 5);
+      atCtx.lineTo(x + 8, trackY + 12);
+      atCtx.lineTo(x + 2, trackY + 5);
+      atCtx.closePath();
+      atCtx.fill();
+      atCtx.fillStyle = '#eab308';
+      atCtx.fillRect(x + 6, trackY + 3, 4, 4);
+    }
+  }
+  // Central nested diamond medallions (4 repeats along U)
+  for (let i = 0; i < 4; i++) {
+    const cx = 32 + i * 64;
+    const cy = 64;
+    const innerColor = i % 2 === 0 ? '#b91c1c' : '#15803d';
+    const flankColor = i % 2 === 0 ? '#15803d' : '#b91c1c';
+
+    // Outer cream/gold diamond frame
+    atCtx.fillStyle = '#e5ab32';
+    atCtx.beginPath();
+    atCtx.moveTo(cx, cy - 31);
+    atCtx.lineTo(cx + 28, cy);
+    atCtx.lineTo(cx, cy + 31);
+    atCtx.lineTo(cx - 28, cy);
+    atCtx.closePath();
+    atCtx.fill();
+
+    // Indigo stepped inner recess
+    atCtx.fillStyle = '#1b3568';
+    atCtx.beginPath();
+    atCtx.moveTo(cx, cy - 23);
+    atCtx.lineTo(cx + 21, cy);
+    atCtx.lineTo(cx, cy + 23);
+    atCtx.lineTo(cx - 21, cy);
+    atCtx.closePath();
+    atCtx.fill();
+
+    // Crimson / emerald core diamond
+    atCtx.fillStyle = innerColor;
+    atCtx.beginPath();
+    atCtx.moveTo(cx, cy - 16);
+    atCtx.lineTo(cx + 15, cy);
+    atCtx.lineTo(cx, cy + 16);
+    atCtx.lineTo(cx - 15, cy);
+    atCtx.closePath();
+    atCtx.fill();
+
+    // Cream & gold centerpiece cross dot
+    atCtx.fillStyle = '#f5edd6';
+    atCtx.beginPath();
+    atCtx.moveTo(cx, cy - 6);
+    atCtx.lineTo(cx + 6, cy);
+    atCtx.lineTo(cx, cy + 6);
+    atCtx.lineTo(cx - 6, cy);
+    atCtx.closePath();
+    atCtx.fill();
+
+    // Flanking edge triangle accents between medallions
+    atCtx.fillStyle = flankColor;
+    atCtx.beginPath();
+    atCtx.moveTo(cx - 32, cy - 14);
+    atCtx.lineTo(cx - 20, cy);
+    atCtx.lineTo(cx - 32, cy + 14);
+    atCtx.closePath();
+    atCtx.fill();
+    atCtx.beginPath();
+    atCtx.moveTo(cx + 32, cy - 14);
+    atCtx.lineTo(cx + 20, cy);
+    atCtx.lineTo(cx + 32, cy + 14);
+    atCtx.closePath();
+    atCtx.fill();
+  }
+  // Fine thread hatch across the whole woven ribbon
+  atCtx.strokeStyle = 'rgba(255, 248, 224, 0.14)';
+  atCtx.lineWidth = 1;
+  for (let x = 2; x < 256; x += 6) {
+    atCtx.beginPath();
+    atCtx.moveTo(x, 0);
+    atCtx.lineTo(x, 128);
+    atCtx.stroke();
+  }
+  const abebeShoeTibebMap = tuneTex(new THREE.CanvasTexture(abTibebCanvas), true);
+  abebeShoeTibebMap.wrapS = THREE.RepeatWrapping;
+  abebeShoeTibebMap.wrapT = THREE.ClampToEdgeWrapping;
+
+  // Gold & tricolor embroidered eyestay border strip
+  const { canvas: abEyestayCanvas, ctx: aeCtx } = makeCanvas(256, 64);
+  aeCtx.fillStyle = '#f5f2eb';
+  aeCtx.fillRect(0, 0, 256, 64);
+  // Subtle leather grain
+  for (let i = 0; i < 350; i++) {
+    aeCtx.fillStyle = i % 2 === 0 ? 'rgba(255,255,255,0.22)' : 'rgba(210,202,188,0.16)';
+    aeCtx.fillRect(shoeRand(i * 3.1) * 256, shoeRand(i * 7.7) * 64, 2, 2);
+  }
+  // Braided metallic gold chain border along lower edge
+  aeCtx.fillStyle = '#8b6318';
+  aeCtx.fillRect(0, 52, 256, 8);
+  aeCtx.fillStyle = '#dfb24a';
+  aeCtx.fillRect(0, 53, 256, 5);
+  // Alternating gold, emerald, and crimson diamond embroidery stitches
+  for (let x = 8; x < 256; x += 16) {
+    const stitchCol = (x / 16) % 3 === 0 ? '#15803d' : (x / 16) % 3 === 1 ? '#b91c1c' : '#d8a638';
+    aeCtx.fillStyle = stitchCol;
+    aeCtx.beginPath();
+    aeCtx.moveTo(x, 26);
+    aeCtx.lineTo(x + 6, 36);
+    aeCtx.lineTo(x, 46);
+    aeCtx.lineTo(x - 6, 36);
+    aeCtx.closePath();
+    aeCtx.fill();
+    aeCtx.fillStyle = '#f7e49e';
+    aeCtx.fillRect(x - 1.5, 34.5, 3, 3);
+  }
+  const abebeShoeEyestayMap = tuneTex(new THREE.CanvasTexture(abEyestayCanvas), true);
+  abebeShoeEyestayMap.wrapS = THREE.RepeatWrapping;
+  abebeShoeEyestayMap.wrapT = THREE.ClampToEdgeWrapping;
+
+  // Toe-box smooth leather with Ethiopian cross/diamond perforation hole cluster
+  const { canvas: abToeCanvas, ctx: atpCtx } = makeCanvas(256, 256);
+  atpCtx.drawImage(abLeatherCanvas, 0, 0);
+  // Double-row cream topstitching near outer curve
+  atpCtx.strokeStyle = 'rgba(182, 168, 144, 0.55)';
+  atpCtx.lineWidth = 2;
+  atpCtx.setLineDash([5, 4]);
+  atpCtx.beginPath();
+  atpCtx.arc(128, 148, 108, Math.PI * 1.08, Math.PI * 1.92);
+  atpCtx.stroke();
+  atpCtx.setLineDash([]);
+
+  // Punched cross-cluster of 4 mini-diamonds (matching photo toe box)
+  const punchHole = (hx: number, hy: number, r: number) => {
+    atpCtx.fillStyle = 'rgba(255, 252, 246, 0.8)';
+    atpCtx.beginPath();
+    atpCtx.arc(hx, hy + 1.2, r + 0.8, 0, Math.PI * 2);
+    atpCtx.fill();
+    atpCtx.fillStyle = '#332d26';
+    atpCtx.beginPath();
+    atpCtx.arc(hx, hy, r, 0, Math.PI * 2);
+    atpCtx.fill();
+  };
+  const arms: [number, number][] = [
+    [128, 86],
+    [128, 162],
+    [88, 124],
+    [168, 124],
+  ];
+  for (const [ax, ay] of arms) {
+    punchHole(ax, ay - 9, 3.2);
+    punchHole(ax, ay + 9, 3.2);
+    punchHole(ax - 9, ay, 3.2);
+    punchHole(ax + 9, ay, 3.2);
+  }
+  punchHole(128, 124, 3.6);
+  const abebeShoeToePerfMap = tuneTex(new THREE.CanvasTexture(abToeCanvas), true);
+
+  // Padded white leather tongue with gold-embossed Ethiopian Meskel Cross & "ETHIOPIA" text
+  const { canvas: abTongueCanvas, ctx: atgCtx } = makeCanvas(256, 256);
+  atgCtx.drawImage(abLeatherCanvas, 0, 0);
+  // Subtle rounded stitch border along top & sides
+  atgCtx.strokeStyle = 'rgba(186, 174, 152, 0.65)';
+  atgCtx.lineWidth = 2.4;
+  atgCtx.beginPath();
+  atgCtx.roundRect(14, 14, 228, 232, 28);
+  atgCtx.stroke();
+
+  // Gold-embossed Ethiopian Meskel Cross (centered upper half)
+  const cxCross = 128;
+  const cyCross = 80;
+  const drawCross = (dx: number, dy: number, fill: string, stroke: string) => {
+    atgCtx.save();
+    atgCtx.translate(cxCross + dx, cyCross + dy);
+    atgCtx.fillStyle = fill;
+    atgCtx.strokeStyle = stroke;
+    atgCtx.lineWidth = 2.2;
+    // Four symmetrical flared lattice arms
+    for (let k = 0; k < 4; k++) {
+      atgCtx.save();
+      atgCtx.rotate((k * Math.PI) / 2);
+      atgCtx.beginPath();
+      atgCtx.moveTo(-6, -8);
+      atgCtx.lineTo(-14, -28);
+      atgCtx.lineTo(-22, -28);
+      atgCtx.lineTo(0, -44);
+      atgCtx.lineTo(22, -28);
+      atgCtx.lineTo(14, -28);
+      atgCtx.lineTo(6, -8);
+      atgCtx.closePath();
+      atgCtx.fill();
+      atgCtx.stroke();
+      // Small trefoil tip bead
+      atgCtx.beginPath();
+      atgCtx.arc(0, -46, 3.6, 0, Math.PI * 2);
+      atgCtx.fill();
+      atgCtx.restore();
+    }
+    // Diagonal filigree loop bars
+    atgCtx.beginPath();
+    atgCtx.arc(0, 0, 14, 0, Math.PI * 2);
+    atgCtx.stroke();
+    atgCtx.beginPath();
+    atgCtx.arc(0, 0, 6, 0, Math.PI * 2);
+    atgCtx.fill();
+    atgCtx.restore();
+  };
+  drawCross(0, 1.8, 'rgba(120, 86, 26, 0.45)', 'rgba(120, 86, 26, 0.45)');
+  drawCross(0, 0, '#d8aa42', '#9c721d');
+
+  // Crisp gold "ETHIOPIA" embossed lettering below cross
+  atgCtx.font = '700 28px "Inter", "Segoe UI", system-ui, sans-serif';
+  atgCtx.textAlign = 'center';
+  atgCtx.textBaseline = 'middle';
+  atgCtx.fillStyle = 'rgba(120, 86, 26, 0.42)';
+  atgCtx.fillText('ETHIOPIA', 128, 151.5);
+  atgCtx.fillStyle = '#c4932e';
+  atgCtx.fillText('ETHIOPIA', 128, 150);
+  const abebeShoeTongueMap = tuneTex(new THREE.CanvasTexture(abTongueCanvas), true);
+
+  // Ethiopian tricolor woven heel pull-tab ribbon (green / yellow / red with ribbed weave)
+  const { canvas: abTabCanvas, ctx: aftCtx } = makeCanvas(128, 128);
+  aftCtx.fillStyle = '#15803d';
+  aftCtx.fillRect(0, 0, 43, 128);
+  aftCtx.fillStyle = '#eab308';
+  aftCtx.fillRect(43, 0, 42, 128);
+  aftCtx.fillStyle = '#b91c1c';
+  aftCtx.fillRect(85, 0, 43, 128);
+  for (let y = 0; y < 128; y += 5) {
+    aftCtx.fillStyle = y % 10 === 0 ? 'rgba(255,255,255,0.16)' : 'rgba(0,0,0,0.22)';
+    aftCtx.fillRect(0, y, 128, 2.2);
+  }
+  const abebeShoeFlagTabMap = tuneTex(new THREE.CanvasTexture(abTabCanvas), true);
+  abebeShoeFlagTabMap.wrapS = THREE.ClampToEdgeWrapping;
+  abebeShoeFlagTabMap.wrapT = THREE.RepeatWrapping;
+
+  // Speckled cream-white cupsole sidewall + embossed Ethiopian geometric fret band (color + bump)
+  const { canvas: abSoleCanvas, ctx: aslCtx } = makeCanvas(512, 128);
+  const { canvas: abSoleBmpCanvas, ctx: asbCtx } = makeCanvas(512, 128);
+  aslCtx.fillStyle = '#ede9df';
+  aslCtx.fillRect(0, 0, 512, 128);
+  asbCtx.fillStyle = '#909090';
+  asbCtx.fillRect(0, 0, 512, 128);
+
+  // Upper cupsole stitch groove
+  aslCtx.fillStyle = '#cbc3b2';
+  aslCtx.fillRect(0, 14, 512, 3);
+  asbCtx.fillStyle = '#484848';
+  asbCtx.fillRect(0, 14, 512, 4);
+
+  // Subtle geometric fret motif along middle band (matches debossed cupsole heel pattern)
+  aslCtx.strokeStyle = 'rgba(164, 152, 132, 0.44)';
+  aslCtx.lineWidth = 3;
+  asbCtx.strokeStyle = '#3c3c3c';
+  asbCtx.lineWidth = 3.5;
+  for (let x = 0; x < 512; x += 44) {
+    const drawFret = (ctx: CanvasRenderingContext2D) => {
+      ctx.beginPath();
+      ctx.moveTo(x + 4, 92);
+      ctx.lineTo(x + 4, 42);
+      ctx.lineTo(x + 36, 42);
+      ctx.lineTo(x + 36, 82);
+      ctx.lineTo(x + 16, 82);
+      ctx.lineTo(x + 16, 58);
+      ctx.lineTo(x + 26, 58);
+      ctx.stroke();
+    };
+    drawFret(aslCtx);
+    drawFret(asbCtx);
+  }
+
+  // Recycled-speckle flecks across the cream cupsole
+  const speckColors = ['#7c6e58', '#52493d', '#a8997e', '#697254', '#b6a88c'];
+  for (let i = 0; i < 480; i++) {
+    const sx = shoeRand(i * 4.7 + 19) * 512;
+    const sy = 10 + shoeRand(i * 6.1 + 31) * 114;
+    const sr = 1 + shoeRand(i * 8.3) * 1.9;
+    aslCtx.fillStyle = speckColors[i % speckColors.length];
+    aslCtx.globalAlpha = 0.55;
+    aslCtx.beginPath();
+    aslCtx.arc(sx, sy, sr, 0, Math.PI * 2);
+    aslCtx.fill();
+  }
+  aslCtx.globalAlpha = 1;
+  const abebeShoeSoleMap = tuneTex(new THREE.CanvasTexture(abSoleCanvas), true);
+  abebeShoeSoleMap.wrapS = THREE.RepeatWrapping;
+  abebeShoeSoleMap.wrapT = THREE.ClampToEdgeWrapping;
+  const abebeShoeSoleBump = tuneTex(new THREE.CanvasTexture(abSoleBmpCanvas), false);
+  abebeShoeSoleBump.wrapS = THREE.RepeatWrapping;
+  abebeShoeSoleBump.wrapT = THREE.ClampToEdgeWrapping;
+
   // 14. Procedural Ethiopian Woven Arch Textures (4 watermark-free variants + shared coil bump + radial medallions)
   const drawSefedDisc = (
     ctx: CanvasRenderingContext2D,
@@ -2107,6 +2484,16 @@ export function createWorldTextures(maxAnisotropy: number, textureScale = 1): Wo
     bajajRimMap,
     shoeTreadMap,
     shoeTreadBump,
+    abebeShoeLeatherMap,
+    abebeShoeLeatherBump,
+    abebeShoeSuedeMap,
+    abebeShoeTibebMap,
+    abebeShoeEyestayMap,
+    abebeShoeToePerfMap,
+    abebeShoeTongueMap,
+    abebeShoeFlagTabMap,
+    abebeShoeSoleMap,
+    abebeShoeSoleBump,
     wovenArchMaps,
     wovenArchMedallionMaps,
     wovenArchCoilBump,
