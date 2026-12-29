@@ -7,6 +7,8 @@ import {
   GAMEPLAY_CAMERA_LOOK,
   GAMEPLAY_CAMERA_POS,
   getKitchenLobbyCamera,
+  KITCHEN_DOOR_CENTER_Z,
+  KITCHEN_DOOR_OPEN_ANGLE_RAD,
   KITCHEN_LOBBY_FOV,
   KITCHEN_RUNNER_IDLE_YAW,
   KITCHEN_RUNNER_START_X,
@@ -1275,17 +1277,29 @@ export function mountBunaWorld(
   let gameOverDragSpeed = 0;
   let gameOverDragCycle = 0;
   let gameOverDragPitchX = -1.16;
+  let gameOverEnterElapsed = 0;
+  let gameOverDragStartX = 0;
+  let gameOverDoorCloseCueFired = false;
   let lastHudSync = 0;
   let prevX = 0;
 
   function beginGameOverDrag() {
     pendingSaveMeAfterFlog = false;
     gameOverDragElapsed = 0;
-    const dragTotal = Math.max(18, Math.min(64, distanceMeters > 0 ? distanceMeters : 18));
+    // Snappy street haul so players visibly watch Auntie drag them all the way into the kitchen
+    const dragTotal = Math.max(9, Math.min(16, distanceMeters > 0 ? distanceMeters * 0.25 + 8 : 11));
     gameOverDragDistRemaining = dragTotal;
-    gameOverDragSpeed = Math.max(4.0, Math.min(10.5, dragTotal / 5.0));
+    gameOverDragSpeed = dragTotal / 1.55;
     gameOverDragCycle = 0;
     gameOverDragPitchX = -1.16;
+    gameOverEnterElapsed = 0;
+    gameOverDragStartX = physics.x;
+    gameOverDoorCloseCueFired = false;
+    kitchenStage.reset();
+    kitchenStage.group.visible = true;
+    kitchenStage.group.position.z = dragTotal;
+    kitchenStage.setDoorAngle(-KITCHEN_DOOR_OPEN_ANGLE_RAD, 1);
+    kitchenStage.setLightingFactor(0.45);
   }
 
   function clearDynamicEntities() {
@@ -1588,6 +1602,8 @@ export function mountBunaWorld(
     gameOverDragDistRemaining = 0;
     gameOverDragSpeed = 0;
     gameOverDragCycle = 0;
+    gameOverEnterElapsed = 0;
+    gameOverDoorCloseCueFired = false;
     hideReviveShockwave();
   }
 
@@ -1741,6 +1757,8 @@ export function mountBunaWorld(
     gameOverDragDistRemaining = 0;
     gameOverDragSpeed = 0;
     gameOverDragCycle = 0;
+    gameOverEnterElapsed = 0;
+    gameOverDoorCloseCueFired = false;
 
     // Stand runner cleanly upright in their current lane without resetting distance/score/Sini/power-ups
     physics.isJumping = false;
@@ -1834,6 +1852,8 @@ export function mountBunaWorld(
     gameOverDragDistRemaining = 0;
     gameOverDragSpeed = 0;
     gameOverDragCycle = 0;
+    gameOverEnterElapsed = 0;
+    gameOverDoorCloseCueFired = false;
     hideReviveShockwave();
     kitchenStage.reset();
     kitchenStage.group.visible = true;
@@ -3127,67 +3147,144 @@ export function mountBunaWorld(
         }
       }
     } else if (gameState === 'gameover') {
-      // Auntie grabs the fallen runner by the shirt collar and drags them back to the starting point!
+      // Auntie grabs the fallen runner by the collar, hauls them back to the open kitchen doorway,
+      // drags them straight inside onto the glossy tile floor, and swings the door shut!
       gameOverDragElapsed += dt;
       const grabDone = gameOverDragElapsed >= 0.28;
-      const isDraggingBack = grabDone && gameOverDragDistRemaining > 0.05;
+      const streetDragging = grabDone && gameOverDragDistRemaining > 0.06;
+      const enteredDoorPhase = grabDone && !streetDragging;
 
-      const targetSpeed = isDraggingBack
-        ? Math.min(gameOverDragSpeed, Math.max(1.2, gameOverDragDistRemaining * 1.4))
-        : 0;
-      const currentSpeed = isDraggingBack
-        ? targetSpeed * Math.min(1, (gameOverDragElapsed - 0.28) / 0.35)
-        : 0;
-      const dragDist = Math.min(gameOverDragDistRemaining, currentSpeed * dt);
+      const DOOR_ENTER_DURATION = 1.5;
+      const DOOR_CLOSE_START = 1.42;
+      const DOOR_CLOSE_DURATION = 0.52;
 
-      if (dragDist > 0) {
-        gameOverDragDistRemaining = Math.max(0, gameOverDragDistRemaining - dragDist);
-        gameOverDragCycle += currentSpeed * dt * 2.15;
-
-        // Scroll road segments backward (-Z) so the player is dragged back toward the starting line!
-        const minLimit = 12 - (SEGMENT_COUNT - 1) * SEGMENT_LENGTH;
-        for (const seg of segments) {
-          seg.zStart -= dragDist;
-          if (seg.zStart < minLimit) {
-            let maxZ = -Infinity;
-            for (const s of segments) if (s.zStart > maxZ) maxZ = s.zStart;
-            seg.zStart = maxZ + SEGMENT_LENGTH;
-          }
-          seg.group.position.z = seg.zStart;
-        }
-        for (const obs of activeObstacles) {
-          obs.z -= dragDist;
-          obs.mesh.position.z = obs.z;
-          if (obs.z < -180) obs.mesh.visible = false;
-        }
-        for (const col of activeCollectibles) {
-          col.z -= dragDist;
-          col.mesh.position.z = col.z;
-          if (col.z < -180) col.mesh.visible = false;
-        }
-        stepOuterTraffic(dt, -dragDist);
+      if (enteredDoorPhase) {
+        gameOverEnterElapsed += dt;
       }
 
-      // Position Auntie ahead toward +Z (starting point side), smoothly settling from her flogging position
-      const targetAuntieX = physics.x * 0.6;
-      const targetAuntieZ = 0.62;
-      auntiePursuit.x += (targetAuntieX - auntiePursuit.x) * (1 - Math.exp(-7 * dt));
-      auntiePursuit.y += (0 - auntiePursuit.y) * (1 - Math.exp(-12 * dt));
-      auntiePursuit.z += (targetAuntieZ - auntiePursuit.z) * (1 - Math.exp(-7 * dt));
+      const enterT = Math.min(1, gameOverEnterElapsed / DOOR_ENTER_DURATION);
+      const enterEased = enterT < 0.5 ? 4 * enterT * enterT * enterT : 1 - Math.pow(-2 * enterT + 2, 3) / 2;
+      const isDraggingBack = streetDragging || (enteredDoorPhase && enterT < 0.94);
+
+      if (streetDragging) {
+        const targetSpeed = Math.min(gameOverDragSpeed, Math.max(2.6, gameOverDragDistRemaining * 2.1));
+        const currentSpeed = targetSpeed * Math.min(1, (gameOverDragElapsed - 0.28) / 0.28);
+        const dragDist = Math.min(gameOverDragDistRemaining, currentSpeed * dt);
+
+        if (dragDist > 0) {
+          gameOverDragDistRemaining = Math.max(0, gameOverDragDistRemaining - dragDist);
+          gameOverDragCycle += currentSpeed * dt * 2.15;
+
+          // Scroll road segments backward (-Z) so the kitchen glides smoothly into frame at z = 0
+          const minLimit = 12 - (SEGMENT_COUNT - 1) * SEGMENT_LENGTH;
+          for (const seg of segments) {
+            seg.zStart -= dragDist;
+            if (seg.zStart < minLimit) {
+              let maxZ = -Infinity;
+              for (const s of segments) if (s.zStart > maxZ) maxZ = s.zStart;
+              seg.zStart = maxZ + SEGMENT_LENGTH;
+            }
+            seg.group.position.z = seg.zStart;
+          }
+          for (const obs of activeObstacles) {
+            obs.z -= dragDist;
+            obs.mesh.position.z = obs.z;
+            if (obs.z < -180) obs.mesh.visible = false;
+          }
+          for (const col of activeCollectibles) {
+            col.z -= dragDist;
+            col.mesh.position.z = col.z;
+            if (col.z < -180) col.mesh.visible = false;
+          }
+          stepOuterTraffic(dt, -dragDist);
+        }
+      } else {
+        // Keep street traffic gently alive outside while Auntie finishes dragging inside the kitchen
+        stepOuterTraffic(dt, 0);
+        if (enteredDoorPhase && gameOverEnterElapsed < DOOR_ENTER_DURATION) {
+          gameOverDragCycle += dt * 7.4;
+        }
+        // Hide street props once inside the kitchen doorway so nothing clips interior walls
+        if (enterT > 0.14) {
+          for (const obs of activeObstacles) obs.mesh.visible = false;
+          for (const col of activeCollectibles) col.mesh.visible = false;
+        }
+      }
+
+      // Kitchen sits right at the doorway approach and locks cleanly at z = 0 when she arrives
+      kitchenStage.group.visible = true;
+      kitchenStage.group.position.z = gameOverDragDistRemaining;
+      kitchenStage.update(dt, elapsedTime);
+
+      // Door stays wide open during street haul + entry, then swings firmly shut inside the lobby
+      const closeRaw = enteredDoorPhase
+        ? Math.max(0, Math.min(1, (gameOverEnterElapsed - DOOR_CLOSE_START) / DOOR_CLOSE_DURATION))
+        : 0;
+      const closeEased = closeRaw * closeRaw * (3 - 2 * closeRaw);
+      const doorOpenFactor = 1 - closeEased;
+      kitchenStage.setDoorAngle(-doorOpenFactor * KITCHEN_DOOR_OPEN_ANGLE_RAD, doorOpenFactor);
+      if (enteredDoorPhase && !gameOverDoorCloseCueFired && gameOverEnterElapsed >= DOOR_CLOSE_START) {
+        gameOverDoorCloseCueFired = true;
+        audioManager.playDoorBurstThud();
+      }
+
+      // Cross-fade night street lighting -> dim cozy tungsten Addis kitchen as Auntie drags them inside
+      const streetLightWeight = enteredDoorPhase
+        ? 1 - Math.max(0, Math.min(1, (enterT - 0.1) / 0.65))
+        : 1;
+      applyLightingBlend(streetLightWeight);
+      if (!enteredDoorPhase) {
+        // Keep warm interior glow spilling softly out of the open doorway as they approach
+        kitchenStage.setLightingFactor(0.75);
+      }
+
+      // Compute Auntie's exact target position & yaw across Street Haul -> Door Threshold -> Kitchen Floor
+      let targetAuntieX: number;
+      let targetAuntieY = 0;
+      let targetAuntieZ: number;
+      let targetAuntieYaw = 0;
+
+      if (!enteredDoorPhase) {
+        // Slide smoothly over to the left edge directly outside the open kitchen doorway
+        const approachFactor = 1 - Math.min(1, gameOverDragDistRemaining / 10);
+        targetAuntieX = gameOverDragStartX * 0.5 + (-2.38 - gameOverDragStartX * 0.5) * approachFactor;
+        targetAuntieZ = 0.62 + (KITCHEN_DOOR_CENTER_Z - 0.62) * approachFactor;
+        targetAuntieYaw = approachFactor * 0.55;
+      } else {
+        // Haul the runner straight across the threshold onto the glossy warm-beige tile floor!
+        targetAuntieX = -2.38 + (1.42 - -2.38) * enterEased;
+        targetAuntieY = 0.03 * Math.min(1, enterEased * 2.2);
+        targetAuntieZ = KITCHEN_DOOR_CENTER_Z + (KITCHEN_RUNNER_START_Z - KITCHEN_DOOR_CENTER_Z) * enterEased;
+        if (enterT < 0.72) {
+          const turnIn = Math.min(1, enterT / 0.25);
+          targetAuntieYaw = 0.55 + (Math.PI * 0.5 - 0.55) * turnIn;
+        } else {
+          // Turn back toward the sprawled runner & camera to scold them inside the kitchen
+          const settleTurn = (enterT - 0.72) / 0.28;
+          const easeTurn = settleTurn * settleTurn * (3 - 2 * settleTurn);
+          targetAuntieYaw = Math.PI * 0.5 + (-0.52 - Math.PI * 0.5) * easeTurn;
+        }
+      }
+
+      const posRate = enteredDoorPhase ? 16 : 7;
+      auntiePursuit.x += (targetAuntieX - auntiePursuit.x) * (1 - Math.exp(-posRate * dt));
+      auntiePursuit.y += (targetAuntieY - auntiePursuit.y) * (1 - Math.exp(-14 * dt));
+      auntiePursuit.z += (targetAuntieZ - auntiePursuit.z) * (1 - Math.exp(-posRate * dt));
       auntiePursuit.mood = 'scold';
       auntieRig.root.visible = true;
-      auntieRig.root.position.set(auntiePursuit.x, 0, auntiePursuit.z);
+      auntieRig.root.position.set(auntiePursuit.x, auntiePursuit.y, auntiePursuit.z);
       animateChasingAuntieRig(auntieRig, elapsedTime, runCycle, true, {
         dragging: true,
         dragActive: isDraggingBack,
         dragCycle: gameOverDragCycle,
       });
+      auntieRig.root.rotation.y = targetAuntieYaw;
 
       // Compute exact world position of Auntie's clenched left wrist holding the runner's collar
       auntieRig.root.updateMatrixWorld(true);
       auntieRig.leftWrist.getWorldPosition(_dragHandPos);
 
-      // Animate runner sprawled on the asphalt, dynamically adjusting chest tilt to meet Auntie's fist height
+      // Animate runner sprawled on the asphalt/tile, dynamically adjusting chest tilt to meet Auntie's fist height
       runnerRig.root.visible = true;
       animateRunnerRig(runnerRig, {
         mode: 'drag',
@@ -3203,6 +3300,7 @@ export function mountBunaWorld(
         dragActive: isDraggingBack,
         dragPitchX: gameOverDragPitchX,
       });
+      runnerRig.root.rotation.y = targetAuntieYaw;
 
       // Lock the runner's shirt collar cleanly onto Auntie's clenched left hand with zero gap
       runnerRig.root.updateMatrixWorld(true);
@@ -3216,23 +3314,35 @@ export function mountBunaWorld(
       );
       runnerRig.root.position.x += _dragHandPos.x - _dragCollarPos.x;
       runnerRig.root.position.z += _dragHandPos.z - _dragCollarPos.z;
-      runnerRig.root.position.y = 0;
+      runnerRig.root.position.y = auntiePursuit.y;
 
       // Kick up floor scraping dust puffs under the dragged runner's back & heels
-      if (isDraggingBack && Math.random() < 0.55) {
-        emitFootDust(runnerRig.root.position.x, runnerRig.root.position.z - 0.55, Math.random() < 0.5 ? -1 : 1, 0.85);
+      if (isDraggingBack && Math.random() < 0.52) {
+        emitFootDust(runnerRig.root.position.x, runnerRig.root.position.z - 0.35, Math.random() < 0.5 ? -1 : 1, 0.78);
       }
 
-      // Smooth side-3/4 camera angle framing both Auntie and the dragged runner clearly behind/beside the Results card
-      const dragCamSide = physics.x >= 0 ? -1 : 1;
-      _camTargetPos.set(
-        auntiePursuit.x + dragCamSide * 2.55,
-        1.85,
-        2.55,
-      );
-      _camTargetLook.set(auntiePursuit.x, 0.62, -0.35);
-      camera.position.lerp(_camTargetPos, 1 - Math.exp(-3.8 * dt));
-      _camLook.lerp(_camTargetLook, 1 - Math.exp(-4.5 * dt));
+      // Smooth camera: track outside beside Auntie on the street, then frame the wide cozy kitchen lobby
+      if (!enteredDoorPhase) {
+        const dragCamSide = physics.x >= 0 ? -1 : 1;
+        _camTargetPos.set(
+          Math.min(-1.95, auntiePursuit.x + dragCamSide * 2.55),
+          1.95,
+          2.65,
+        );
+        _camTargetLook.set(auntiePursuit.x + 0.35, 0.75, -0.35);
+      } else {
+        const lobbyCam = getKitchenLobbyCamera(camera.aspect < 0.85);
+        _camTargetPos.set(lobbyCam.pos.x, lobbyCam.pos.y, lobbyCam.pos.z);
+        _camTargetLook.set(lobbyCam.look.x, lobbyCam.look.y - 0.16, lobbyCam.look.z);
+        if (Math.abs(KITCHEN_LOBBY_FOV - camera.fov) > 0.02) {
+          camera.fov += (KITCHEN_LOBBY_FOV - camera.fov) * (1 - Math.exp(-3.6 * dt));
+          if (Math.abs(KITCHEN_LOBBY_FOV - camera.fov) <= 0.02) camera.fov = KITCHEN_LOBBY_FOV;
+          camera.updateProjectionMatrix();
+          prevCameraFov = camera.fov;
+        }
+      }
+      camera.position.lerp(_camTargetPos, 1 - Math.exp((enteredDoorPhase ? -4.2 : -3.8) * dt));
+      _camLook.lerp(_camTargetLook, 1 - Math.exp((enteredDoorPhase ? -4.6 : -4.5) * dt));
       camera.lookAt(_camLook);
     }
     // When 'paused': simulation & timers remain completely frozen!
@@ -3266,6 +3376,12 @@ export function mountBunaWorld(
     camera.updateProjectionMatrix();
     prevCameraFov = camera.fov;
     if (gameState === 'title') {
+      const targetFov = loadingPreview || wardrobeMode ? GAMEPLAY_CAMERA_FOV : KITCHEN_LOBBY_FOV;
+      if (camera.fov !== targetFov) {
+        camera.fov = targetFov;
+        camera.updateProjectionMatrix();
+        prevCameraFov = targetFov;
+      }
       if (loadingPreview) {
         camera.position.set(0, 2.55, 6.2);
         _camLook.set(0, 1.95, -14);

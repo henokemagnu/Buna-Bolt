@@ -468,7 +468,7 @@ export function createAddisKitchenStage(anisotropy: number): KitchenStage {
     new THREE.MeshStandardMaterial({
       color: 0xff6b22,
       emissive: 0xff4500,
-      emissiveIntensity: 1.85,
+      emissiveIntensity: 1.2,
       roughness: 0.9,
     }),
   );
