@@ -2455,16 +2455,13 @@ export function MeModal({
         const multCurrentLabel = multTier > 0 ? formatMultiplierRule(multTier) : null;
 
         const boxTier = clampUpgradeTier(profile.upgrades?.surpriseBoxCadenceTier ?? 0);
-        const boxInterval = getSurpriseBoxIntervalMeters(boxTier);
         const boxNextInterval =
           boxTier < UPGRADE_MAX_TIER ? getSurpriseBoxIntervalMeters(boxTier + 1) : null;
         const boxCost = getUpgradeCost(boxTier);
         const boxMaxed = boxTier >= UPGRADE_MAX_TIER || boxCost === null;
         const boxCanAfford = boxCost !== null && profile.totalSini >= boxCost;
-        const boxCurrentLabel = boxTier > 0 ? `Every ${boxInterval}m` : null;
 
         const abundanceTier = clampUpgradeTier(profile.upgrades?.powerUpAbundanceTier ?? 0);
-        const abundanceChancePct = Math.round(getPowerUpSpawnChance(abundanceTier) * 100);
         const abundanceNextChancePct =
           abundanceTier < UPGRADE_MAX_TIER
             ? Math.round(getPowerUpSpawnChance(abundanceTier + 1) * 100)
@@ -2472,8 +2469,6 @@ export function MeModal({
         const abundanceCost = getUpgradeCost(abundanceTier);
         const abundanceMaxed = abundanceTier >= UPGRADE_MAX_TIER || abundanceCost === null;
         const abundanceCanAfford = abundanceCost !== null && profile.totalSini >= abundanceCost;
-        const abundanceCurrentLabel =
-          abundanceTier > 0 ? `+${abundanceTier * 5}% (${abundanceChancePct}%)` : null;
         const abundanceNextLabel =
           abundanceTier < UPGRADE_MAX_TIER && abundanceNextChancePct !== null
             ? `+${(abundanceTier + 1) * 5}% (${abundanceNextChancePct}%)`
@@ -2655,22 +2650,13 @@ export function MeModal({
                     ))}
                   </div>
 
-                  <div
-                    className={`flex items-center gap-2 text-[11px] tabular-nums ${
-                      boxCurrentLabel && boxNextInterval !== null ? 'justify-between' : boxNextInterval !== null ? 'justify-end' : 'justify-start'
-                    }`}
-                  >
-                    {boxCurrentLabel && (
-                      <span className="font-semibold text-[#fde047]">
-                        {boxCurrentLabel}
-                      </span>
-                    )}
-                    {boxNextInterval !== null && (
+                  {boxNextInterval !== null && (
+                    <div className="flex items-center justify-end gap-2 text-[11px] tabular-nums">
                       <span className="text-[#4ade80] font-semibold text-right">
                         → Every {boxNextInterval}m
                       </span>
-                    )}
-                  </div>
+                    </div>
+                  )}
                 </div>
 
                 {/* Upgrade Action */}
@@ -2763,26 +2749,13 @@ export function MeModal({
                     ))}
                   </div>
 
-                  <div
-                    className={`flex items-center gap-2 text-[11px] tabular-nums ${
-                      abundanceCurrentLabel && abundanceNextLabel
-                        ? 'justify-between'
-                        : abundanceNextLabel
-                          ? 'justify-end'
-                          : 'justify-start'
-                    }`}
-                  >
-                    {abundanceCurrentLabel && (
-                      <span className="font-semibold text-[#fde047]">
-                        {abundanceCurrentLabel}
-                      </span>
-                    )}
-                    {abundanceNextLabel && (
+                  {abundanceNextLabel && (
+                    <div className="flex items-center justify-end gap-2 text-[11px] tabular-nums">
                       <span className="text-[#4ade80] font-semibold text-right">
                         → {abundanceNextLabel}
                       </span>
-                    )}
-                  </div>
+                    </div>
+                  )}
                 </div>
 
                 {/* Upgrade Action */}
