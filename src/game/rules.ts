@@ -89,7 +89,7 @@ export function getPowerUpUpgradeCost(currentLevel: number): number | null {
 }
 
 export const SURPRISE_BOX_COST_SINI = 300;
-export const SURPRISE_BOX_AIR_Y = 0.95;
+export const SURPRISE_BOX_AIR_Y = 2.55;
 
 export const UPGRADE_MAX_TIER = 5;
 
@@ -1462,7 +1462,7 @@ export function canCollectItem(
   const maxDy = kind === 'sini' ? 1.28 : 1.15;
   if (dx >= maxDx || dz >= maxDz) return false;
   const requiresJump =
-    kind === 'rekebot' || kind === 'powerup' || itemY >= 2.0;
+    kind === 'rekebot' || kind === 'powerup' || kind === 'surprise_box' || itemY >= 2.0;
   if (requiresJump && !isJumping && runnerY < 0.3) {
     return false;
   }

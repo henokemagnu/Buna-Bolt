@@ -3564,7 +3564,7 @@ export function createSurpriseBoxMesh(textures: WorldTextures): THREE.Group {
   });
   const shadow = new THREE.Mesh(new THREE.CircleGeometry(0.54, 18), shadowMat);
   shadow.rotation.x = -Math.PI / 2;
-  shadow.position.y = 0.025 - 0.95;
+  shadow.position.y = 0.025 - 2.55;
   group.add(shadow);
 
   group.userData.rimRing = rimRing;

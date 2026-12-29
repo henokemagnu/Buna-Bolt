@@ -1316,11 +1316,9 @@ export function mountBunaWorld(
       const z = nextSpawnZ + colSpec.zOffset;
       const spawnX = colSpec.x ?? LANE_POSITIONS[colSpec.lane];
       mesh.position.set(spawnX, colSpec.y, z);
-      if (colSpec.kind === 'sini') {
-        const shadow = mesh.userData.shadow as THREE.Mesh | undefined;
-        if (shadow) {
-          shadow.position.y = 0.025 - colSpec.y;
-        }
+      const shadow = mesh.userData.shadow as THREE.Mesh | undefined;
+      if (shadow) {
+        shadow.position.y = 0.025 - colSpec.y;
       }
       activeCollectibles.push({
         mesh,

@@ -81,6 +81,7 @@ import {
   POWERUP_STEP_BONUS,
   POWERUP_BASE_SPAWN_CHANCE,
   POWERUP_ABUNDANCE_STEP,
+  SURPRISE_BOX_AIR_Y,
   SURPRISE_BOX_COST_SINI,
   SURPRISE_BOX_INTERVALS_METERS,
   SURPRISE_BOX_LOOT_TABLE,
@@ -1286,8 +1287,16 @@ test('Surprise Box cadence intervals drop from 5000m to 1000m across tiers 0-5 a
   const box = withBox.collectibles.find((c) => c.kind === 'surprise_box');
   assert.ok(box, 'Scheduled chunk should spawn an in-run Surprise Box pickup');
   assert.equal(isPatternPassable(withBox.obstacles), true);
+  assert.equal(box!.y, SURPRISE_BOX_AIR_Y);
+  assert.ok(SURPRISE_BOX_AIR_Y >= 2.4, 'Surprise Box must spawn high in the air');
+  // Running on ground (not jumping) cannot collect airborne Surprise Box
   assert.equal(
     canCollectItem('surprise_box', 0, false, box!.y, 0.1, 0.1),
+    false,
+  );
+  // Jumping runner reaches the airborne Surprise Box
+  assert.equal(
+    canCollectItem('surprise_box', 1.85, true, box!.y, 0.1, 0.1),
     true,
   );
 });
