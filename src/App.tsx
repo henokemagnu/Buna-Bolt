@@ -49,7 +49,7 @@ import {
   MAX_REVIVES_PER_RUN,
   SAVE_ME_COUNTDOWN_SECONDS,
 } from './game/rules';
-import { mountBunaWorld, type BunaWorldController } from './game/world';
+import { mountBunaWorld, type BunaWorldController, type LaunchOverlayProgress } from './game/world';
 import {
   RUNNER_CHARACTERS,
   type GameState,
@@ -166,6 +166,8 @@ function BunaBoltApp() {
   const worldRef = useRef<BunaWorldController | null>(null);
 
   const [gameState, setGameState] = useState<GameState>('title');
+  const [launchProgress, setLaunchProgress] = useState<LaunchOverlayProgress | null>(null);
+  const launchStartedAtRef = useRef(0);
   const [runStats, setRunStats] = useState<RunStats>(INITIAL_STATS);
   const [finalStats, setFinalStats] = useState<RunStats>(INITIAL_STATS);
 
@@ -713,7 +715,15 @@ function BunaBoltApp() {
           if (next === 'saveme' || next === 'title' || next === 'playing') {
             saveMeLockRef.current = false;
           }
+          if (next === 'launching') {
+            launchStartedAtRef.current = performance.now();
+          } else {
+            setLaunchProgress(null);
+          }
           setGameState(next);
+        },
+        onLaunchProgress: (progress) => {
+          setLaunchProgress(progress);
         },
         onRunEnded: handleRunEnded,
       },
@@ -757,6 +767,35 @@ function BunaBoltApp() {
     );
     worldRef.current?.startRun();
   }, [clearMissionToastState, initMissionRunTrack]);
+
+  const handleLaunchFromLobby = useCallback(() => {
+    // Ignore repeated RUN NOW clicks once transitioning into 'launching'
+    if (gameStateRef.current !== 'title') return;
+    lockPortraitOrientation();
+    clearMissionToastState();
+    initMissionRunTrack(profileRef.current);
+    setResumeCountdown(null);
+    setOpenModal(null);
+    setNewlyCompletedMissions([]);
+    setLastSetBonusRekebots(0);
+    setLeaderboardSyncStatus('idle');
+    setSiniPunchSeq(0);
+    saveMeLockRef.current = false;
+    audioManager.playMenuClick();
+    worldRef.current?.setPowerUpLevels(profileRef.current.powerUpLevels);
+    worldRef.current?.setUpgrades(profileRef.current.upgrades ?? DEFAULT_PLAYER_UPGRADES);
+    worldRef.current?.setBaseMultiplier(
+      getMultiplierForCompletedMissions(profileRef.current.completedMissionIds),
+    );
+    worldRef.current?.launchFromLobby();
+  }, [clearMissionToastState, initMissionRunTrack]);
+
+  const handleSkipLaunch = useCallback(() => {
+    if (gameStateRef.current !== 'launching') return;
+    // Brief double-tap guard so frantic taps on RUN NOW cannot skip the opening burst
+    if (performance.now() - launchStartedAtRef.current < 160) return;
+    worldRef.current?.skipLaunchCutscene();
+  }, []);
 
   const handleSaveMe = useCallback(() => {
     if (saveMeLockRef.current || gameStateRef.current !== 'saveme') return;
@@ -1437,9 +1476,27 @@ function BunaBoltApp() {
         }
       }
 
+      if (state === 'launching') {
+        if (
+          e.code === 'ArrowLeft' ||
+          e.code === 'ArrowRight' ||
+          e.code === 'ArrowUp' ||
+          e.code === 'ArrowDown' ||
+          e.code === 'KeyP' ||
+          e.code === 'KeyA' ||
+          e.code === 'KeyD' ||
+          e.code === 'KeyW' ||
+          e.code === 'KeyS' ||
+          e.code === 'Space'
+        ) {
+          e.preventDefault();
+        }
+        return;
+      }
+
       if (state === 'title' && !modal && (e.code === 'Enter' || e.code === 'Space')) {
         e.preventDefault();
-        handleStart();
+        handleLaunchFromLobby();
         return;
       }
 
@@ -1468,7 +1525,7 @@ function BunaBoltApp() {
 
     window.addEventListener('keydown', onKeyDown);
     return () => window.removeEventListener('keydown', onKeyDown);
-  }, [handleStart, handleToggleMute, handleResumeRequest, handleSkipSaveMe]);
+  }, [handleStart, handleLaunchFromLobby, handleToggleMute, handleResumeRequest, handleSkipSaveMe]);
 
   // Reliable Mobile Touch Gestures: Swipe L/R/Up/Down + Double Tap (Section 3.2)
   useEffect(() => {
@@ -1608,7 +1665,9 @@ function BunaBoltApp() {
         </Suspense>
       )}
 
-      {introPhase === 'done' && gameState === 'title' && openModal !== 'me' && (
+      {introPhase === 'done' &&
+        (gameState === 'title' || (gameState === 'launching' && (launchProgress?.lobbyUiOpacity ?? 0) > 0.01)) &&
+        openModal !== 'me' && (
         <TitleOverlay
           profile={profile}
           telegramUsername={activeSession?.username ?? telegramUser?.username ?? null}
@@ -1616,7 +1675,10 @@ function BunaBoltApp() {
           isSignedIn={Boolean(activeSession || telegramUser)}
           signingIn={signingIn}
           muted={muted}
-          onStart={handleStart}
+          exitOpacity={gameState === 'launching' ? (launchProgress?.lobbyUiOpacity ?? 0) : 1}
+          exitOffsetY={gameState === 'launching' ? (launchProgress?.lobbyUiOffsetY ?? 14) : 0}
+          isExiting={gameState === 'launching'}
+          onStart={handleLaunchFromLobby}
           onOpenMe={() => {
             audioManager.playMenuClick();
             worldRef.current?.setWardrobePreview(true, profileRef.current.selectedRunner);
@@ -1644,14 +1706,28 @@ function BunaBoltApp() {
         />
       )}
 
+      {gameState === 'launching' && (
+        <div
+          data-testid="launch-skip-overlay"
+          role="button"
+          tabIndex={-1}
+          aria-label="Skip intro"
+          onClick={handleSkipLaunch}
+          className="absolute inset-0 z-20 cursor-pointer"
+        />
+      )}
+
       {(gameState === 'playing' ||
         gameState === 'collision' ||
+        (gameState === 'launching' && (launchProgress?.hudOpacity ?? 0) > 0.005) ||
         (gameState === 'paused' && resumeCountdown !== null)) && (
         <HudOverlay
           stats={runStats}
           missionToast={activeMissionToast}
           isPaused={gameState === 'paused' || gameState === 'collision'}
           siniPunchSeq={siniPunchSeq}
+          entryOpacity={gameState === 'launching' ? (launchProgress?.hudOpacity ?? 0) : 1}
+          entryOffsetY={gameState === 'launching' ? (launchProgress?.hudOffsetY ?? 10) : 0}
           onSiniTargetMeasure={handleSiniTargetMeasure}
           onPause={() => {
             if (resumeCountdownRef.current === null) {

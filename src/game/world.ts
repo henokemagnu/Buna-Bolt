@@ -2,6 +2,20 @@ import * as THREE from 'three';
 import { RoomEnvironment } from 'three/examples/jsm/environments/RoomEnvironment.js';
 import { audioManager } from './audio';
 import {
+  evaluateLaunchTimeline,
+  GAMEPLAY_CAMERA_FOV,
+  GAMEPLAY_CAMERA_LOOK,
+  GAMEPLAY_CAMERA_POS,
+  getKitchenLobbyCamera,
+  KITCHEN_RUNNER_IDLE_YAW,
+  KITCHEN_RUNNER_START_X,
+  KITCHEN_RUNNER_START_Y,
+  KITCHEN_RUNNER_START_Z,
+  LAUNCH_AUDIO_CUE_TIMES,
+  LAUNCH_STEP_MARKS_SEC,
+} from './cutscene';
+import { createAddisKitchenStage } from './kitchen';
+import {
   animateChasingAuntieRig,
   animateRunnerRig,
   applySiniMeshMultiplier,
@@ -193,15 +207,25 @@ interface SiniFlightItem {
   siniMultiplier: SiniMultiplierValue;
 }
 
+export interface LaunchOverlayProgress {
+  lobbyUiOpacity: number;
+  lobbyUiOffsetY: number;
+  hudOpacity: number;
+  hudOffsetY: number;
+}
+
 export interface WorldCallbacks {
   onHudUpdate: (stats: RunStats) => void;
   onSiniArrived?: () => void;
   onStateChange: (state: GameState) => void;
+  onLaunchProgress?: (progress: LaunchOverlayProgress | null) => void;
   onRunEnded: (finalStats: RunStats) => void;
 }
 
 export interface BunaWorldController {
   startRun: () => void;
+  launchFromLobby: () => void;
+  skipLaunchCutscene: () => void;
   pauseRun: () => void;
   resumeRun: () => void;
   reviveRun: (rekebotsSpentFromRun?: number) => boolean;
@@ -285,12 +309,10 @@ export function mountBunaWorld(
   if (initialLoadingPreview) {
     camera.position.set(0, 2.55, 6.2);
     _camLook.set(0, 1.95, -14);
-  } else if (initAspect < 0.85) {
-    camera.position.set(0.22, 1.72, 5.25);
-    _camLook.set(0.0, 1.38, -2.5);
   } else {
-    camera.position.set(1.55, 1.78, 4.15);
-    _camLook.set(0.35, 1.42, -3.2);
+    const lobbyCam = getKitchenLobbyCamera(initAspect < 0.85);
+    camera.position.set(lobbyCam.pos.x, lobbyCam.pos.y, lobbyCam.pos.z);
+    _camLook.set(lobbyCam.look.x, lobbyCam.look.y, lobbyCam.look.z);
   }
   camera.lookAt(_camLook);
 
@@ -478,6 +500,29 @@ export function mountBunaWorld(
   const streetWarmFill = new THREE.DirectionalLight(0xf59e0b, 0.36);
   streetWarmFill.position.set(14, 9, 12);
   scene.add(streetWarmFill);
+
+  // Enclosed modern + traditional Addis Ababa kitchen lobby stage
+  const kitchenStage = createAddisKitchenStage(effectiveAnisotropy);
+  kitchenStage.group.visible = !initialLoadingPreview;
+  scene.add(kitchenStage.group);
+
+  // Scratch lighting palette colors for smooth tungsten-kitchen -> night-street cross-fade
+  const _kitchenHemiSky = new THREE.Color(0xdfb888);
+  const _kitchenHemiGround = new THREE.Color(0x452d1a);
+  const _nightHemiSky = new THREE.Color(0x5a7cb8);
+  const _nightHemiGround = new THREE.Color(0x161f33);
+
+  function applyLightingBlend(streetWeight: number) {
+    const b = Math.max(0, Math.min(1, streetWeight));
+    kitchenStage.setLightingFactor(1 - b);
+    hemiLight.color.copy(_kitchenHemiSky).lerp(_nightHemiSky, b);
+    hemiLight.groundColor.copy(_kitchenHemiGround).lerp(_nightHemiGround, b);
+    hemiLight.intensity = 0.88 + (0.56 - 0.88) * b;
+    sunLight.intensity = 0.38 + (1.12 - 0.38) * b;
+    streetWarmFill.intensity = 0.65 + (0.36 - 0.65) * b;
+    renderer.toneMappingExposure = 0.98 + (0.94 - 0.98) * b;
+  }
+  applyLightingBlend(initialLoadingPreview ? 1 : 0);
 
   // Distant Iconic Addis Ababa Skyline (CBE Golden Curved Tower, Kazanchis High-Rises & Entoto Ridge)
   const skylineGroup = createAddisSkyline(textures);
@@ -1168,6 +1213,14 @@ export function mountBunaWorld(
 
   // Core simulation state
   let gameState: GameState = 'title';
+  let launchElapsed = 0;
+  let launchLatchFired = false;
+  let launchDoorFired = false;
+  let launchWhooshFired = false;
+  let launchDustFired = false;
+  let launchStepCursor = 0;
+  let prevLaunchScrollOffset = 0;
+  let lastLaunchNotifyMs = 0;
   let baseMultiplier = Math.max(1, initialMultiplier);
   let physics = createInitialRunnerPhysics();
   let distanceMeters = 0;
@@ -1488,7 +1541,7 @@ export function mountBunaWorld(
     callbacks.onStateChange(next);
   }
 
-  function startRun() {
+  function prepareFreshRunState() {
     clearDynamicEntities();
     clearSiniEffects();
     audioManager.resetSiniStreak();
@@ -1514,11 +1567,8 @@ export function mountBunaWorld(
     loadingPreview = false;
     runnerRig.root.visible = true;
     wardrobeMode = false;
-    introTimer = 0.42; // Quick intro celebration animation
     auntiePursuit = createInitialAuntiePursuit(physics.x);
     lastWhackBeat = -1;
-    auntieRig.root.visible = true;
-    auntieRig.root.position.set(auntiePursuit.x, 0, auntiePursuit.z);
     collisionTimer = 0;
     activeCrashScenario = null;
     activeCrashSide = 1;
@@ -1535,11 +1585,23 @@ export function mountBunaWorld(
     gameOverDragSpeed = 0;
     gameOverDragCycle = 0;
     hideReviveShockwave();
-    if (camera.fov !== 60) {
-      camera.fov = 60;
+  }
+
+  function startRun() {
+    prepareFreshRunState();
+    kitchenStage.group.visible = false;
+    applyLightingBlend(1);
+    introTimer = 0.42; // Quick intro celebration animation
+    auntieRig.root.visible = true;
+    auntieRig.root.position.set(auntiePursuit.x, 0, auntiePursuit.z);
+    if (camera.fov !== GAMEPLAY_CAMERA_FOV) {
+      camera.fov = GAMEPLAY_CAMERA_FOV;
       camera.updateProjectionMatrix();
-      prevCameraFov = 60;
+      prevCameraFov = GAMEPLAY_CAMERA_FOV;
     }
+    camera.position.set(GAMEPLAY_CAMERA_POS.x, GAMEPLAY_CAMERA_POS.y, GAMEPLAY_CAMERA_POS.z);
+    _camLook.set(GAMEPLAY_CAMERA_LOOK.x, GAMEPLAY_CAMERA_LOOK.y, GAMEPLAY_CAMERA_LOOK.z);
+    camera.lookAt(_camLook);
 
     for (let i = 0; i < 7; i++) {
       spawnNextChunk();
@@ -1547,8 +1609,94 @@ export function mountBunaWorld(
 
     audioManager.playIntroCelebrate();
     audioManager.playMusic();
+    callbacks.onLaunchProgress?.(null);
     setState('playing');
     callbacks.onHudUpdate(buildSnapshot());
+  }
+
+  function launchFromLobby() {
+    // Strict state machine guard: ignore repeated RUN NOW presses
+    if (gameState !== 'title') return;
+    prepareFreshRunState();
+    kitchenStage.reset();
+    kitchenStage.group.visible = true;
+    applyLightingBlend(0);
+    introTimer = 0;
+    // Runner exits the kitchen alone; Auntie joins on the street at hand-off
+    auntieRig.root.visible = false;
+    runnerRig.root.position.set(KITCHEN_RUNNER_START_X, KITCHEN_RUNNER_START_Y, KITCHEN_RUNNER_START_Z);
+    runnerRig.root.rotation.y = KITCHEN_RUNNER_IDLE_YAW;
+    runCycle = 0;
+    launchElapsed = 0;
+    launchLatchFired = false;
+    launchDoorFired = false;
+    launchWhooshFired = false;
+    launchDustFired = false;
+    launchStepCursor = 0;
+    prevLaunchScrollOffset = 0;
+    lastLaunchNotifyMs = 0;
+
+    const initialSample = evaluateLaunchTimeline(0, {
+      isNarrow: camera.aspect < 0.85,
+      baseSpeed: BASE_SPEED,
+    });
+    callbacks.onLaunchProgress?.({
+      lobbyUiOpacity: initialSample.lobbyUiOpacity,
+      lobbyUiOffsetY: initialSample.lobbyUiOffsetY,
+      hudOpacity: initialSample.hudOpacity,
+      hudOffsetY: initialSample.hudOffsetY,
+    });
+    setState('launching');
+    callbacks.onHudUpdate(buildSnapshot());
+  }
+
+  function finishLaunchToPlaying() {
+    if (gameState !== 'launching') return;
+    kitchenStage.setDoorAngle(-(112 * Math.PI) / 180, 1);
+    kitchenStage.group.visible = false;
+    applyLightingBlend(1);
+
+    // Clear runway slightly further ahead on hand-off so no instant unavoidable collision occurs
+    resetSegmentPositions();
+    nextSpawnZ = -34;
+    clearDynamicEntities();
+    for (let i = 0; i < 7; i++) {
+      spawnNextChunk();
+    }
+
+    physics = createInitialRunnerPhysics();
+    prevX = 0;
+    runElapsedSeconds = 0;
+    distanceMeters = 0;
+    introTimer = 0;
+    runnerRig.root.visible = true;
+    runnerRig.root.position.set(0, 0, 0);
+    runnerRig.root.rotation.y = Math.PI;
+
+    // Auntie joins behind the runner right as active street gameplay starts
+    auntiePursuit = createInitialAuntiePursuit(0);
+    auntieRig.root.visible = true;
+    auntieRig.root.position.set(auntiePursuit.x, 0, auntiePursuit.z);
+
+    // Snap camera to exact level 0° horizon chase rig
+    camera.position.set(GAMEPLAY_CAMERA_POS.x, GAMEPLAY_CAMERA_POS.y, GAMEPLAY_CAMERA_POS.z);
+    _camLook.set(GAMEPLAY_CAMERA_LOOK.x, GAMEPLAY_CAMERA_LOOK.y, GAMEPLAY_CAMERA_LOOK.z);
+    if (camera.fov !== GAMEPLAY_CAMERA_FOV) {
+      camera.fov = GAMEPLAY_CAMERA_FOV;
+      camera.updateProjectionMatrix();
+      prevCameraFov = GAMEPLAY_CAMERA_FOV;
+    }
+    camera.lookAt(_camLook);
+
+    callbacks.onLaunchProgress?.(null);
+    audioManager.playMusic();
+    setState('playing');
+    callbacks.onHudUpdate(buildSnapshot());
+  }
+
+  function skipLaunchCutscene() {
+    if (gameState !== 'launching') return;
+    finishLaunchToPlaying();
   }
 
   function pauseRun() {
@@ -1683,11 +1831,26 @@ export function mountBunaWorld(
     gameOverDragSpeed = 0;
     gameOverDragCycle = 0;
     hideReviveShockwave();
-    if (camera.fov !== 60) {
-      camera.fov = 60;
+    kitchenStage.reset();
+    kitchenStage.group.visible = true;
+    applyLightingBlend(0);
+    launchElapsed = 0;
+    launchLatchFired = false;
+    launchDoorFired = false;
+    launchWhooshFired = false;
+    launchDustFired = false;
+    launchStepCursor = 0;
+    prevLaunchScrollOffset = 0;
+    const lobbyCam = getKitchenLobbyCamera(camera.aspect < 0.85);
+    camera.position.set(lobbyCam.pos.x, lobbyCam.pos.y, lobbyCam.pos.z);
+    _camLook.set(lobbyCam.look.x, lobbyCam.look.y, lobbyCam.look.z);
+    if (camera.fov !== GAMEPLAY_CAMERA_FOV) {
+      camera.fov = GAMEPLAY_CAMERA_FOV;
       camera.updateProjectionMatrix();
-      prevCameraFov = 60;
+      prevCameraFov = GAMEPLAY_CAMERA_FOV;
     }
+    camera.lookAt(_camLook);
+    callbacks.onLaunchProgress?.(null);
     audioManager.pauseMusic();
     setState('title');
     callbacks.onHudUpdate(buildSnapshot());
@@ -1697,6 +1860,8 @@ export function mountBunaWorld(
     loadingPreview = active;
     if (gameState === 'title') {
       runnerRig.root.visible = !active;
+      kitchenStage.group.visible = !active;
+      applyLightingBlend(active ? 1 : 0);
       if (!active) {
         idleElapsed = 0;
         currentEmote = null;
@@ -1758,7 +1923,7 @@ export function mountBunaWorld(
     currentEmote = pickNextFlirtyEmote(currentEmote);
     emoteTimer = 3.2;
     idleElapsed = wardrobeMode ? 2.8 : IDLE_EMOTE_THRESHOLD_SEC;
-    emitParticles(0, 2.02, -0.05, 0xf43f5e, 10);
+    emitParticles(runnerRig.root.position.x, 2.02, runnerRig.root.position.z - 0.05, 0xf43f5e, 10);
     audioManager.playEmoteCue();
   }
 
@@ -2017,7 +2182,9 @@ export function mountBunaWorld(
 
       if (loadingPreview) {
         // Loading Screen Boulevard Glide: open center street, slow forward motion, moving outer traffic
+        kitchenStage.group.visible = false;
         runnerRig.root.visible = false;
+        applyLightingBlend(1);
         const glideDist = 4.6 * dt;
         for (const seg of segments) {
           seg.zStart += glideDist;
@@ -2040,13 +2207,17 @@ export function mountBunaWorld(
         _camLook.lerp(_camTargetLook, 1 - Math.exp(-3.0 * dt));
         camera.lookAt(_camLook);
       } else {
+        kitchenStage.group.visible = true;
+        kitchenStage.update(dt, elapsedTime);
+        kitchenStage.setDoorAngle(0, 0);
+        applyLightingBlend(0);
         runnerRig.root.visible = true;
         if (blushTimer > 0) {
           blushTimer = Math.max(0, blushTimer - dt);
         }
         const blushAmount = Math.min(1, blushTimer / 0.45);
 
-        // Idle behavior + random funny emotes after 10s (Section 8.1)
+        // Idle behavior + occasional head turn toward left door + random funny emotes & tap-for-blush
         if (introTimer > 0) {
           introTimer = Math.max(0, introTimer - dt);
           animateRunnerRig(runnerRig, {
@@ -2091,35 +2262,162 @@ export function mountBunaWorld(
             hasShield: false,
             hasNitro: false,
           });
+          if (!currentEmote) {
+            // Angle 3/4 toward camera & subtly toward the left exit door, with occasional glance toward door
+            runnerRig.root.rotation.y = KITCHEN_RUNNER_IDLE_YAW;
+            const glanceWave = Math.sin(elapsedTime * 0.85);
+            const leftGlance = glanceWave > 0.35 ? -(glanceWave - 0.35) * 0.58 : 0;
+            runnerRig.head.rotation.y += leftGlance;
+            // Subtle relaxed weight shift between feet
+            const shift = Math.sin(elapsedTime * 1.15) * 0.032;
+            runnerRig.hips.position.x = shift;
+            runnerRig.hips.rotation.z = -shift * 0.9;
+          } else {
+            runnerRig.hips.position.x = 0;
+          }
         }
 
-        // Idle moving background Addis traffic in the outer lanes
+        // Keep outer Addis traffic moving smoothly so the reveal behind the door is immediately alive
         stepOuterTraffic(dt, 0);
 
-        runnerRig.root.position.set(0, 0, 0);
+        runnerRig.root.position.set(
+          KITCHEN_RUNNER_START_X,
+          KITCHEN_RUNNER_START_Y,
+          KITCHEN_RUNNER_START_Z,
+        );
         if (wardrobeMode) {
           // Dedicated full-body character showcase framing inside the "Me" menu
-          const sway = Math.sin(elapsedTime * 0.6) * 0.35;
-          _camTargetPos.set(sway, 1.58, 4.45);
-          _camTargetLook.set(0.0, 0.92, -0.5);
+          const sway = Math.sin(elapsedTime * 0.6) * 0.28;
+          _camTargetPos.set(KITCHEN_RUNNER_START_X + sway, 1.58, 4.78);
+          _camTargetLook.set(KITCHEN_RUNNER_START_X, 0.96, 0.1);
         } else {
-          // Scenic Addis Corridor title camera framing the runner, skyline, lotus lamps & moving outer traffic
-          const isNarrow = camera.aspect < 0.85;
-          const sway = Math.sin(elapsedTime * 0.4) * (isNarrow ? 0.1 : 0.25);
-          _camTargetPos.set(
-            (isNarrow ? 0.22 : 1.55) + sway,
-            isNarrow ? 1.72 : 1.78,
-            isNarrow ? 5.25 : 4.15,
-          );
-          _camTargetLook.set(
-            isNarrow ? 0.0 : 0.35,
-            isNarrow ? 1.38 : 1.42,
-            isNarrow ? -2.5 : -3.2,
-          );
+          // Warm Addis kitchen lobby framing showing left glowing door seam, clear floor lane & runner
+          const lobbyCam = getKitchenLobbyCamera(camera.aspect < 0.85);
+          const sway = Math.sin(elapsedTime * 0.38) * (camera.aspect < 0.85 ? 0.05 : 0.09);
+          _camTargetPos.set(lobbyCam.pos.x + sway, lobbyCam.pos.y, lobbyCam.pos.z);
+          _camTargetLook.set(lobbyCam.look.x, lobbyCam.look.y, lobbyCam.look.z);
         }
         camera.position.lerp(_camTargetPos, 1 - Math.exp(-3.5 * dt));
         _camLook.lerp(_camTargetLook, 1 - Math.exp(-3.5 * dt));
         camera.lookAt(_camLook);
+      }
+    } else if (gameState === 'launching') {
+      launchElapsed += dt;
+      const sample = evaluateLaunchTimeline(launchElapsed, {
+        isNarrow: camera.aspect < 0.85,
+        baseSpeed: BASE_SPEED,
+      });
+
+      // Fire synchronized launch audio beats exactly once per run
+      if (!launchLatchFired && launchElapsed >= LAUNCH_AUDIO_CUE_TIMES.latchCreak) {
+        launchLatchFired = true;
+        audioManager.playDoorLatchCreak();
+      }
+      if (!launchDoorFired && launchElapsed >= LAUNCH_AUDIO_CUE_TIMES.doorBurst) {
+        launchDoorFired = true;
+        audioManager.playDoorBurstThud();
+        audioManager.playStreetAmbienceSwell();
+      }
+      if (!launchWhooshFired && launchElapsed >= LAUNCH_AUDIO_CUE_TIMES.cameraWhoosh) {
+        launchWhooshFired = true;
+        audioManager.playCameraWhoosh();
+      }
+      while (
+        launchStepCursor < LAUNCH_STEP_MARKS_SEC.length &&
+        launchElapsed >= LAUNCH_STEP_MARKS_SEC[launchStepCursor]
+      ) {
+        const mark = LAUNCH_STEP_MARKS_SEC[launchStepCursor];
+        const side: -1 | 1 = launchStepCursor % 2 === 0 ? -1 : 1;
+        if (mark < 0.85) {
+          audioManager.playTileFootstep(side);
+        } else {
+          audioManager.playAsphaltFootstep(side);
+        }
+        launchStepCursor += 1;
+      }
+
+      // Kitchen door burst, dust/steam threshold puff, & smooth exterior lighting cross-fade
+      kitchenStage.group.visible = true;
+      kitchenStage.setDoorAngle(sample.doorAngleRad, sample.doorOpenFactor);
+      if (!launchDustFired && sample.dustBurstActive) {
+        launchDustFired = true;
+        kitchenStage.emitDoorBurst();
+      }
+      kitchenStage.update(dt, elapsedTime);
+      applyLightingBlend(sample.lightingBlend);
+
+      // Scroll world segments & kitchen backward smoothly once runner hits the street (1.10s..2.40s)
+      const deltaScroll = sample.streetScrollOffset - prevLaunchScrollOffset;
+      prevLaunchScrollOffset = sample.streetScrollOffset;
+      if (deltaScroll > 0) {
+        for (const seg of segments) {
+          seg.zStart += deltaScroll;
+          if (seg.zStart > SEGMENT_LENGTH + 14) {
+            let minZ = Infinity;
+            for (const s of segments) if (s.zStart < minZ) minZ = s.zStart;
+            seg.zStart = minZ - SEGMENT_LENGTH;
+          }
+          seg.group.position.z = seg.zStart;
+        }
+        kitchenStage.group.position.z = sample.streetScrollOffset;
+      }
+      // Keep live moving street traffic passing continuously outside the doorway
+      stepOuterTraffic(dt, deltaScroll);
+
+      // Grounded root-motion-synced runner turn, door push, & center-lane sprint arc
+      runCycle += sample.runnerStrideSpeed * dt;
+      auntieRig.root.visible = false;
+      runnerRig.root.visible = true;
+      runnerRig.root.position.set(sample.runnerPos.x, sample.runnerPos.y, sample.runnerPos.z);
+
+      animateRunnerRig(runnerRig, {
+        mode: sample.runnerRunBlend > 0.08 ? 'run' : 'idle',
+        emoteId: null,
+        time: elapsedTime,
+        runCycle,
+        laneVelocity: 0,
+        runnerY: sample.runnerPos.y,
+        collisionElapsed: 0,
+        introProgress: 0,
+        hasShield: false,
+        hasNitro: false,
+      });
+      runnerRig.hips.position.x = 0;
+      runnerRig.root.rotation.y = sample.runnerYaw;
+      runnerRig.torso.rotation.x += sample.runnerForwardLean;
+      if (sample.runnerArmPush > 0.01) {
+        const push = sample.runnerArmPush;
+        runnerRig.rightArm.rotation.x += (-1.52 - runnerRig.rightArm.rotation.x) * push;
+        runnerRig.rightElbow.rotation.x += (-0.32 - runnerRig.rightElbow.rotation.x) * push;
+        runnerRig.leftArm.rotation.x += (-0.95 - runnerRig.leftArm.rotation.x) * (push * 0.55);
+      }
+
+      // Single unbroken camera spline + subtle 5.2° Dutch roll tilt damping cleanly back to 0°
+      if (Math.abs(sample.cameraFov - camera.fov) > 0.01) {
+        camera.fov = sample.cameraFov;
+        camera.updateProjectionMatrix();
+        prevCameraFov = camera.fov;
+      }
+      camera.position.set(sample.cameraPos.x, sample.cameraPos.y, sample.cameraPos.z);
+      _camLook.set(sample.cameraLook.x, sample.cameraLook.y, sample.cameraLook.z);
+      camera.lookAt(_camLook);
+      if (Math.abs(sample.cameraRollRad) > 0.0001) {
+        camera.rotateZ(sample.cameraRollRad);
+      }
+
+      // Push smooth lobby UI exit & HUD fade-in progress to overlay layer
+      if (now - lastLaunchNotifyMs > 16 || sample.done) {
+        lastLaunchNotifyMs = now;
+        callbacks.onLaunchProgress?.({
+          lobbyUiOpacity: sample.lobbyUiOpacity,
+          lobbyUiOffsetY: sample.lobbyUiOffsetY,
+          hudOpacity: sample.hudOpacity,
+          hudOffsetY: sample.hudOffsetY,
+        });
+      }
+
+      if (sample.done) {
+        finishLaunchToPlaying();
       }
     } else if (gameState === 'playing') {
       if (hitstopTimer > 0) {
@@ -2961,14 +3259,12 @@ export function mountBunaWorld(
         camera.position.set(0, 2.55, 6.2);
         _camLook.set(0, 1.95, -14);
       } else if (wardrobeMode) {
-        camera.position.set(0.0, 1.58, 4.45);
-        _camLook.set(0.0, 0.92, -0.5);
-      } else if (camera.aspect < 0.85) {
-        camera.position.set(0.22, 1.72, 5.25);
-        _camLook.set(0.0, 1.38, -2.5);
+        camera.position.set(KITCHEN_RUNNER_START_X, 1.58, 4.78);
+        _camLook.set(KITCHEN_RUNNER_START_X, 0.96, 0.1);
       } else {
-        camera.position.set(1.55, 1.78, 4.15);
-        _camLook.set(0.35, 1.42, -3.2);
+        const lobbyCam = getKitchenLobbyCamera(camera.aspect < 0.85);
+        camera.position.set(lobbyCam.pos.x, lobbyCam.pos.y, lobbyCam.pos.z);
+        _camLook.set(lobbyCam.look.x, lobbyCam.look.y, lobbyCam.look.z);
       }
       camera.lookAt(_camLook);
     }
@@ -3072,6 +3368,8 @@ export function mountBunaWorld(
 
   return {
     startRun,
+    launchFromLobby,
+    skipLaunchCutscene,
     pauseRun,
     resumeRun,
     reviveRun,
@@ -3103,6 +3401,7 @@ export function mountBunaWorld(
       window.removeEventListener('pointermove', onWindowPointerMove);
       clearDynamicEntities();
       obstaclePools.clear();
+      kitchenStage.dispose();
       disposeStackedBurlapCache(textures);
       disposeWorldTextures(textures);
       shockwaveRingGeo.dispose();

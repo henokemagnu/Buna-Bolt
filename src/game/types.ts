@@ -1,4 +1,4 @@
-export type GameState = 'title' | 'playing' | 'paused' | 'collision' | 'saveme' | 'gameover';
+export type GameState = 'title' | 'launching' | 'playing' | 'paused' | 'collision' | 'saveme' | 'gameover';
 
 export type LaneIndex = 0 | 1 | 2;
 

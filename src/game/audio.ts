@@ -502,6 +502,203 @@ class BunaAudioManager {
     });
   }
 
+  private createNoiseBuffer(ctx: AudioContext, durationSec: number): AudioBuffer {
+    const length = Math.max(1, Math.floor(ctx.sampleRate * durationSec));
+    const buffer = ctx.createBuffer(1, length, ctx.sampleRate);
+    const data = buffer.getChannelData(0);
+    for (let i = 0; i < length; i++) {
+      data[i] = Math.random() * 2 - 1;
+    }
+    return buffer;
+  }
+
+  public playDoorLatchCreak() {
+    const ctx = this.ensureContext();
+    const out = this.createPannedNode(-0.2);
+    if (!ctx || !out) return;
+    const now = ctx.currentTime;
+
+    // Soft metallic latch click
+    const clickOsc = ctx.createOscillator();
+    const clickGain = ctx.createGain();
+    clickOsc.type = 'triangle';
+    clickOsc.frequency.setValueAtTime(1420, now);
+    clickOsc.frequency.exponentialRampToValueAtTime(420, now + 0.032);
+    clickGain.gain.setValueAtTime(0.001, now);
+    clickGain.gain.linearRampToValueAtTime(0.16, now + 0.004);
+    clickGain.gain.exponentialRampToValueAtTime(0.001, now + 0.04);
+    clickOsc.connect(clickGain);
+    clickGain.connect(out);
+    clickOsc.start(now);
+    clickOsc.stop(now + 0.045);
+
+    // Subtle wooden creak slide
+    const creak = ctx.createOscillator();
+    const creakFilter = ctx.createBiquadFilter();
+    const creakGain = ctx.createGain();
+    creak.type = 'sawtooth';
+    creak.frequency.setValueAtTime(210, now + 0.03);
+    creak.frequency.linearRampToValueAtTime(305, now + 0.14);
+    creakFilter.type = 'bandpass';
+    creakFilter.frequency.setValueAtTime(520, now + 0.03);
+    creakFilter.Q.value = 6.5;
+    creakGain.gain.setValueAtTime(0.001, now + 0.03);
+    creakGain.gain.linearRampToValueAtTime(0.08, now + 0.06);
+    creakGain.gain.exponentialRampToValueAtTime(0.001, now + 0.17);
+    creak.connect(creakFilter);
+    creakFilter.connect(creakGain);
+    creakGain.connect(out);
+    creak.start(now + 0.03);
+    creak.stop(now + 0.18);
+  }
+
+  public playDoorBurstThud() {
+    const ctx = this.ensureContext();
+    const out = this.createPannedNode(-0.22);
+    if (!ctx || !out) return;
+    const now = ctx.currentTime;
+
+    // Punchy wooden swing thud
+    const thud = ctx.createOscillator();
+    const thudGain = ctx.createGain();
+    thud.type = 'sine';
+    thud.frequency.setValueAtTime(148, now);
+    thud.frequency.exponentialRampToValueAtTime(48, now + 0.16);
+    thudGain.gain.setValueAtTime(0.001, now);
+    thudGain.gain.linearRampToValueAtTime(0.32, now + 0.008);
+    thudGain.gain.exponentialRampToValueAtTime(0.001, now + 0.2);
+    thud.connect(thudGain);
+    thudGain.connect(out);
+    thud.start(now);
+    thud.stop(now + 0.22);
+
+    // Crisp puff of air rushing through frame
+    const noise = ctx.createBufferSource();
+    noise.buffer = this.createNoiseBuffer(ctx, 0.22);
+    const filter = ctx.createBiquadFilter();
+    filter.type = 'bandpass';
+    filter.frequency.setValueAtTime(680, now);
+    filter.frequency.exponentialRampToValueAtTime(240, now + 0.2);
+    filter.Q.value = 1.1;
+    const nGain = ctx.createGain();
+    nGain.gain.setValueAtTime(0.001, now);
+    nGain.gain.linearRampToValueAtTime(0.18, now + 0.015);
+    nGain.gain.exponentialRampToValueAtTime(0.001, now + 0.22);
+    noise.connect(filter);
+    filter.connect(nGain);
+    nGain.connect(out);
+    noise.start(now);
+    noise.stop(now + 0.23);
+  }
+
+  public playStreetAmbienceSwell() {
+    const ctx = this.ensureContext();
+    const out = this.createPannedNode(-0.12);
+    if (!ctx || !out) return;
+    const now = ctx.currentTime;
+
+    // Distant Addis night traffic hum swell
+    const noise = ctx.createBufferSource();
+    noise.buffer = this.createNoiseBuffer(ctx, 1.65);
+    const lp = ctx.createBiquadFilter();
+    lp.type = 'lowpass';
+    lp.frequency.setValueAtTime(260, now);
+    lp.frequency.linearRampToValueAtTime(480, now + 0.45);
+    lp.frequency.exponentialRampToValueAtTime(210, now + 1.6);
+    const gain = ctx.createGain();
+    gain.gain.setValueAtTime(0.001, now);
+    gain.gain.linearRampToValueAtTime(0.14, now + 0.35);
+    gain.gain.exponentialRampToValueAtTime(0.001, now + 1.62);
+    noise.connect(lp);
+    lp.connect(gain);
+    gain.connect(out);
+    noise.start(now);
+    noise.stop(now + 1.65);
+  }
+
+  public playTileFootstep(side: -1 | 1) {
+    const ctx = this.ensureContext();
+    const out = this.createPannedNode(side * 0.14);
+    if (!ctx || !out) return;
+    const now = ctx.currentTime;
+
+    // Sharp glossy ceramic tile click
+    const osc = ctx.createOscillator();
+    const gain = ctx.createGain();
+    osc.type = 'triangle';
+    const pitch = side < 0 ? 540 : 600;
+    osc.frequency.setValueAtTime(pitch, now);
+    osc.frequency.exponentialRampToValueAtTime(190, now + 0.045);
+    gain.gain.setValueAtTime(0.001, now);
+    gain.gain.linearRampToValueAtTime(0.14, now + 0.004);
+    gain.gain.exponentialRampToValueAtTime(0.001, now + 0.055);
+    osc.connect(gain);
+    gain.connect(out);
+    osc.start(now);
+    osc.stop(now + 0.06);
+
+    const noise = ctx.createBufferSource();
+    noise.buffer = this.createNoiseBuffer(ctx, 0.04);
+    const hp = ctx.createBiquadFilter();
+    hp.type = 'highpass';
+    hp.frequency.value = 1800;
+    const nGain = ctx.createGain();
+    nGain.gain.setValueAtTime(0.08, now);
+    nGain.gain.exponentialRampToValueAtTime(0.001, now + 0.04);
+    noise.connect(hp);
+    hp.connect(nGain);
+    nGain.connect(out);
+    noise.start(now);
+    noise.stop(now + 0.042);
+  }
+
+  public playAsphaltFootstep(side: -1 | 1) {
+    const ctx = this.ensureContext();
+    const out = this.createPannedNode(side * 0.12);
+    if (!ctx || !out) return;
+    const now = ctx.currentTime;
+
+    // Duller outdoor asphalt thud
+    const osc = ctx.createOscillator();
+    const gain = ctx.createGain();
+    osc.type = 'sine';
+    const pitch = side < 0 ? 128 : 142;
+    osc.frequency.setValueAtTime(pitch, now);
+    osc.frequency.exponentialRampToValueAtTime(52, now + 0.068);
+    gain.gain.setValueAtTime(0.001, now);
+    gain.gain.linearRampToValueAtTime(0.16, now + 0.006);
+    gain.gain.exponentialRampToValueAtTime(0.001, now + 0.075);
+    osc.connect(gain);
+    gain.connect(out);
+    osc.start(now);
+    osc.stop(now + 0.08);
+  }
+
+  public playCameraWhoosh() {
+    const ctx = this.ensureContext();
+    const out = this.createPannedNode(0);
+    if (!ctx || !out) return;
+    const now = ctx.currentTime;
+
+    const noise = ctx.createBufferSource();
+    noise.buffer = this.createNoiseBuffer(ctx, 0.56);
+    const bp = ctx.createBiquadFilter();
+    bp.type = 'bandpass';
+    bp.frequency.setValueAtTime(280, now);
+    bp.frequency.exponentialRampToValueAtTime(1180, now + 0.22);
+    bp.frequency.exponentialRampToValueAtTime(340, now + 0.52);
+    bp.Q.value = 1.6;
+    const gain = ctx.createGain();
+    gain.gain.setValueAtTime(0.001, now);
+    gain.gain.linearRampToValueAtTime(0.18, now + 0.18);
+    gain.gain.exponentialRampToValueAtTime(0.001, now + 0.54);
+    noise.connect(bp);
+    bp.connect(gain);
+    gain.connect(out);
+    noise.start(now);
+    noise.stop(now + 0.56);
+  }
+
   // --- Original Soundtrack Slot (Section 10.3) ---
   public subscribeMusicStatus(cb: (status: MusicSlotStatus) => void) {
     this.onStatusChange = cb;

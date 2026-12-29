@@ -21,6 +21,9 @@ interface TitleOverlayProps {
   onToggleMute: () => void;
   onSignIn: () => void;
   onOpenProfile: () => void;
+  exitOpacity?: number;
+  exitOffsetY?: number;
+  isExiting?: boolean;
 }
 
 export function TitleOverlay({
@@ -38,6 +41,9 @@ export function TitleOverlay({
   onToggleMute,
   onSignIn,
   onOpenProfile,
+  exitOpacity = 1,
+  exitOffsetY = 0,
+  isExiting = false,
 }: TitleOverlayProps) {
   const { t, languageMeta } = useLanguage();
   const multiplier = getMultiplierForCompletedMissions(profile.completedMissionIds);
@@ -51,10 +57,20 @@ export function TitleOverlay({
   const avatarSrc = usingFallbackIcon ? DEFAULT_PROFILE_ICON_URL : profilePhotoUrl;
 
   return (
-    <div className="absolute inset-0 z-10 pointer-events-none flex flex-col justify-between p-3">
+    <div
+      style={{
+        opacity: exitOpacity,
+      }}
+      className="absolute inset-0 z-10 pointer-events-none flex flex-col justify-between p-3"
+    >
       {/* Top Perimeter: Portrait Logo + Utility Bar + Stats Strip */}
-      <div className="flex flex-col gap-2">
-        <div className="pointer-events-auto flex items-center justify-between gap-1.5">
+      <div
+        style={{
+          transform: exitOffsetY > 0.01 ? `translate3d(0, ${-exitOffsetY}px, 0)` : undefined,
+        }}
+        className="flex flex-col gap-2"
+      >
+        <div className={`${isExiting ? 'pointer-events-none' : 'pointer-events-auto'} flex items-center justify-between gap-1.5`}>
           <BunaBoltAppIcon className="w-[54px] h-[54px] rounded-2xl border-[2.5px] border-[#f59e0b] shadow-[0_6px_16px_rgba(0,0,0,0.5)] shrink-0" />
 
           <div className="flex items-center gap-1.5 min-w-0">
@@ -119,7 +135,7 @@ export function TitleOverlay({
           {/* Accumulated Sini, Rekebot, High Score */}
           <div
             dir={languageMeta.dir}
-            className="pointer-events-auto grid grid-cols-3 items-center gap-2 bg-[#241309]/90 border border-[#b45309]/60 rounded-xl px-2.5 py-1.5 shadow-lg"
+            className={`${isExiting ? 'pointer-events-none' : 'pointer-events-auto'} grid grid-cols-3 items-center gap-2 bg-[#241309]/90 border border-[#b45309]/60 rounded-xl px-2.5 py-1.5 shadow-lg`}
           >
             <div className="flex items-center justify-center gap-1.5 pe-2 border-e border-[#78350f]">
               <SiniSvgIcon className="w-4 h-4 shrink-0" />
@@ -154,7 +170,7 @@ export function TitleOverlay({
             <div
               data-testid="lobby-multiplier-box"
               dir={languageMeta.dir}
-              className="pointer-events-auto inline-flex items-center gap-1.5 bg-[#241309]/90 border border-[#b45309]/60 rounded-lg px-2 py-0.5 shadow"
+              className={`${isExiting ? 'pointer-events-none' : 'pointer-events-auto'} inline-flex items-center gap-1.5 bg-[#241309]/90 border border-[#b45309]/60 rounded-lg px-2 py-0.5 shadow`}
             >
               <span className="text-[8px] uppercase tracking-wider text-[#fde68a]/80 font-bold">
                 {t.multiplier}
@@ -168,24 +184,30 @@ export function TitleOverlay({
       </div>
 
       {/* Bottom Perimeter: Primary RUN NOW + Sub-Menu Row (Me / Missions / Leaders) + Hint */}
-      <div className="flex flex-col gap-2 items-stretch">
-        <div className="pointer-events-auto">
+      <div
+        style={{
+          transform: exitOffsetY > 0.01 ? `translate3d(0, ${exitOffsetY}px, 0)` : undefined,
+        }}
+        className="flex flex-col gap-2 items-stretch"
+      >
+        <div className={isExiting ? 'pointer-events-none' : 'pointer-events-auto'}>
           <button
             type="button"
             data-start="true"
+            disabled={isExiting}
             dir={languageMeta.dir}
             onClick={(e) => {
               e.currentTarget.blur();
-              onStart();
+              if (!isExiting) onStart();
             }}
-            className="w-full flex items-center justify-center gap-2 py-2.5 px-4 rounded-xl bg-[#f59e0b] hover:bg-[#fbbf24] active:scale-[0.98] text-[#231208] font-laser uppercase text-[17px] leading-none border border-[#fef08a] shadow-[0_3px_0_#92400e] cursor-pointer"
+            className="w-full flex items-center justify-center gap-2 py-2.5 px-4 rounded-xl bg-[#f59e0b] hover:bg-[#fbbf24] active:scale-[0.98] text-[#231208] font-laser uppercase text-[17px] leading-none border border-[#fef08a] shadow-[0_3px_0_#92400e] cursor-pointer disabled:cursor-default"
           >
             <Play className="w-4 h-4 fill-current shrink-0" />
             <span>{t.runNow}</span>
           </button>
         </div>
 
-        <div className="pointer-events-auto grid grid-cols-3 gap-1.5">
+        <div className={`${isExiting ? 'pointer-events-none' : 'pointer-events-auto'} grid grid-cols-3 gap-1.5`}>
           <button
             type="button"
             data-testid="open-me-menu"

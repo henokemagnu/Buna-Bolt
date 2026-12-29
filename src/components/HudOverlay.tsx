@@ -17,6 +17,8 @@ interface HudOverlayProps {
   siniPunchSeq?: number;
   onSiniTargetMeasure?: (x: number, y: number) => void;
   onPause: () => void;
+  entryOpacity?: number;
+  entryOffsetY?: number;
 }
 
 export function HudOverlay({
@@ -26,6 +28,8 @@ export function HudOverlay({
   siniPunchSeq = 0,
   onSiniTargetMeasure,
   onPause,
+  entryOpacity = 1,
+  entryOffsetY = 0,
 }: HudOverlayProps) {
   const { t, languageMeta } = useLanguage();
   const hudRootRef = React.useRef<HTMLDivElement | null>(null);
@@ -86,6 +90,8 @@ export function HudOverlay({
       style={{
         paddingTop: 'calc(0.75rem + var(--hud-safe-top, 0px))',
         paddingBottom: 'calc(0.75rem + var(--hud-safe-bottom, 0px))',
+        opacity: entryOpacity,
+        transform: entryOffsetY > 0.01 ? `translate3d(0, ${entryOffsetY}px, 0)` : undefined,
       }}
       className="absolute inset-0 z-10 pointer-events-none flex flex-col justify-between px-3"
     >
@@ -147,7 +153,7 @@ export function HudOverlay({
           </div>
 
           {/* Logical End: Accessible Pause [P] */}
-          <div className="pointer-events-auto flex items-center shrink-0">
+          <div className={`${entryOpacity < 0.99 ? 'pointer-events-none' : 'pointer-events-auto'} flex items-center shrink-0`}>
             <button
               type="button"
               tabIndex={-1}
