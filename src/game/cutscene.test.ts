@@ -1,10 +1,13 @@
 import { describe, it } from 'node:test';
 import assert from 'node:assert/strict';
 import {
+  AUNTIE_CAPSULE_RADIUS,
   AUNTIE_FULL_STRIDE_METERS,
+  checkCapsuleClearance,
   createDoorPhysicsState,
   createScalarSpring,
   createVec3Spring,
+  DOOR_SAFE_OPEN_ANGLE_RAD,
   evaluateCameraRollRad,
   evaluateDoorOpenFactor,
   evaluateLaunchTimeline,
@@ -19,14 +22,17 @@ import {
   KITCHEN_DOOR_WALL_X,
   KITCHEN_RUNNER_START_X,
   KITCHEN_RUNNER_START_Z,
+  KITCHEN_STATIC_OBSTACLES,
   LAUNCH_AUDIO_CUE_TIMES,
   LAUNCH_AUNTIE_STEP_MARKS_SEC,
   LAUNCH_DURATION_SEC,
   LAUNCH_HUD_FADE_START_SEC,
   LAUNCH_REACTION_END_SEC,
   LAUNCH_STEP_MARKS_SEC,
+  MIN_CHARACTER_SEPARATION_M,
   resetDoorPhysicsState,
   resetScalarSpring,
+  RUNNER_CAPSULE_RADIUS,
   RUNNER_FULL_STRIDE_METERS,
   setDoorCloseTarget,
   stepDoorPhysics,
@@ -83,16 +89,16 @@ describe('Kitchen Heist-to-Garden 2.0s Launch Cutscene Timeline', () => {
     assert.equal(evaluateLaunchTimeline(LAUNCH_DURATION_SEC).hudOpacity, 1);
   });
 
-  it('bursts Auntie from back-right archway with comic shout pop, anticipation squash & startled runner reaction', () => {
+  it('bursts Auntie centered from back-right archway with comic shout pop, anticipation squash & startled runner reaction', () => {
     const start = evaluateLaunchTimeline(0);
     assert.equal(start.auntieVisible, true);
     assert.ok(start.auntiePos.x > KITCHEN_ARCHWAY_WALL_X);
     assert.equal(start.runnerPos.x, KITCHEN_RUNNER_START_X);
     assert.equal(start.runnerPos.z, KITCHEN_RUNNER_START_Z);
 
-    const recoilPeak = evaluateLaunchTimeline(0.12);
+    const recoilPeak = evaluateLaunchTimeline(0.1);
     assert.ok(recoilPeak.runnerRecoilSquash > 0.7);
-    assert.ok(recoilPeak.runnerShoulderRaise > 0.6);
+    assert.ok(recoilPeak.runnerShoulderRaise > 0.55);
 
     const catchBeat = evaluateLaunchTimeline(0.24);
     assert.equal(catchBeat.shoutPopVisible, true);
@@ -105,17 +111,17 @@ describe('Kitchen Heist-to-Garden 2.0s Launch Cutscene Timeline', () => {
     assert.equal(reactionEnd.shoutPopVisible, false);
   });
 
-  it('sends runner slamming left door, dashing ~2m in the moonlit garden, and banking right into lane 0', () => {
-    const impact = evaluateLaunchTimeline(0.58);
-    assert.ok(impact.runnerArmPush > 0.6, 'outstretched hand should peak right on door contact frame');
+  it('reaches out on latch side, exits cleanly into moonlit garden, and banks right into lane 0', () => {
+    const latchPush = evaluateLaunchTimeline(LAUNCH_AUDIO_CUE_TIMES.doorBurst);
+    assert.ok(latchPush.runnerArmPush > 0.65, 'latch-side hand should reach cleanly when unlatching door');
 
     const burst = evaluateLaunchTimeline(0.8);
     assert.ok(burst.runnerPos.x < KITCHEN_DOOR_WALL_X);
     assert.ok(burst.runnerSpeed > 4);
 
-    const gardenTurn = evaluateLaunchTimeline(1.18);
-    assert.ok(gardenTurn.runnerPos.x < -3.2, `expected ~2m garden dash past doorway, got x=${gardenTurn.runnerPos.x}`);
-    assert.ok(Math.abs(evaluateLaunchTimeline(1.36).runnerCentrifugalBank) > 0.05);
+    const gardenTurn = evaluateLaunchTimeline(1.22);
+    assert.ok(gardenTurn.runnerPos.x < -3.7, `expected ~2m garden dash past doorway, got x=${gardenTurn.runnerPos.x}`);
+    assert.ok(Math.abs(evaluateLaunchTimeline(1.5).runnerCentrifugalBank) > 0.05);
 
     const end = evaluateLaunchTimeline(LAUNCH_DURATION_SEC);
     assert.equal(end.done, true);
@@ -126,12 +132,107 @@ describe('Kitchen Heist-to-Garden 2.0s Launch Cutscene Timeline', () => {
     assert.equal(end.runnerCentrifugalBank, 0);
   });
 
+  it('maintains ZERO capsule/box overlaps for runner & Auntie across all 240 steps with real door physics', () => {
+    const door = createDoorPhysicsState();
+    let fired = false;
+    let runnerCrossedThresholdAt = -1;
+    let auntieCrossedThresholdAt = -1;
+    const totalSteps = 240;
+    const dt = LAUNCH_DURATION_SEC / totalSteps;
+
+    for (let i = 0; i <= totalSteps; i++) {
+      const t = i * dt;
+      if (!fired && t >= LAUNCH_AUDIO_CUE_TIMES.doorBurst) {
+        fired = true;
+        impulseDoorPhysics(door, 13.8, KITCHEN_DOOR_OPEN_ANGLE_RAD, 58, 6.2, 0.025);
+      }
+      if (i > 0) {
+        stepDoorPhysics(door, dt);
+      }
+
+      const s = evaluateLaunchTimeline(t, {
+        baseSpeed: 14.5,
+        doorAngleRad: door.angleRad,
+      });
+
+      // Evaluate clearance in kitchen/garden frame (stage translates by +streetScrollOffset)
+      const rLocalZ = s.runnerPos.z - s.streetScrollOffset;
+      const rClear = checkCapsuleClearance(
+        s.runnerPos.x,
+        rLocalZ,
+        RUNNER_CAPSULE_RADIUS,
+        door.angleRad,
+        KITCHEN_STATIC_OBSTACLES,
+      );
+      assert.ok(
+        rClear.clear,
+        `Runner overlapped '${rClear.blockerId}' at t=${t.toFixed(3)}s (margin=${rClear.minMargin.toFixed(4)}m, pos=(${s.runnerPos.x.toFixed(2)}, ${rLocalZ.toFixed(2)}), doorDeg=${((door.angleRad * 180) / Math.PI).toFixed(1)})`,
+      );
+
+      // Door must already be >= 95 deg before runner chest reaches doorway wall plane
+      if (runnerCrossedThresholdAt < 0 && s.runnerPos.x - RUNNER_CAPSULE_RADIUS <= KITCHEN_DOOR_WALL_X) {
+        runnerCrossedThresholdAt = t;
+        assert.ok(
+          door.angleRad >= DOOR_SAFE_OPEN_ANGLE_RAD,
+          `Door only ${((door.angleRad * 180) / Math.PI).toFixed(1)} deg when runner chest crossed threshold at t=${t.toFixed(3)}s`,
+        );
+      }
+
+      if (s.auntieVisible) {
+        const aLocalZ = s.auntiePos.z - s.streetScrollOffset;
+        const aClear = checkCapsuleClearance(
+          s.auntiePos.x,
+          aLocalZ,
+          AUNTIE_CAPSULE_RADIUS,
+          door.angleRad,
+          KITCHEN_STATIC_OBSTACLES,
+        );
+        assert.ok(
+          aClear.clear,
+          `Auntie overlapped '${aClear.blockerId}' at t=${t.toFixed(3)}s (margin=${aClear.minMargin.toFixed(4)}m, pos=(${s.auntiePos.x.toFixed(2)}, ${aLocalZ.toFixed(2)}), doorDeg=${((door.angleRad * 180) / Math.PI).toFixed(1)})`,
+        );
+
+        if (auntieCrossedThresholdAt < 0 && s.auntiePos.x - AUNTIE_CAPSULE_RADIUS <= KITCHEN_DOOR_WALL_X) {
+          auntieCrossedThresholdAt = t;
+          assert.ok(
+            door.angleRad >= DOOR_SAFE_OPEN_ANGLE_RAD,
+            `Door only ${((door.angleRad * 180) / Math.PI).toFixed(1)} deg when Auntie crossed threshold at t=${t.toFixed(3)}s`,
+          );
+        }
+
+        const sep = Math.hypot(s.auntiePos.x - s.runnerPos.x, s.auntiePos.z - s.runnerPos.z);
+        assert.ok(
+          sep >= MIN_CHARACTER_SEPARATION_M - 1e-3,
+          `Runner & Auntie closer than separation buffer (${sep.toFixed(3)}m < ${MIN_CHARACTER_SEPARATION_M}m) at t=${t.toFixed(3)}s`,
+        );
+      }
+    }
+
+    assert.ok(runnerCrossedThresholdAt > 0.5 && runnerCrossedThresholdAt < 1.0);
+    assert.ok(auntieCrossedThresholdAt > runnerCrossedThresholdAt);
+  });
+
+  it('prevents threshold clipping even if door stays closed or lags mid-swing', () => {
+    for (const forcedAngle of [0, (45 * Math.PI) / 180, (88 * Math.PI) / 180]) {
+      const s = evaluateLaunchTimeline(0.95, { doorAngleRad: forcedAngle });
+      assert.ok(
+        s.runnerPos.x - RUNNER_CAPSULE_RADIUS > KITCHEN_DOOR_WALL_X,
+        `Runner should hold clear inside doorway when door is only ${((forcedAngle * 180) / Math.PI).toFixed(0)} deg`,
+      );
+      const sAuntie = evaluateLaunchTimeline(1.18, { doorAngleRad: forcedAngle });
+      assert.ok(
+        sAuntie.auntiePos.x - AUNTIE_CAPSULE_RADIUS > KITCHEN_DOOR_WALL_X,
+        `Auntie should hold clear inside doorway when door is only ${((forcedAngle * 180) / Math.PI).toFixed(0)} deg`,
+      );
+    }
+  });
+
   it('simulates real angular spring/hinge physics with latch breakaway pop, overshoot bounce, and latch reset', () => {
     const door = createDoorPhysicsState();
     assert.equal(door.latched, true);
     assert.equal(door.angleRad, 0);
 
-    impulseDoorPhysics(door, 11.5, KITCHEN_DOOR_OPEN_ANGLE_RAD, 52, 5.6, 0.035);
+    impulseDoorPhysics(door, 13.8, KITCHEN_DOOR_OPEN_ANGLE_RAD, 58, 6.2, 0.025);
     assert.equal(door.latched, false);
     assert.ok(door.latchPopDelaySec > 0);
 
@@ -164,7 +265,13 @@ describe('Kitchen Heist-to-Garden 2.0s Launch Cutscene Timeline', () => {
     assert.equal(door.latched, true);
   });
 
-  it('keeps scalar and vec3 springs stable under huge lag spikes via clamped dt', () => {
+  it('keeps door physics, scalar, and vec3 springs stable under mobile lag spikes via clamped dt', () => {
+    const door = createDoorPhysicsState();
+    impulseDoorPhysics(door, 13.8, KITCHEN_DOOR_OPEN_ANGLE_RAD, 58, 6.2, 0.025);
+    const lagged = stepDoorPhysics(door, 0.35);
+    assert.ok(Number.isFinite(lagged.angleRad));
+    assert.ok(door.angleRad <= KITCHEN_DOOR_MAX_OVERSHOOT_RAD + 1e-6);
+
     const s = createScalarSpring(0);
     const afterSpike = stepScalarSpring(s, 1, 18, 0.9, 2.5); // 2.5s freeze spike must clamp safely to <= 0.05s
     assert.ok(Number.isFinite(afterSpike));
@@ -186,11 +293,11 @@ describe('Kitchen Heist-to-Garden 2.0s Launch Cutscene Timeline', () => {
     assert.ok(Number.isFinite(v.z) && Math.abs(v.z) < 6);
   });
 
-  it('keeps reference door closed before 0.55s and fully open by 1.05s', () => {
+  it('keeps reference door closed before 0.44s and fully open cleanly by 1.00s', () => {
     assert.equal(evaluateDoorOpenFactor(0), 0);
-    assert.equal(evaluateDoorOpenFactor(0.54), 0);
-    assert.ok(evaluateDoorOpenFactor(0.75) > 0.5);
-    assert.equal(evaluateDoorOpenFactor(1.05), 1);
+    assert.equal(evaluateDoorOpenFactor(0.43), 0);
+    assert.ok(evaluateDoorOpenFactor(0.62) > 0.8);
+    assert.equal(evaluateDoorOpenFactor(1.0), 1);
   });
 
   it('cross-fades lighting smoothly and settles camera roll (~5° bank) to 0° and FOV to 60° at 2.00s', () => {
@@ -198,8 +305,8 @@ describe('Kitchen Heist-to-Garden 2.0s Launch Cutscene Timeline', () => {
     assert.equal(evaluateLaunchTimeline(LAUNCH_DURATION_SEC).lightingBlend, 1);
 
     assert.equal(evaluateCameraRollRad(0), 0);
-    assert.ok(Math.abs(evaluateCameraRollRad(0.92)) > 0.05);
-    assert.ok(Math.abs(evaluateCameraRollRad(0.92)) <= (5.1 * Math.PI) / 180);
+    assert.ok(Math.abs(evaluateCameraRollRad(0.9)) > 0.05);
+    assert.ok(Math.abs(evaluateCameraRollRad(0.9)) <= (5.1 * Math.PI) / 180);
     assert.equal(evaluateCameraRollRad(LAUNCH_DURATION_SEC), 0);
 
     const end = evaluateLaunchTimeline(LAUNCH_DURATION_SEC);
@@ -235,3 +342,4 @@ describe('Kitchen Heist-to-Garden 2.0s Launch Cutscene Timeline', () => {
     assert.ok(LAUNCH_STEP_MARKS_SEC[LAUNCH_STEP_MARKS_SEC.length - 1] < LAUNCH_DURATION_SEC);
   });
 });
+

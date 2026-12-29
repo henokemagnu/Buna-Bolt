@@ -11,6 +11,14 @@ export const LAUNCH_HUD_FADE_START_SEC = 1.5; // exact 0.50s fade-in -> 2.00s
 export const RUNNER_FULL_STRIDE_METERS = 1.56;
 export const AUNTIE_FULL_STRIDE_METERS = 1.44;
 
+// Character bounding capsules (world meters) & navigation clearances
+export const RUNNER_CAPSULE_RADIUS = 0.27;
+export const RUNNER_CAPSULE_HEIGHT = 1.72;
+export const AUNTIE_CAPSULE_RADIUS = 0.29;
+export const AUNTIE_CAPSULE_HEIGHT = 1.66;
+export const MIN_CHARACTER_SEPARATION_M = 0.95;
+export const DOOR_SAFE_OPEN_ANGLE_RAD = (95 * Math.PI) / 180; // >= 95° before crossing threshold
+
 // Shared spatial anchors between kitchen stage, back-right archway, garden path, camera spline, and runner path
 export const KITCHEN_RUNNER_START_X = 0.72;
 export const KITCHEN_RUNNER_START_Y = 0.03;
@@ -23,14 +31,20 @@ export const KITCHEN_ARCHWAY_WALL_X = 3.65;
 export const KITCHEN_ARCHWAY_CENTER_Z = -0.6;
 export const KITCHEN_ARCHWAY_WIDTH = 1.32;
 export const KITCHEN_ARCHWAY_HEIGHT = 2.46;
+export const KITCHEN_AUNTIE_START_X = KITCHEN_ARCHWAY_WALL_X + 0.67; // 4.32, centered in alcove
+export const KITCHEN_AUNTIE_START_Z = KITCHEN_ARCHWAY_CENTER_Z;
 
 export const KITCHEN_DOOR_WALL_X = -1.75;
 export const KITCHEN_DOOR_CENTER_Z = -0.4;
 export const KITCHEN_DOOR_WIDTH = 1.72;
 export const KITCHEN_DOOR_HEIGHT = 2.65;
 export const KITCHEN_DOOR_HINGE_Z = KITCHEN_DOOR_CENTER_Z - KITCHEN_DOOR_WIDTH / 2; // -1.26
-export const KITCHEN_DOOR_OPEN_ANGLE_RAD = (112 * Math.PI) / 180; // Rest stop outward-left
-export const KITCHEN_DOOR_MAX_OVERSHOOT_RAD = (119 * Math.PI) / 180; // Frame/bumper hard stop
+export const KITCHEN_DOOR_PIVOT_X = KITCHEN_DOOR_WALL_X - 0.18 * 0.45; // -1.831
+export const KITCHEN_DOOR_PIVOT_Z = KITCHEN_DOOR_HINGE_Z; // -1.26
+export const KITCHEN_DOOR_LEAF_LENGTH = KITCHEN_DOOR_WIDTH - 0.04; // 1.68
+export const KITCHEN_DOOR_HALF_THICK = 0.0425;
+export const KITCHEN_DOOR_OPEN_ANGLE_RAD = (100 * Math.PI) / 180; // Rest stop outward-left, clear of garden bend
+export const KITCHEN_DOOR_MAX_OVERSHOOT_RAD = (107 * Math.PI) / 180; // Rubber bumper hard stop
 
 export const GAMEPLAY_CAMERA_POS = { x: 0, y: 3.55, z: 7.15 } as const;
 export const GAMEPLAY_CAMERA_LOOK = { x: 0, y: 1.15, z: -14 } as const;
@@ -38,25 +52,25 @@ export const GAMEPLAY_CAMERA_FOV = 60;
 export const KITCHEN_LOBBY_FOV = 68;
 
 export const LAUNCH_STEP_MARKS_SEC = [
-  0.3, // Staggered panic recovery foot-plant (tile)
-  0.46, // Whip-turn push-off (tile)
-  0.58, // Door shoulder-impact plant (tile)
-  0.74, // Threshold sprint step (tile)
-  0.94, // First moonlit garden stone
-  1.14, // Garden dash mid-stride
-  1.34, // Garden right-turn plant
-  1.54, // Asphalt road entry
+  0.24, // Staggered panic recovery foot-plant (tile)
+  0.4, // Whip-turn & latch approach (tile)
+  0.56, // Doorway acceleration step (tile)
+  0.72, // Threshold sprint exit step (tile -> garden)
+  0.9, // Moonlit garden stepping stone
+  1.1, // Garden dash mid-stride
+  1.32, // Garden outer bend plant
+  1.54, // Right turn onto boulevard curve
   1.74, // Lane 0 acceleration
   1.92, // Full sprint lock-in
 ] as const;
 
-export const LAUNCH_AUNTIE_STEP_MARKS_SEC = [0.14, 0.32, 0.48, 0.72, 0.98] as const;
+export const LAUNCH_AUNTIE_STEP_MARKS_SEC = [0.14, 0.32, 0.5, 0.72, 0.96, 1.18] as const;
 
 export const LAUNCH_AUDIO_CUE_TIMES = {
   auntieShout: 0.06,
-  latchCreak: 0.54,
-  doorBurst: 0.58, // Synced directly to outstretched hand/shoulder door contact frame
-  beanSpill: 0.61,
+  latchCreak: 0.42,
+  doorBurst: 0.45, // Latch-side push opens door >= 95 deg before runner chest reaches threshold
+  beanSpill: 0.52,
   cameraWhoosh: 1.16,
 } as const;
 
@@ -64,6 +78,219 @@ export interface LaunchVec3 {
   x: number;
   y: number;
   z: number;
+}
+
+export type KitchenObstacle =
+  | {
+      kind: 'aabb';
+      id: string;
+      scope: 'kitchen' | 'garden';
+      minX: number;
+      maxX: number;
+      minZ: number;
+      maxZ: number;
+    }
+  | {
+      kind: 'circle';
+      id: string;
+      scope: 'kitchen' | 'garden';
+      x: number;
+      z: number;
+      radius: number;
+    };
+
+/**
+ * Exact XZ static footprints matching createAddisKitchenStage() in src/game/kitchen.ts.
+ */
+export const KITCHEN_STATIC_OBSTACLES: readonly KitchenObstacle[] = [
+  // Exterior walls & doorway / archway jambs
+  { kind: 'aabb', id: 'back_wall', scope: 'kitchen', minX: -1.93, maxX: 3.81, minZ: -2.36, maxZ: -2.2 },
+  { kind: 'aabb', id: 'left_wall_back', scope: 'kitchen', minX: -1.93, maxX: -1.75, minZ: -2.2, maxZ: -1.26 },
+  { kind: 'aabb', id: 'left_wall_front', scope: 'kitchen', minX: -1.93, maxX: -1.75, minZ: 0.46, maxZ: 9.0 },
+  { kind: 'aabb', id: 'door_frame_far', scope: 'kitchen', minX: -1.97, maxX: -1.71, minZ: -1.355, maxZ: -1.245 },
+  { kind: 'aabb', id: 'door_frame_near', scope: 'kitchen', minX: -1.97, maxX: -1.71, minZ: 0.445, maxZ: 0.555 },
+  { kind: 'aabb', id: 'right_wall_back', scope: 'kitchen', minX: 3.65, maxX: 3.81, minZ: -2.2, maxZ: -1.26 },
+  { kind: 'aabb', id: 'right_wall_front', scope: 'kitchen', minX: 3.65, maxX: 3.81, minZ: 0.06, maxZ: 9.0 },
+  { kind: 'aabb', id: 'arch_jamb_back', scope: 'kitchen', minX: 3.61, maxX: 3.85, minZ: -1.335, maxZ: -1.245 },
+  { kind: 'aabb', id: 'arch_jamb_front', scope: 'kitchen', minX: 3.61, maxX: 3.85, minZ: 0.045, maxZ: 0.135 },
+  // Appliances, counters, and coffee ceremony furniture
+  { kind: 'aabb', id: 'stove', scope: 'kitchen', minX: 0.55, maxX: 1.41, minZ: -2.2, maxZ: -1.46 },
+  { kind: 'aabb', id: 'lower_counter', scope: 'kitchen', minX: 1.47, maxX: 2.61, minZ: -2.2, maxZ: -1.48 },
+  { kind: 'aabb', id: 'fridge', scope: 'kitchen', minX: 2.62, maxX: 3.54, minZ: -2.2, maxZ: -1.34 },
+  { kind: 'aabb', id: 'coffee_table', scope: 'kitchen', minX: 2.67, maxX: 3.47, minZ: 0.53, maxZ: 1.95 },
+  { kind: 'circle', id: 'mesob_1', scope: 'kitchen', x: 3.13, z: 2.38, radius: 0.35 },
+  { kind: 'circle', id: 'mesob_2', scope: 'kitchen', x: 2.69, z: 2.66, radius: 0.25 },
+  // Three distinct jonya burlap coffee sacks
+  { kind: 'circle', id: 'jonya_1_hero', scope: 'kitchen', x: KITCHEN_HERO_JONYA_POS.x, z: KITCHEN_HERO_JONYA_POS.z, radius: 0.39 },
+  { kind: 'circle', id: 'jonya_2_mid', scope: 'kitchen', x: 1.98, z: 1.16, radius: 0.52 },
+  { kind: 'circle', id: 'jonya_3_top', scope: 'kitchen', x: 1.92, z: 1.12, radius: 0.47 },
+  // Exterior moonlit garden props & bushes
+  { kind: 'aabb', id: 'garden_wall', scope: 'garden', minX: -6.37, maxX: -6.13, minZ: -5.5, maxZ: 4.1 },
+  { kind: 'circle', id: 'garden_lantern', scope: 'garden', x: -2.36, z: 0.68, radius: 0.14 },
+  { kind: 'circle', id: 'garden_shrub_near_1', scope: 'garden', x: -2.65, z: 0.92, radius: 0.44 },
+  { kind: 'circle', id: 'garden_shrub_near_2', scope: 'garden', x: -3.28, z: 1.15, radius: 0.48 },
+  { kind: 'circle', id: 'garden_shrub_west_1', scope: 'garden', x: -4.65, z: 0.55, radius: 0.52 },
+  { kind: 'circle', id: 'garden_shrub_west_2', scope: 'garden', x: -4.95, z: -0.35, radius: 0.58 },
+  { kind: 'circle', id: 'garden_shrub_west_3', scope: 'garden', x: -4.98, z: -1.48, radius: 0.54 },
+  { kind: 'circle', id: 'garden_shrub_west_4', scope: 'garden', x: -4.68, z: -2.35, radius: 0.48 },
+  { kind: 'circle', id: 'garden_shrub_inner', scope: 'garden', x: -2.5, z: -1.7, radius: 0.34 },
+  { kind: 'circle', id: 'garden_shrub_north', scope: 'garden', x: -3.65, z: -3.2, radius: 0.54 },
+] as const;
+
+export function getDoorLeafSegment(angleRad: number): {
+  x1: number;
+  z1: number;
+  x2: number;
+  z2: number;
+  halfThick: number;
+} {
+  const clamped = Math.max(0, angleRad);
+  // Door visual rotation is rotation.y = -clamped; local door spans z in [0, KITCHEN_DOOR_LEAF_LENGTH + 0.01]
+  const tipOffset = KITCHEN_DOOR_LEAF_LENGTH + 0.01;
+  return {
+    x1: KITCHEN_DOOR_PIVOT_X,
+    z1: KITCHEN_DOOR_PIVOT_Z,
+    x2: KITCHEN_DOOR_PIVOT_X - tipOffset * Math.sin(clamped),
+    z2: KITCHEN_DOOR_PIVOT_Z + tipOffset * Math.cos(clamped),
+    halfThick: KITCHEN_DOOR_HALF_THICK,
+  };
+}
+
+export function distancePointToSegment2D(
+  px: number,
+  pz: number,
+  x1: number,
+  z1: number,
+  x2: number,
+  z2: number,
+): { dist: number; cx: number; cz: number } {
+  const dx = x2 - x1;
+  const dz = z2 - z1;
+  const lenSq = dx * dx + dz * dz;
+  let t = 0;
+  if (lenSq > 1e-8) {
+    t = clamp01(((px - x1) * dx + (pz - z1) * dz) / lenSq);
+  }
+  const cx = x1 + dx * t;
+  const cz = z1 + dz * t;
+  return { dist: Math.hypot(px - cx, pz - cz), cx, cz };
+}
+
+export function distancePointToAABB2D(
+  px: number,
+  pz: number,
+  minX: number,
+  maxX: number,
+  minZ: number,
+  maxZ: number,
+): { dist: number; cx: number; cz: number } {
+  const cx = px < minX ? minX : px > maxX ? maxX : px;
+  const cz = pz < minZ ? minZ : pz > maxZ ? maxZ : pz;
+  return { dist: Math.hypot(px - cx, pz - cz), cx, cz };
+}
+
+export function checkCapsuleClearance(
+  x: number,
+  z: number,
+  radius: number,
+  doorAngleRad: number,
+  obstacles: readonly KitchenObstacle[] = KITCHEN_STATIC_OBSTACLES,
+): { clear: boolean; minMargin: number; blockerId: string | null } {
+  let minMargin = Infinity;
+  let blockerId: string | null = null;
+
+  for (let i = 0; i < obstacles.length; i++) {
+    const obs = obstacles[i];
+    let margin: number;
+    if (obs.kind === 'circle') {
+      margin = Math.hypot(x - obs.x, z - obs.z) - (radius + obs.radius);
+    } else {
+      const d = distancePointToAABB2D(x, z, obs.minX, obs.maxX, obs.minZ, obs.maxZ);
+      margin = d.dist - radius;
+    }
+    if (margin < minMargin) {
+      minMargin = margin;
+      blockerId = obs.id;
+    }
+  }
+
+  const seg = getDoorLeafSegment(doorAngleRad);
+  const doorDist = distancePointToSegment2D(x, z, seg.x1, seg.z1, seg.x2, seg.z2);
+  const doorMargin = doorDist.dist - (radius + seg.halfThick);
+  if (doorMargin < minMargin) {
+    minMargin = doorMargin;
+    blockerId = 'door_leaf';
+  }
+
+  return {
+    clear: minMargin >= 0,
+    minMargin,
+    blockerId,
+  };
+}
+
+export function steerCapsuleClear(
+  startX: number,
+  startZ: number,
+  radius: number,
+  doorAngleRad: number,
+  obstacles: readonly KitchenObstacle[] = KITCHEN_STATIC_OBSTACLES,
+  safetyPad = 0.025,
+): { x: number; z: number } {
+  let x = startX;
+  let z = startZ;
+
+  for (let pass = 0; pass < 3; pass++) {
+    for (let i = 0; i < obstacles.length; i++) {
+      const obs = obstacles[i];
+      if (obs.kind === 'circle') {
+        const dx = x - obs.x;
+        const dz = z - obs.z;
+        const dist = Math.hypot(dx, dz);
+        const minDist = radius + obs.radius + safetyPad;
+        if (dist < minDist) {
+          const push = minDist - dist;
+          if (dist > 1e-5) {
+            x += (dx / dist) * push;
+            z += (dz / dist) * push;
+          } else {
+            x -= push;
+          }
+        }
+      } else {
+        const d = distancePointToAABB2D(x, z, obs.minX, obs.maxX, obs.minZ, obs.maxZ);
+        const minDist = radius + safetyPad;
+        if (d.dist < minDist) {
+          if (d.dist > 1e-5) {
+            const push = minDist - d.dist;
+            x += ((x - d.cx) / d.dist) * push;
+            z += ((z - d.cz) / d.dist) * push;
+          } else {
+            const toMinX = Math.abs(x - obs.minX);
+            const toMaxX = Math.abs(obs.maxX - x);
+            const toMinZ = Math.abs(z - obs.minZ);
+            const toMaxZ = Math.abs(obs.maxZ - z);
+            const m = Math.min(toMinX, toMaxX, toMinZ, toMaxZ);
+            if (m === toMinX) x = obs.minX - minDist;
+            else if (m === toMaxX) x = obs.maxX + minDist;
+            else if (m === toMinZ) z = obs.minZ - minDist;
+            else z = obs.maxZ + minDist;
+          }
+        }
+      }
+    }
+
+    const seg = getDoorLeafSegment(doorAngleRad);
+    const doorDist = distancePointToSegment2D(x, z, seg.x1, seg.z1, seg.x2, seg.z2);
+    const minDoorDist = radius + seg.halfThick + safetyPad;
+    if (doorDist.dist < minDoorDist && doorDist.dist > 1e-5) {
+      const push = minDoorDist - doorDist.dist;
+      x += ((x - doorDist.cx) / doorDist.dist) * push;
+      z += ((z - doorDist.cz) / doorDist.dist) * push;
+    }
+  }
+
+  return { x, z };
 }
 
 // ============================================================================
@@ -435,11 +662,11 @@ export function evaluateStreetScrollOffset(elapsed: number, baseSpeed: number): 
 }
 
 export function evaluateDoorOpenFactor(elapsed: number): number {
-  const raw = remap(elapsed, 0.55, 1.02);
+  const raw = remap(elapsed, 0.44, 0.92);
   if (raw <= 0) return 0;
   if (raw >= 1) return 1;
   const base = easeOutQuint(raw);
-  const overshoot = Math.sin(raw * Math.PI * 1.45) * (1 - raw) * 0.11;
+  const overshoot = Math.sin(raw * Math.PI * 1.4) * (1 - raw) * 0.09;
   return clamp01(base + overshoot);
 }
 
@@ -447,197 +674,284 @@ export function evaluateDoorOpenFactor(elapsed: number): number {
  * Smooth ~5° Dutch bank into the left exit and right garden turn, settling to dead-level 0° by 1.90s.
  */
 export function evaluateCameraRollRad(elapsed: number): number {
-  if (elapsed <= 0.56 || elapsed >= 1.9) return 0;
+  if (elapsed <= 0.5 || elapsed >= 1.9) return 0;
   const leftPeak = (5.0 * Math.PI) / 180;
   const rightPeak = (3.1 * Math.PI) / 180;
-  if (elapsed < 0.94) {
-    return -leftPeak * easeInOutCubic(remap(elapsed, 0.56, 0.94));
+  if (elapsed < 0.92) {
+    return -leftPeak * easeInOutCubic(remap(elapsed, 0.5, 0.92));
   }
   if (elapsed < 1.38) {
-    return lerp(-leftPeak, rightPeak, easeInOutCubic(remap(elapsed, 0.94, 1.38)));
+    return lerp(-leftPeak, rightPeak, easeInOutCubic(remap(elapsed, 0.92, 1.38)));
   }
   return rightPeak * (1 - easeOutCubic(remap(elapsed, 1.38, 1.9)));
 }
 
-function sampleRunnerKinematics(elapsed: number): {
+interface PathWaypoint {
+  t: number;
   x: number;
-  y: number;
   z: number;
-  yaw: number;
-  forwardLean: number;
-  armPush: number;
-  runBlend: number;
-  fearAmount: number;
-  recoilSquash: number;
-  shoulderRaise: number;
-} {
-  if (elapsed < LAUNCH_REACTION_END_SEC) {
-    // 0.00..0.55s: Instant anticipation squash/lean-back -> staggered recovery step -> whip pivot left
-    const recoilPulse =
-      elapsed < 0.18
-        ? easeOutQuint(remap(elapsed, 0, 0.12))
-        : 1 - easeInOutCubic(remap(elapsed, 0.18, 0.42));
-    const stepBack = easeOutCubic(remap(elapsed, 0.06, 0.3));
-    const recoverStep = easeInOutCubic(remap(elapsed, 0.32, 0.55));
-    const x = lerp(KITCHEN_RUNNER_START_X, 0.52, stepBack) - recoverStep * 0.22;
-    const z = lerp(KITCHEN_RUNNER_START_Z, 0.39, stepBack) - recoverStep * 0.08;
-    const hop = Math.sin(remap(elapsed, 0.1, 0.32) * Math.PI) * 0.14;
+}
 
-    const snapRight = easeOutQuint(remap(elapsed, 0.03, 0.2));
-    const whipLeft = easeInOutCubic(remap(elapsed, 0.35, LAUNCH_REACTION_END_SEC));
-    const yaw =
-      elapsed < 0.35
-        ? lerpAngle(KITCHEN_RUNNER_IDLE_YAW, 1.18, snapRight)
-        : lerpAngle(1.18, -Math.PI * 0.52, whipLeft);
+const RUNNER_SPRINT_WAYPOINTS: readonly PathWaypoint[] = [
+  { t: 0.24, x: 0.24, z: 0.09 }, // Recovery step clear of Hero Jonya
+  { t: 0.44, x: -1.06, z: 0.08 }, // Latch-side unlatch reach (clear of closed door -1.75)
+  { t: 0.62, x: -1.46, z: -0.22 }, // Doorway funnel approach (waits until door >= 95°)
+  { t: 0.74, x: -1.86, z: -0.4 }, // Dead-center through open left doorway
+  { t: 0.96, x: -3.02, z: -0.48 }, // Garden stones run-out
+  { t: 1.18, x: -3.84, z: -0.92 }, // ~2.1m past doorway around outer garden curve
+  { t: 1.38, x: -3.96, z: -1.58 }, // Outer bend clear of door leaf tip & shrubs
+  { t: 1.56, x: -3.28, z: -2.32 }, // North garden curve toward boulevard
+  { t: 1.74, x: -1.7, z: -1.92 }, // Banked 90° right turn (north of kitchen back wall in local coords)
+  { t: 1.95, x: 0.0, z: 0.0 }, // Centered on gameplay lane = 0
+];
 
-    const forwardLean = lerp(-0.22 * recoilPulse, 0.26, whipLeft);
-    return {
-      x,
-      y: KITCHEN_RUNNER_START_Y + hop,
-      z,
-      yaw,
-      forwardLean,
-      armPush: 0,
-      runBlend: clamp01(remap(elapsed, 0.36, LAUNCH_REACTION_END_SEC) * 0.6),
-      fearAmount: clamp01(remap(elapsed, 0.02, 0.08)),
-      recoilSquash: clamp01(recoilPulse),
-      shoulderRaise: clamp01(remap(elapsed, 0.03, 0.15)) * (1 - whipLeft * 0.65),
-    };
-  }
+const AUNTIE_CHASE_WAYPOINTS: readonly PathWaypoint[] = [
+  { t: 0.0, x: KITCHEN_AUNTIE_START_X, z: KITCHEN_AUNTIE_START_Z }, // Centered inside back-right archway alcove
+  { t: 0.22, x: KITCHEN_ARCHWAY_WALL_X, z: KITCHEN_ARCHWAY_CENTER_Z }, // Dead-center through archway
+  { t: 0.46, x: 2.25, z: -0.44 }, // Surge into open central kitchen floor
+  { t: 0.72, x: 0.75, z: -0.38 }, // Clear arc between stove/counter and jonya sacks
+  { t: 0.96, x: -0.7, z: -0.39 }, // Centered approach toward open left doorway
+  { t: 1.16, x: -1.86, z: -0.4 }, // Dead-center across threshold after door cleared
+  { t: 1.38, x: -3.28, z: -0.62 }, // Garden stones run-out trailing runner
+  { t: 1.56, x: -3.92, z: -1.16 }, // Outer garden bend clear of door leaf tip & west shrubs
+  { t: 1.72, x: -2.64, z: -1.12 }, // East of north shrub & west of back wall as stage scrolls
+  { t: 1.88, x: -1.18, z: -0.72 }, // Trailing runner cleanly onto boulevard approach
+];
 
-  if (elapsed < LAUNCH_DOOR_BURST_END_SEC) {
-    // 0.55..1.15s: Door impact synced at 0.58s, burst outward through doorway onto moonlit garden stones
-    if (elapsed < 0.8) {
-      const chargeT = remap(elapsed, LAUNCH_REACTION_END_SEC, 0.8);
-      const ease = easeInCubic(chargeT) * 0.35 + easeInOutCubic(chargeT) * 0.65;
-      return {
-        x: lerp(0.3, -1.96, ease),
-        y: KITCHEN_RUNNER_START_Y,
-        z: lerp(0.31, -0.36, easeInOutCubic(chargeT)),
-        yaw: lerpAngle(-Math.PI * 0.52, -Math.PI * 0.5 - 0.12, easeOutCubic(chargeT)),
-        forwardLean: 0.28,
-        // Peaks sharply right on door impact frame (0.58s), then follows through cleanly
-        armPush:
-          easeOutCubic(remap(elapsed, 0.54, 0.59)) *
-          (1 - easeOutCubic(remap(elapsed, 0.64, 0.78))),
-        runBlend: 1,
-        fearAmount: lerp(1.0, 0.82, chargeT),
-        recoilSquash: 0,
-        shoulderRaise: 0.25,
-      };
+function evalSplineXZ(waypoints: readonly PathWaypoint[], t: number): { x: number; z: number } {
+  const n = waypoints.length;
+  if (t <= waypoints[0].t) return { x: waypoints[0].x, z: waypoints[0].z };
+  if (t >= waypoints[n - 1].t) return { x: waypoints[n - 1].x, z: waypoints[n - 1].z };
+
+  let seg = 0;
+  for (let i = 0; i < n - 1; i++) {
+    if (t >= waypoints[i].t && t <= waypoints[i + 1].t) {
+      seg = i;
+      break;
     }
-
-    const exitT = remap(elapsed, 0.8, LAUNCH_DOOR_BURST_END_SEC);
-    return {
-      x: lerp(-1.96, -3.55, easeOutCubic(exitT) * 0.4 + exitT * 0.6),
-      y: lerp(KITCHEN_RUNNER_START_Y, 0, easeOutCubic(remap(elapsed, 0.8, 0.94))),
-      z: lerp(-0.36, -0.78, easeInOutCubic(exitT)),
-      yaw: lerpAngle(-Math.PI * 0.5 - 0.12, -Math.PI * 0.64, exitT),
-      forwardLean: lerp(0.26, 0.18, exitT),
-      armPush: 0,
-      runBlend: 1,
-      fearAmount: lerp(0.82, 0.65, exitT),
-      recoilSquash: 0,
-      shoulderRaise: 0.1,
-    };
   }
 
-  if (elapsed < LAUNCH_GARDEN_DASH_END_SEC) {
-    // 1.15..1.95s: ~2m garden dash + banked 90° right turn onto 3-lane gameplay road
-    if (elapsed < 1.48) {
-      const pt = remap(elapsed, LAUNCH_DOOR_BURST_END_SEC, 1.48);
-      const ease = easeInOutCubic(pt);
-      return {
-        x: lerp(-3.55, -2.2, easeInCubic(pt) * 0.45 + ease * 0.55),
-        y: 0,
-        z: lerp(-0.78, -2.18, ease),
-        yaw: lerpAngle(-Math.PI * 0.64, Math.PI - 0.42, ease),
-        forwardLean: 0.2,
-        armPush: 0,
-        runBlend: 1,
-        fearAmount: lerp(0.65, 0.4, pt),
-        recoilSquash: 0,
-        shoulderRaise: 0,
-      };
-    }
+  const p1 = waypoints[seg];
+  const p2 = waypoints[seg + 1];
+  const p0 =
+    seg > 0
+      ? waypoints[seg - 1]
+      : { t: p1.t - (p2.t - p1.t), x: 2 * p1.x - p2.x, z: 2 * p1.z - p2.z };
+  const p3 =
+    seg + 2 < n
+      ? waypoints[seg + 2]
+      : { t: p2.t + (p2.t - p1.t), x: 2 * p2.x - p1.x, z: 2 * p2.z - p1.z };
 
-    const rt = remap(elapsed, 1.48, LAUNCH_GARDEN_DASH_END_SEC);
-    const easeR = easeInOutCubic(rt);
-    return {
-      x: lerp(-2.2, 0, easeR),
-      y: 0,
-      z: lerp(-2.18, 0, easeOutCubic(rt)),
-      yaw: lerpAngle(Math.PI - 0.42, Math.PI, easeOutCubic(rt)),
-      forwardLean: lerp(0.18, 0, rt),
-      armPush: 0,
-      runBlend: 1,
-      fearAmount: lerp(0.4, 0, rt),
-      recoilSquash: 0,
-      shoulderRaise: 0,
-    };
-  }
+  const u = clamp01((t - p1.t) / Math.max(1e-5, p2.t - p1.t));
+  const uu = u * u;
+  const uuu = uu * u;
+  const blend = (a: number, b: number, c: number, d: number) =>
+    0.5 *
+    (2 * b +
+      (-a + c) * u +
+      (2 * a - 5 * b + 4 * c - d) * uu +
+      (-a + 3 * b - 3 * c + d) * uuu);
 
   return {
-    x: 0,
-    y: 0,
-    z: 0,
-    yaw: Math.PI,
-    forwardLean: 0,
-    armPush: 0,
-    runBlend: 1,
-    fearAmount: 0,
-    recoilSquash: 0,
-    shoulderRaise: 0,
+    x: blend(p0.x, p1.x, p2.x, p3.x),
+    z: blend(p0.z, p1.z, p2.z, p3.z),
   };
 }
 
-function sampleAuntieKinematics(elapsed: number): {
+function sampleRunnerPosition(
+  elapsed: number,
+  doorAngleRad: number,
+  scrollOffset: number,
+): {
+  x: number;
+  y: number;
+  z: number;
+  recoilSquash: number;
+  shoulderRaise: number;
+  armPush: number;
+  runBlend: number;
+  fearAmount: number;
+  overrideYaw: number | null;
+  forwardLean: number;
+} {
+  let rawX: number;
+  let rawZ: number;
+  let y = KITCHEN_RUNNER_START_Y;
+  let recoilSquash = 0;
+  let shoulderRaise = 0;
+  let runBlend = 1;
+  let fearAmount = 0;
+  let overrideYaw: number | null = null;
+  let forwardLean = 0.22;
+
+  if (elapsed < 0.24) {
+    // 0.00..0.24s: Instant startled squash/lean-back & step cleanly away from Hero Jonya (1.38, 0.68)
+    const recoilPulse =
+      elapsed < 0.14
+        ? easeOutQuint(remap(elapsed, 0, 0.11))
+        : 1 - easeInOutCubic(remap(elapsed, 0.14, 0.24));
+    const t = easeOutCubic(remap(elapsed, 0, 0.24));
+    rawX = lerp(KITCHEN_RUNNER_START_X, 0.24, t);
+    rawZ = lerp(KITCHEN_RUNNER_START_Z, 0.09, t);
+    y = KITCHEN_RUNNER_START_Y + Math.sin(remap(elapsed, 0.06, 0.24) * Math.PI) * 0.11;
+    recoilSquash = clamp01(recoilPulse);
+    shoulderRaise = clamp01(remap(elapsed, 0.03, 0.14)) * (1 - remap(elapsed, 0.18, 0.24) * 0.45);
+    runBlend = clamp01(remap(elapsed, 0.14, 0.24) * 0.72);
+    fearAmount = clamp01(remap(elapsed, 0.02, 0.08));
+    const snapRight = easeOutQuint(remap(elapsed, 0.02, 0.14));
+    const whipLeft = easeInOutCubic(remap(elapsed, 0.14, 0.24));
+    overrideYaw =
+      elapsed < 0.14
+        ? lerpAngle(KITCHEN_RUNNER_IDLE_YAW, 1.15, snapRight)
+        : lerpAngle(1.15, -1.68, whipLeft);
+    forwardLean = lerp(-0.22 * recoilPulse, 0.22, whipLeft);
+  } else if (elapsed < LAUNCH_GARDEN_DASH_END_SEC) {
+    const pt = evalSplineXZ(RUNNER_SPRINT_WAYPOINTS, elapsed);
+    rawX = pt.x;
+    rawZ = pt.z;
+
+    // Smooth step down across exterior doorway threshold onto garden ground (y=0)
+    y = lerp(KITCHEN_RUNNER_START_Y, 0, easeOutCubic(remap(elapsed, 0.7, 0.92)));
+    runBlend = 1;
+    fearAmount = elapsed < 0.74 ? 1.0 : lerp(1.0, 0.0, remap(elapsed, 0.74, LAUNCH_GARDEN_DASH_END_SEC));
+    shoulderRaise = elapsed < 0.68 ? lerp(0.55, 0.12, remap(elapsed, 0.24, 0.68)) : 0;
+    forwardLean = elapsed < 1.5 ? lerp(0.24, 0.28, remap(elapsed, 0.24, 0.8)) : lerp(0.24, 0.0, remap(elapsed, 1.5, LAUNCH_GARDEN_DASH_END_SEC));
+  } else {
+    return {
+      x: 0,
+      y: 0,
+      z: 0,
+      recoilSquash: 0,
+      shoulderRaise: 0,
+      armPush: 0,
+      runBlend: 1,
+      fearAmount: 0,
+      overrideYaw: Math.PI,
+      forwardLean: 0,
+    };
+  }
+
+  // Door-clearance gate: runner never crosses interior doorway threshold plane before door reaches >= 95°
+  if (
+    elapsed < 1.4 &&
+    doorAngleRad < DOOR_SAFE_OPEN_ANGLE_RAD &&
+    rawX < KITCHEN_DOOR_WALL_X + RUNNER_CAPSULE_RADIUS + 0.12
+  ) {
+    rawX = KITCHEN_DOOR_WALL_X + RUNNER_CAPSULE_RADIUS + 0.12;
+  }
+
+  // Kitchen-local steering avoidance against static kitchen/garden geometry (compensates for house scroll offset)
+  const localZ = rawZ - scrollOffset;
+  const cleared = steerCapsuleClear(
+    rawX,
+    localZ,
+    RUNNER_CAPSULE_RADIUS,
+    doorAngleRad,
+    KITCHEN_STATIC_OBSTACLES,
+    0.02,
+  );
+  // Keep final snap exact at (0, 0) as cutscene hands off to playing
+  const lockBlend = easeInCubic(remap(elapsed, 1.88, LAUNCH_GARDEN_DASH_END_SEC));
+  const finalX = lerp(cleared.x, 0, lockBlend);
+  const finalZ = lerp(cleared.z + scrollOffset, 0, lockBlend);
+
+  // Latch-side arm reach peaks cleanly as door handle pops (0.42..0.52s)
+  const armPush =
+    elapsed >= 0.36 && elapsed <= 0.62
+      ? easeOutCubic(remap(elapsed, 0.38, 0.45)) * (1 - easeOutCubic(remap(elapsed, 0.48, 0.61)))
+      : 0;
+
+  return {
+    x: finalX,
+    y,
+    z: finalZ,
+    recoilSquash,
+    shoulderRaise,
+    armPush,
+    runBlend,
+    fearAmount,
+    overrideYaw,
+    forwardLean,
+  };
+}
+
+function sampleAuntiePosition(
+  elapsed: number,
+  doorAngleRad: number,
+  scrollOffset: number,
+  runnerX: number,
+  runnerZ: number,
+): {
   visible: boolean;
   x: number;
   y: number;
   z: number;
-  yaw: number;
   lungeLean: number;
   mamaseyaRaise: number;
 } {
   const visible = elapsed <= 1.88;
+  const pt = evalSplineXZ(AUNTIE_CHASE_WAYPOINTS, Math.min(1.88, elapsed));
+  let rawX = pt.x;
+  let rawZ = pt.z;
+
+  // Forward lunge overshoot on kitchen floor arrival (0.22..0.55s)
+  let lungeLean = 0.2;
   if (elapsed < LAUNCH_REACTION_END_SEC) {
-    // 0.00..0.55s: Heavy charge from back-right archway with slight forward lunge overshoot at x≈1.78
     const at = remap(elapsed, 0, LAUNCH_REACTION_END_SEC);
-    const overshootCurve = easeOutCubic(at) + Math.sin(at * Math.PI) * 0.09;
-    return {
-      visible,
-      x: lerp(KITCHEN_ARCHWAY_WALL_X + 0.72, 1.85, overshootCurve),
-      y: KITCHEN_RUNNER_START_Y,
-      z: lerp(KITCHEN_ARCHWAY_CENTER_Z, 0.02, easeInOutCubic(at)),
-      yaw: lerpAngle(-Math.PI * 0.52, -Math.PI * 0.64, at),
-      lungeLean: 0.24 + Math.sin(at * Math.PI) * 0.14,
-      mamaseyaRaise: 0.85 + Math.sin(elapsed * 22) * 0.15,
-    };
+    lungeLean = 0.24 + Math.sin(at * Math.PI) * 0.14;
+  } else if (elapsed > 1.24) {
+    lungeLean = lerp(0.2, 0.1, remap(elapsed, 1.24, 1.88));
   }
 
-  if (elapsed < 1.24) {
-    const ct = remap(elapsed, LAUNCH_REACTION_END_SEC, 1.24);
-    return {
-      visible,
-      x: lerp(1.85, -2.55, easeInOutCubic(ct)),
-      y: lerp(KITCHEN_RUNNER_START_Y, 0, easeOutCubic(remap(elapsed, 0.92, 1.16))),
-      z: lerp(0.02, -0.45, easeInOutCubic(ct)),
-      yaw: lerpAngle(-Math.PI * 0.64, -Math.PI * 0.52, ct),
-      lungeLean: 0.2,
-      mamaseyaRaise: 1.0,
-    };
+  // Door-clearance gate: Auntie checks door >= 95° and never crosses threshold against an un-opened/rebounding leaf
+  if (
+    doorAngleRad < DOOR_SAFE_OPEN_ANGLE_RAD &&
+    rawX < KITCHEN_DOOR_WALL_X + AUNTIE_CAPSULE_RADIUS + 0.14 &&
+    rawX > -2.5
+  ) {
+    rawX = KITCHEN_DOOR_WALL_X + AUNTIE_CAPSULE_RADIUS + 0.14;
   }
 
-  const pt = remap(elapsed, 1.24, LAUNCH_DURATION_SEC);
+  // Keep minimum separation buffer behind the runner so meshes never overlap or pass through
+  const dxFromRunner = rawX - runnerX;
+  const dzFromRunner = rawZ - runnerZ;
+  const sep = Math.hypot(dxFromRunner, dzFromRunner);
+  if (sep < MIN_CHARACTER_SEPARATION_M) {
+    if (sep > 1e-4) {
+      const push = MIN_CHARACTER_SEPARATION_M - sep;
+      rawX += (dxFromRunner / sep) * push;
+      rawZ += (dzFromRunner / sep) * push;
+    } else {
+      rawX = runnerX + MIN_CHARACTER_SEPARATION_M;
+    }
+  }
+
+  // Kitchen-local steering avoidance against static kitchen/garden geometry
+  const localZ = rawZ - scrollOffset;
+  const cleared = steerCapsuleClear(
+    rawX,
+    localZ,
+    AUNTIE_CAPSULE_RADIUS,
+    doorAngleRad,
+    KITCHEN_STATIC_OBSTACLES,
+    0.02,
+  );
+
+  const y = lerp(KITCHEN_RUNNER_START_Y, 0, easeOutCubic(remap(elapsed, 1.12, 1.32)));
+  const mamaseyaRaise =
+    elapsed < LAUNCH_REACTION_END_SEC
+      ? 0.85 + Math.sin(elapsed * 22) * 0.15
+      : elapsed < 1.28
+        ? 1.0
+        : lerp(1.0, 0.35, remap(elapsed, 1.28, 1.88));
+
   return {
     visible,
-    x: lerp(-2.55, 0, easeInOutCubic(pt)),
-    y: 0,
-    z: lerp(-0.45, 4.9, easeInCubic(pt)),
-    yaw: lerpAngle(-Math.PI * 0.52, Math.PI, easeInOutCubic(pt)),
-    lungeLean: lerp(0.18, 0.08, pt),
-    mamaseyaRaise: lerp(1.0, 0.25, pt),
+    x: cleared.x,
+    y,
+    z: cleared.z + scrollOffset,
+    lungeLean,
+    mamaseyaRaise,
   };
 }
 
@@ -646,6 +960,7 @@ export function evaluateLaunchTimeline(
   options?: {
     isNarrow?: boolean;
     baseSpeed?: number;
+    doorAngleRad?: number;
   },
 ): LaunchTimelineSample {
   const elapsed = Math.max(0, Math.min(LAUNCH_DURATION_SEC, Number.isFinite(rawElapsed) ? rawElapsed : 0));
@@ -664,30 +979,91 @@ export function evaluateLaunchTimeline(
   const shoutPopProgress = shoutPopVisible ? remap(elapsed, 0.06, 0.54) : 0;
 
   const doorOpenFactor = evaluateDoorOpenFactor(elapsed);
-  const doorBurstActive = elapsed >= 0.56 && elapsed <= 0.68;
-  const lightingBlend = easeInOutCubic(remap(elapsed, 0.6, 1.56));
+  const effectiveDoorAngleRad =
+    options?.doorAngleRad !== undefined
+      ? Math.max(0, options.doorAngleRad)
+      : doorOpenFactor * KITCHEN_DOOR_OPEN_ANGLE_RAD;
+  const doorBurstActive = elapsed >= 0.45 && elapsed <= 0.58;
+  const lightingBlend = easeInOutCubic(remap(elapsed, 0.58, 1.56));
   const streetScrollFactor = evaluateStreetScrollFactor(elapsed);
   const streetScrollOffset = evaluateStreetScrollOffset(elapsed, baseSpeed);
 
-  // Sample Runner & compute finite-difference velocity + yaw-rate centrifugal banking
-  const rk = sampleRunnerKinematics(elapsed);
   const h = 0.012;
-  const rkPrev = sampleRunnerKinematics(Math.max(0, elapsed - h));
-  const rkNext = sampleRunnerKinematics(Math.min(LAUNCH_DURATION_SEC, elapsed + h));
-  const span = Math.min(LAUNCH_DURATION_SEC, elapsed + h) - Math.max(0, elapsed - h) || h;
-  const vx = (rkNext.x - rkPrev.x) / span;
-  const vz = (rkNext.z - rkPrev.z) / span;
-  const runnerSpeed = Math.hypot(vx, vz) + streetScrollFactor * baseSpeed;
-  const yawRate = angleDelta(rkPrev.yaw, rkNext.yaw) / span;
-  // Physical lean-in proportional to turn rate & ground speed (clamped for crisp silhouette)
-  const rawBank = elapsed >= 0.65 && elapsed < 1.92 ? -yawRate * 0.075 : 0;
-  const runnerCentrifugalBank = Math.max(-0.36, Math.min(0.36, rawBank));
+  const tPrev = Math.max(0, elapsed - h);
+  const tNext = Math.min(LAUNCH_DURATION_SEC, elapsed + h);
+  const span = tNext - tPrev || h;
 
-  // Sample Auntie & finite-difference ground speed
-  const ak = sampleAuntieKinematics(elapsed);
-  const akPrev = sampleAuntieKinematics(Math.max(0, elapsed - h));
-  const akNext = sampleAuntieKinematics(Math.min(LAUNCH_DURATION_SEC, elapsed + h));
-  const auntieSpeed = Math.hypot(akNext.x - akPrev.x, akNext.z - akPrev.z) / span;
+  const doorPrev =
+    options?.doorAngleRad !== undefined
+      ? effectiveDoorAngleRad
+      : evaluateDoorOpenFactor(tPrev) * KITCHEN_DOOR_OPEN_ANGLE_RAD;
+  const doorNext =
+    options?.doorAngleRad !== undefined
+      ? effectiveDoorAngleRad
+      : evaluateDoorOpenFactor(tNext) * KITCHEN_DOOR_OPEN_ANGLE_RAD;
+
+  const scrollPrev = evaluateStreetScrollOffset(tPrev, baseSpeed);
+  const scrollNext = evaluateStreetScrollOffset(tNext, baseSpeed);
+
+  // Sample Runner & compute ground-relative velocity + yaw + centrifugal banking
+  const rk = sampleRunnerPosition(elapsed, effectiveDoorAngleRad, streetScrollOffset);
+  const rkPrev = sampleRunnerPosition(tPrev, doorPrev, scrollPrev);
+  const rkNext = sampleRunnerPosition(tNext, doorNext, scrollNext);
+
+  // Ground-relative velocity includes world scroll toward +Z (runner advancing -Z along road)
+  const vxGround = (rkNext.x - rkPrev.x) / span;
+  const vzGround = (rkNext.z - scrollNext - (rkPrev.z - scrollPrev)) / span;
+  const runnerSpeed = elapsed >= LAUNCH_GARDEN_DASH_END_SEC
+    ? baseSpeed
+    : Math.hypot(vxGround, vzGround);
+
+  const computeYawAt = (
+    sample: ReturnType<typeof sampleRunnerPosition>,
+    tSample: number,
+    dAngle: number,
+    sOff: number,
+  ): number => {
+    if (sample.overrideYaw !== null) return sample.overrideYaw;
+    const tA = Math.max(0, tSample - h);
+    const tB = Math.min(LAUNCH_DURATION_SEC, tSample + h);
+    const pA = sampleRunnerPosition(tA, dAngle, evaluateStreetScrollOffset(tA, baseSpeed));
+    const pB = sampleRunnerPosition(tB, dAngle, evaluateStreetScrollOffset(tB, baseSpeed));
+    const gvx = pB.x - pA.x;
+    const gvz =
+      pB.z -
+      evaluateStreetScrollOffset(tB, baseSpeed) -
+      (pA.z - evaluateStreetScrollOffset(tA, baseSpeed));
+    if (Math.hypot(gvx, gvz) < 1e-4) return Math.PI;
+    const tangentYaw = Math.atan2(gvx, gvz);
+    if (tSample < 0.34) {
+      return lerpAngle(-1.68, tangentYaw, easeInOutCubic(remap(tSample, 0.24, 0.34)));
+    }
+    if (tSample > 1.82) {
+      return lerpAngle(tangentYaw, Math.PI, easeInOutCubic(remap(tSample, 1.82, LAUNCH_GARDEN_DASH_END_SEC)));
+    }
+    // Keep yaw smooth near final lane lock-in
+    void sOff;
+    return tangentYaw;
+  };
+
+  const runnerYaw = computeYawAt(rk, elapsed, effectiveDoorAngleRad, streetScrollOffset);
+  const yawPrev = computeYawAt(rkPrev, tPrev, doorPrev, scrollPrev);
+  const yawNext = computeYawAt(rkNext, tNext, doorNext, scrollNext);
+  const yawRate = angleDelta(yawPrev, yawNext) / span;
+  const rawBank = elapsed >= 0.62 && elapsed < 1.92 ? -yawRate * 0.068 : 0;
+  const runnerCentrifugalBank = Math.max(-0.34, Math.min(0.34, rawBank));
+
+  // Sample Auntie & ground-relative velocity + yaw
+  const ak = sampleAuntiePosition(elapsed, effectiveDoorAngleRad, streetScrollOffset, rk.x, rk.z);
+  const akPrev = sampleAuntiePosition(tPrev, doorPrev, scrollPrev, rkPrev.x, rkPrev.z);
+  const akNext = sampleAuntiePosition(tNext, doorNext, scrollNext, rkNext.x, rkNext.z);
+  const aVx = (akNext.x - akPrev.x) / span;
+  const aVz = (akNext.z - scrollNext - (akPrev.z - scrollPrev)) / span;
+  const auntieSpeed = Math.hypot(aVx, aVz);
+  let auntieYaw = Math.hypot(aVx, aVz) > 1e-3 ? Math.atan2(aVx, aVz) : -Math.PI * 0.5;
+  if (elapsed < 0.16) {
+    auntieYaw = lerpAngle(-Math.PI * 0.5, auntieYaw, remap(elapsed, 0, 0.16));
+  }
 
   // Cinematic camera spline targets (tracked cleanly by critically-damped springs in world.ts)
   const lobbyCam = getKitchenLobbyCamera(isNarrow);
@@ -700,40 +1076,40 @@ export function evaluateLaunchTimeline(
   if (elapsed <= LAUNCH_REACTION_END_SEC) {
     const t = easeOutCubic(remap(elapsed, 0, LAUNCH_REACTION_END_SEC));
     cameraPos = {
-      x: lerp(startCam.x, isNarrow ? 0.85 : 0.92, t),
+      x: lerp(startCam.x, isNarrow ? 0.65 : 0.72, t),
       y: lerp(startCam.y, 1.88, t),
-      z: lerp(startCam.z, isNarrow ? 5.6 : 4.85, t),
+      z: lerp(startCam.z, isNarrow ? 5.55 : 4.8, t),
     };
     cameraLook = {
-      x: lerp(startLook.x, 1.02, t),
-      y: lerp(startLook.y, 1.24, t),
-      z: lerp(startLook.z, 0.08, t),
+      x: lerp(startLook.x, 0.68, t),
+      y: lerp(startLook.y, 1.22, t),
+      z: lerp(startLook.z, 0.02, t),
     };
   } else if (elapsed <= 1.22) {
     const t = easeInOutCubic(remap(elapsed, LAUNCH_REACTION_END_SEC, 1.22));
     const p0: LaunchVec3 = startCam;
-    const p1: LaunchVec3 = { x: isNarrow ? 0.85 : 0.92, y: 1.88, z: isNarrow ? 5.6 : 4.85 };
-    const p2: LaunchVec3 = { x: -2.05, y: 1.98, z: 1.35 };
-    const p3: LaunchVec3 = { x: -4.2, y: 2.32, z: 2.85 };
+    const p1: LaunchVec3 = { x: isNarrow ? 0.65 : 0.72, y: 1.88, z: isNarrow ? 5.55 : 4.8 };
+    const p2: LaunchVec3 = { x: -2.15, y: 2.02, z: 1.45 };
+    const p3: LaunchVec3 = { x: -4.25, y: 2.34, z: 2.9 };
     cameraPos = evalCatmullRomVec3(p0, p1, p2, p3, t);
 
     cameraLook = {
-      x: lerp(1.02, -2.95, t),
-      y: lerp(1.24, 1.08, t),
-      z: lerp(0.08, -1.2, t),
+      x: lerp(0.68, -3.05, t),
+      y: lerp(1.22, 1.06, t),
+      z: lerp(0.02, -1.25, t),
     };
   } else if (elapsed < LAUNCH_DURATION_SEC) {
     const t = easeOutCubic(remap(elapsed, 1.22, LAUNCH_DURATION_SEC));
     const p0: LaunchVec3 = { x: -0.75, y: 1.92, z: 2.15 };
-    const p1: LaunchVec3 = { x: -2.05, y: 1.98, z: 1.35 };
+    const p1: LaunchVec3 = { x: -2.15, y: 2.02, z: 1.45 };
     const p2: LaunchVec3 = { x: GAMEPLAY_CAMERA_POS.x, y: GAMEPLAY_CAMERA_POS.y, z: GAMEPLAY_CAMERA_POS.z };
     const p3: LaunchVec3 = { x: GAMEPLAY_CAMERA_POS.x, y: GAMEPLAY_CAMERA_POS.y + 0.14, z: GAMEPLAY_CAMERA_POS.z + 1.1 };
     cameraPos = evalCatmullRomVec3(p0, p1, p2, p3, t);
 
     cameraLook = {
-      x: lerp(-2.95, GAMEPLAY_CAMERA_LOOK.x, t),
-      y: lerp(1.08, GAMEPLAY_CAMERA_LOOK.y, t),
-      z: lerp(-1.2, GAMEPLAY_CAMERA_LOOK.z, t),
+      x: lerp(-3.05, GAMEPLAY_CAMERA_LOOK.x, t),
+      y: lerp(1.06, GAMEPLAY_CAMERA_LOOK.y, t),
+      z: lerp(-1.25, GAMEPLAY_CAMERA_LOOK.z, t),
     };
   } else {
     cameraPos = { ...GAMEPLAY_CAMERA_POS };
@@ -768,7 +1144,7 @@ export function evaluateLaunchTimeline(
     streetScrollFactor,
     streetScrollOffset,
     runnerPos: { x: rk.x, y: rk.y, z: rk.z },
-    runnerYaw: rk.yaw,
+    runnerYaw,
     runnerSpeed,
     runnerCentrifugalBank,
     runnerForwardLean: rk.forwardLean,
@@ -780,7 +1156,7 @@ export function evaluateLaunchTimeline(
     runnerCarryingPouch: true,
     auntieVisible: ak.visible,
     auntiePos: { x: ak.x, y: ak.y, z: ak.z },
-    auntieYaw: ak.yaw,
+    auntieYaw,
     auntieSpeed,
     auntieLungeLean: ak.lungeLean,
     auntieMamaseyaRaise: ak.mamaseyaRaise,

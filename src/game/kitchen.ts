@@ -1464,9 +1464,9 @@ export function createAddisKitchenStage(
       roughness: 0.94,
     }),
   );
-  const lawn = new THREE.Mesh(trackGeo(new THREE.PlaneGeometry(9.2, 12.6)), lawnMat);
+  const lawn = new THREE.Mesh(trackGeo(new THREE.PlaneGeometry(9.6, 12.6)), lawnMat);
   lawn.rotation.x = -Math.PI / 2;
-  lawn.position.set(-6.45, 0.008, -1.35);
+  lawn.position.set(-6.65, 0.008, -1.35);
   lawn.receiveShadow = true;
   gardenGroup.add(lawn);
 
@@ -1474,12 +1474,12 @@ export function createAddisKitchenStage(
   const stoneMat = trackMat(new THREE.MeshStandardMaterial({ color: 0x827b71, roughness: 0.88 }));
   const pathSteps: [number, number, number, number][] = [
     [-2.28, -0.4, 0.72, 0.92],
-    [-2.96, -0.52, 0.76, 0.86],
-    [-3.52, -0.78, 0.78, 0.84],
-    [-3.68, -1.36, 0.86, 0.72],
-    [-3.3, -1.96, 0.84, 0.72],
-    [-2.62, -2.42, 0.82, 0.74],
-    [-1.85, -2.8, 0.9, 0.76],
+    [-3.0, -0.48, 0.76, 0.86],
+    [-3.68, -0.7, 0.78, 0.84],
+    [-3.98, -1.28, 0.86, 0.74],
+    [-3.76, -1.96, 0.84, 0.74],
+    [-3.05, -2.44, 0.84, 0.74],
+    [-2.15, -2.55, 0.9, 0.76],
   ];
   const stepGeo = trackGeo(new THREE.CylinderGeometry(0.42, 0.46, 0.04, 9));
   for (const [sx, sz, scx, scz] of pathSteps) {
@@ -1490,7 +1490,7 @@ export function createAddisKitchenStage(
     gardenGroup.add(stone);
   }
 
-  // Layered tropical shrubs & foliage clusters framing the garden path
+  // Layered tropical shrubs & foliage clusters framing the garden path cleanly
   const foliageMats = [
     trackMat(new THREE.MeshStandardMaterial({ color: 0x1e4d2b, roughness: 0.82 })),
     trackMat(new THREE.MeshStandardMaterial({ color: 0x2b6636, roughness: 0.78 })),
@@ -1499,15 +1499,15 @@ export function createAddisKitchenStage(
   const shrubGeo = trackGeo(new THREE.DodecahedronGeometry(0.42, 1));
   const shrubSpots: [number, number, number, number][] = [
     [-2.65, 0.34, 0.92, 1.0],
-    [-3.28, 0.4, 1.15, 1.2],
-    [-4.1, 0.46, 0.55, 1.35],
-    [-4.45, 0.52, -0.35, 1.45],
-    [-4.48, 0.44, -1.48, 1.32],
-    [-4.18, 0.38, -2.35, 1.18],
-    [-2.65, 0.32, -1.55, 0.86],
-    [-3.45, 0.55, -2.95, 1.4],
-    [-5.15, 0.72, 0.85, 1.75],
-    [-5.25, 0.68, -2.25, 1.65],
+    [-3.28, 0.4, 1.15, 1.15],
+    [-4.65, 0.46, 0.55, 1.24],
+    [-4.95, 0.52, -0.35, 1.38],
+    [-4.98, 0.44, -1.48, 1.28],
+    [-4.68, 0.38, -2.35, 1.14],
+    [-2.5, 0.32, -1.7, 0.8],
+    [-3.65, 0.55, -3.2, 1.28],
+    [-5.55, 0.72, 0.85, 1.65],
+    [-5.65, 0.68, -2.25, 1.55],
   ];
   shrubSpots.forEach(([x, y, z, s], i) => {
     const m = new THREE.Mesh(shrubGeo, foliageMats[i % foliageMats.length]);
@@ -1534,8 +1534,8 @@ export function createAddisKitchenStage(
     }),
   );
   const ensetCenters: [number, number][] = [
-    [-4.95, 1.1],
-    [-4.85, -1.6],
+    [-5.35, 1.1],
+    [-5.25, -1.6],
   ];
   for (const [ex, ez] of ensetCenters) {
     for (let k = 0; k < 5; k++) {
@@ -1555,8 +1555,8 @@ export function createAddisKitchenStage(
     [-3.15, 0.72, 1.02],
     [-3.38, 0.62, 0.94],
     [-3.05, 0.6, 1.18],
-    [-4.32, 0.82, -1.35],
-    [-4.15, 0.74, -1.55],
+    [-4.82, 0.82, -1.35],
+    [-4.65, 0.74, -1.55],
   ].forEach(([bx, by, bz]) => {
     const fl = new THREE.Mesh(blossomGeo, blossomMat);
     fl.position.set(bx, by, bz);
@@ -1568,7 +1568,7 @@ export function createAddisKitchenStage(
     trackGeo(new THREE.BoxGeometry(0.24, 1.18, 9.6)),
     creamWallMat,
   );
-  gardenWall.position.set(-5.8, 0.59, -0.7);
+  gardenWall.position.set(-6.25, 0.59, -0.7);
   gardenGroup.add(gardenWall);
 
   // Warm brass garden lantern post beside the path curve
@@ -1675,8 +1675,8 @@ export function createAddisKitchenStage(
     floorSpillMat.opacity = 0.65 * Math.max(0, 1 - currentOpenFactor * 1.4);
   }
 
-  function impulseDoorOpen(angularImpulse = 10.6) {
-    impulseDoorPhysics(doorPhysics, angularImpulse, KITCHEN_DOOR_OPEN_ANGLE_RAD, 52, 5.6, 0.035);
+  function impulseDoorOpen(angularImpulse = 13.8) {
+    impulseDoorPhysics(doorPhysics, angularImpulse, KITCHEN_DOOR_OPEN_ANGLE_RAD, 58, 6.2, 0.025);
   }
 
   function startDoorClose(initialPush = -1.8) {

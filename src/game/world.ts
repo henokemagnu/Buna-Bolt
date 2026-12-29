@@ -10,6 +10,8 @@ import {
   GAMEPLAY_CAMERA_LOOK,
   GAMEPLAY_CAMERA_POS,
   getKitchenLobbyCamera,
+  KITCHEN_AUNTIE_START_X,
+  KITCHEN_AUNTIE_START_Z,
   KITCHEN_DOOR_CENTER_Z,
   KITCHEN_DOOR_OPEN_ANGLE_RAD,
   KITCHEN_LOBBY_FOV,
@@ -1274,8 +1276,8 @@ export function mountBunaWorld(
   let prevLaunchScrollOffset = 0;
   let prevLaunchRunnerX = KITCHEN_RUNNER_START_X;
   let prevLaunchRunnerZ = KITCHEN_RUNNER_START_Z;
-  let prevLaunchAuntieX = 4.37;
-  let prevLaunchAuntieZ = -0.6;
+  let prevLaunchAuntieX = KITCHEN_AUNTIE_START_X;
+  let prevLaunchAuntieZ = KITCHEN_AUNTIE_START_Z;
   let lastLaunchNotifyMs = 0;
   let heistScoopClock = 0;
   let heistTearLevel = 0.35;
@@ -1733,9 +1735,9 @@ export function mountBunaWorld(
     applyLightingBlend(0);
     introTimer = 0;
     stolenPouch.visible = true;
-    // Auntie begins hidden inside the back-right archway alcove, bursting in immediately at 0.00s
+    // Auntie begins centered inside the back-right archway alcove, bursting in cleanly at 0.00s
     auntieRig.root.visible = true;
-    auntieRig.root.position.set(4.37, KITCHEN_RUNNER_START_Y, -0.6);
+    auntieRig.root.position.set(KITCHEN_AUNTIE_START_X, KITCHEN_RUNNER_START_Y, KITCHEN_AUNTIE_START_Z);
     runnerRig.root.position.set(KITCHEN_RUNNER_START_X, KITCHEN_RUNNER_START_Y, KITCHEN_RUNNER_START_Z);
     runnerRig.root.rotation.y = KITCHEN_RUNNER_IDLE_YAW;
     runCycle = 0;
@@ -1753,8 +1755,8 @@ export function mountBunaWorld(
     prevLaunchScrollOffset = 0;
     prevLaunchRunnerX = KITCHEN_RUNNER_START_X;
     prevLaunchRunnerZ = KITCHEN_RUNNER_START_Z;
-    prevLaunchAuntieX = 4.37;
-    prevLaunchAuntieZ = -0.6;
+    prevLaunchAuntieX = KITCHEN_AUNTIE_START_X;
+    prevLaunchAuntieZ = KITCHEN_AUNTIE_START_Z;
     lastLaunchNotifyMs = 0;
 
     resetVec3Spring(camPosSpring, camera.position.x, camera.position.y, camera.position.z);
@@ -1987,8 +1989,8 @@ export function mountBunaWorld(
     prevLaunchScrollOffset = 0;
     prevLaunchRunnerX = KITCHEN_RUNNER_START_X;
     prevLaunchRunnerZ = KITCHEN_RUNNER_START_Z;
-    prevLaunchAuntieX = 4.37;
-    prevLaunchAuntieZ = -0.6;
+    prevLaunchAuntieX = KITCHEN_AUNTIE_START_X;
+    prevLaunchAuntieZ = KITCHEN_AUNTIE_START_Z;
     resetSecondaryMotionSprings();
     const lobbyCam = getKitchenLobbyCamera(camera.aspect < 0.85);
     camera.position.set(lobbyCam.pos.x, lobbyCam.pos.y, lobbyCam.pos.z);
@@ -2523,10 +2525,6 @@ export function mountBunaWorld(
       }
     } else if (gameState === 'launching') {
       launchElapsed += dt;
-      const sample = evaluateLaunchTimeline(launchElapsed, {
-        isNarrow: camera.aspect < 0.85,
-        baseSpeed: BASE_SPEED,
-      });
 
       // Fire synchronized 2.0s heist-chase audio & physical impulses strictly once per launch
       if (!launchRecoilTugFired && launchElapsed >= 0.04) {
@@ -2543,7 +2541,7 @@ export function mountBunaWorld(
       }
       if (!launchDoorFired && launchElapsed >= LAUNCH_AUDIO_CUE_TIMES.doorBurst) {
         launchDoorFired = true;
-        kitchenStage.impulseDoorOpen(10.6);
+        kitchenStage.impulseDoorOpen(13.8);
         camShakeSpring.velocity += 2.6; // subtle camera impact micro-shake on door burst
         audioManager.playDoorBurstThud();
         audioManager.playStreetAmbienceSwell();
@@ -2557,18 +2555,29 @@ export function mountBunaWorld(
         launchWhooshFired = true;
         audioManager.playCameraWhoosh();
       }
+
+      // Advance door hinge physics & heist props BEFORE sampling cleared character paths
+      kitchenStage.group.visible = true;
+      kitchenStage.update(dt, elapsedTime);
+
+      const sample = evaluateLaunchTimeline(launchElapsed, {
+        isNarrow: camera.aspect < 0.85,
+        baseSpeed: BASE_SPEED,
+        doorAngleRad: kitchenStage.doorPhysics.angleRad,
+      });
+
       while (
         launchStepCursor < LAUNCH_STEP_MARKS_SEC.length &&
         launchElapsed >= LAUNCH_STEP_MARKS_SEC[launchStepCursor]
       ) {
         const mark = LAUNCH_STEP_MARKS_SEC[launchStepCursor];
         const side: -1 | 1 = launchStepCursor % 2 === 0 ? -1 : 1;
-        if (mark < 0.92) {
+        if (mark < 0.78) {
           audioManager.playTileFootstep(side);
         } else {
           audioManager.playAsphaltFootstep(side);
         }
-        if (mark >= 0.92 && mark <= 1.42) {
+        if (mark >= 0.78 && mark <= 1.42) {
           kitchenStage.emitGardenFootDust(sample.runnerPos.x, sample.runnerPos.z);
         }
         launchStepCursor += 1;
@@ -2582,14 +2591,12 @@ export function mountBunaWorld(
         launchAuntieStepCursor += 1;
       }
 
-      // Physics-driven door burst, dust/steam threshold puff, tile sheen & lighting cross-fade
-      kitchenStage.group.visible = true;
+      // Threshold dust/steam puff, floor sheen, & warm-kitchen -> night-street lighting cross-fade
       if (!launchDustFired && sample.doorBurstActive) {
         launchDustFired = true;
         kitchenStage.emitDoorBurst();
       }
       kitchenStage.setMotionSheen(sample.runnerPos.x, sample.runnerPos.z, sample.runnerSpeed);
-      kitchenStage.update(dt, elapsedTime);
       applyLightingBlend(sample.lightingBlend);
       kitchenStage.setGardenLightFactor(1.0 + Math.sin(sample.lightingBlend * Math.PI) * 0.25);
 
@@ -2700,10 +2707,12 @@ export function mountBunaWorld(
       runnerRig.root.rotation.y = sample.runnerYaw;
       runnerRig.torso.rotation.x += sample.runnerForwardLean;
       if (sample.runnerArmPush > 0.01) {
+        // Left arm is on the +Z latch side when facing -X toward the doorway
         const push = sample.runnerArmPush;
-        runnerRig.rightArm.rotation.x += (-1.52 - runnerRig.rightArm.rotation.x) * push;
-        runnerRig.rightElbow.rotation.x += (-0.32 - runnerRig.rightElbow.rotation.x) * push;
-        runnerRig.leftArm.rotation.x += (-0.95 - runnerRig.leftArm.rotation.x) * (push * 0.55);
+        runnerRig.leftArm.rotation.x += (-1.58 - runnerRig.leftArm.rotation.x) * push;
+        runnerRig.leftArm.rotation.z += (-0.18 - runnerRig.leftArm.rotation.z) * push;
+        runnerRig.leftElbow.rotation.x += (-0.28 - runnerRig.leftElbow.rotation.x) * push;
+        runnerRig.rightArm.rotation.x += (-0.85 - runnerRig.rightArm.rotation.x) * (push * 0.45);
       }
 
       // Auntie bursts in from the back-right archway brandishing her wooden mamaseya with swing inertia!
