@@ -2,6 +2,9 @@ import * as THREE from 'three';
 import { RoomEnvironment } from 'three/examples/jsm/environments/RoomEnvironment.js';
 import { audioManager } from './audio';
 import {
+  AUNTIE_FULL_STRIDE_METERS,
+  createScalarSpring,
+  createVec3Spring,
   evaluateLaunchTimeline,
   GAMEPLAY_CAMERA_FOV,
   GAMEPLAY_CAMERA_LOOK,
@@ -15,10 +18,17 @@ import {
   KITCHEN_RUNNER_START_Y,
   KITCHEN_RUNNER_START_Z,
   LAUNCH_AUDIO_CUE_TIMES,
+  LAUNCH_AUNTIE_STEP_MARKS_SEC,
   LAUNCH_STEP_MARKS_SEC,
+  resetScalarSpring,
+  resetVec3Spring,
+  RUNNER_FULL_STRIDE_METERS,
+  stepScalarSpring,
+  stepVec3Spring,
 } from './cutscene';
 import { createAddisKitchenStage } from './kitchen';
 import {
+  animateArticulatedHand,
   animateChasingAuntieRig,
   animateRunnerRig,
   applySiniMeshMultiplier,
@@ -1258,11 +1268,48 @@ export function mountBunaWorld(
   let launchBeanSpillFired = false;
   let launchWhooshFired = false;
   let launchDustFired = false;
+  let launchRecoilTugFired = false;
   let launchStepCursor = 0;
+  let launchAuntieStepCursor = 0;
   let prevLaunchScrollOffset = 0;
+  let prevLaunchRunnerX = KITCHEN_RUNNER_START_X;
+  let prevLaunchRunnerZ = KITCHEN_RUNNER_START_Z;
+  let prevLaunchAuntieX = 4.37;
+  let prevLaunchAuntieZ = -0.6;
   let lastLaunchNotifyMs = 0;
   let heistScoopClock = 0;
   let heistTearLevel = 0.35;
+
+  // Pre-allocated Zero-GC secondary motion & critically-damped camera springs
+  const camPosSpring = createVec3Spring(camera.position.x, camera.position.y, camera.position.z);
+  const camLookSpring = createVec3Spring(_camLook.x, _camLook.y, _camLook.z);
+  const camRollSpring = createScalarSpring(0);
+  const camFovSpring = createScalarSpring(camera.fov);
+  const camShakeSpring = createScalarSpring(0);
+  const pouchSwayXSpring = createScalarSpring(0);
+  const pouchSwayZSpring = createScalarSpring(0);
+  const pouchBounceSpring = createScalarSpring(0);
+  const clothLagXSpring = createScalarSpring(0);
+  const clothLagZSpring = createScalarSpring(0);
+  const hairLagXSpring = createScalarSpring(0);
+  const mamaseyaPitchSpring = createScalarSpring(0);
+  const mamaseyaRollSpring = createScalarSpring(0);
+
+  function resetSecondaryMotionSprings() {
+    resetScalarSpring(camRollSpring, 0);
+    resetScalarSpring(camShakeSpring, 0);
+    resetScalarSpring(pouchSwayXSpring, 0);
+    resetScalarSpring(pouchSwayZSpring, 0);
+    resetScalarSpring(pouchBounceSpring, 0);
+    resetScalarSpring(clothLagXSpring, 0);
+    resetScalarSpring(clothLagZSpring, 0);
+    resetScalarSpring(hairLagXSpring, 0);
+    resetScalarSpring(mamaseyaPitchSpring, 0);
+    resetScalarSpring(mamaseyaRollSpring, 0);
+    stolenPouch.rotation.set(0, 0, 0);
+    stolenPouch.position.set(-0.2, -0.02, 0.06);
+  }
+
   let baseMultiplier = Math.max(1, initialMultiplier);
   let physics = createInitialRunnerPhysics();
   let distanceMeters = 0;
@@ -1287,6 +1334,7 @@ export function mountBunaWorld(
   let elapsedTime = 0;
   let runElapsedSeconds = 0;
   let runCycle = 0;
+  let auntieRunCycle = 0;
   let idleElapsed = 0;
   let currentEmote: IdleEmoteId | null = null;
   let emoteTimer = 0;
@@ -1641,6 +1689,7 @@ export function mountBunaWorld(
     gameOverEnterElapsed = 0;
     gameOverDoorCloseCueFired = false;
     hideReviveShockwave();
+    resetSecondaryMotionSprings();
   }
 
   function startRun() {
@@ -1659,6 +1708,9 @@ export function mountBunaWorld(
     camera.position.set(GAMEPLAY_CAMERA_POS.x, GAMEPLAY_CAMERA_POS.y, GAMEPLAY_CAMERA_POS.z);
     _camLook.set(GAMEPLAY_CAMERA_LOOK.x, GAMEPLAY_CAMERA_LOOK.y, GAMEPLAY_CAMERA_LOOK.z);
     camera.lookAt(_camLook);
+    resetVec3Spring(camPosSpring, GAMEPLAY_CAMERA_POS.x, GAMEPLAY_CAMERA_POS.y, GAMEPLAY_CAMERA_POS.z);
+    resetVec3Spring(camLookSpring, GAMEPLAY_CAMERA_LOOK.x, GAMEPLAY_CAMERA_LOOK.y, GAMEPLAY_CAMERA_LOOK.z);
+    resetScalarSpring(camFovSpring, GAMEPLAY_CAMERA_FOV);
 
     for (let i = 0; i < 7; i++) {
       spawnNextChunk();
@@ -1687,6 +1739,7 @@ export function mountBunaWorld(
     runnerRig.root.position.set(KITCHEN_RUNNER_START_X, KITCHEN_RUNNER_START_Y, KITCHEN_RUNNER_START_Z);
     runnerRig.root.rotation.y = KITCHEN_RUNNER_IDLE_YAW;
     runCycle = 0;
+    auntieRunCycle = 0;
     launchElapsed = 0;
     launchShoutFired = false;
     launchLatchFired = false;
@@ -1694,9 +1747,20 @@ export function mountBunaWorld(
     launchBeanSpillFired = false;
     launchWhooshFired = false;
     launchDustFired = false;
+    launchRecoilTugFired = false;
     launchStepCursor = 0;
+    launchAuntieStepCursor = 0;
     prevLaunchScrollOffset = 0;
+    prevLaunchRunnerX = KITCHEN_RUNNER_START_X;
+    prevLaunchRunnerZ = KITCHEN_RUNNER_START_Z;
+    prevLaunchAuntieX = 4.37;
+    prevLaunchAuntieZ = -0.6;
     lastLaunchNotifyMs = 0;
+
+    resetVec3Spring(camPosSpring, camera.position.x, camera.position.y, camera.position.z);
+    resetVec3Spring(camLookSpring, _camLook.x, _camLook.y, _camLook.z);
+    resetScalarSpring(camFovSpring, camera.fov);
+    resetSecondaryMotionSprings();
 
     const initialSample = evaluateLaunchTimeline(0, {
       isNarrow: camera.aspect < 0.85,
@@ -1720,6 +1784,7 @@ export function mountBunaWorld(
     kitchenStage.group.visible = false;
     stolenPouch.visible = false;
     applyLightingBlend(1);
+    resetSecondaryMotionSprings();
 
     // Clear runway slightly further ahead on hand-off so no instant unavoidable collision occurs
     resetSegmentPositions();
@@ -1752,6 +1817,9 @@ export function mountBunaWorld(
       prevCameraFov = GAMEPLAY_CAMERA_FOV;
     }
     camera.lookAt(_camLook);
+    resetVec3Spring(camPosSpring, GAMEPLAY_CAMERA_POS.x, GAMEPLAY_CAMERA_POS.y, GAMEPLAY_CAMERA_POS.z);
+    resetVec3Spring(camLookSpring, GAMEPLAY_CAMERA_LOOK.x, GAMEPLAY_CAMERA_LOOK.y, GAMEPLAY_CAMERA_LOOK.z);
+    resetScalarSpring(camFovSpring, GAMEPLAY_CAMERA_FOV);
 
     callbacks.onLaunchProgress?.(null);
     audioManager.playMusic();
@@ -1913,8 +1981,15 @@ export function mountBunaWorld(
     launchBeanSpillFired = false;
     launchWhooshFired = false;
     launchDustFired = false;
+    launchRecoilTugFired = false;
     launchStepCursor = 0;
+    launchAuntieStepCursor = 0;
     prevLaunchScrollOffset = 0;
+    prevLaunchRunnerX = KITCHEN_RUNNER_START_X;
+    prevLaunchRunnerZ = KITCHEN_RUNNER_START_Z;
+    prevLaunchAuntieX = 4.37;
+    prevLaunchAuntieZ = -0.6;
+    resetSecondaryMotionSprings();
     const lobbyCam = getKitchenLobbyCamera(camera.aspect < 0.85);
     camera.position.set(lobbyCam.pos.x, lobbyCam.pos.y, lobbyCam.pos.z);
     _camLook.set(lobbyCam.look.x, lobbyCam.look.y, lobbyCam.look.z);
@@ -1924,6 +1999,9 @@ export function mountBunaWorld(
       prevCameraFov = KITCHEN_LOBBY_FOV;
     }
     camera.lookAt(_camLook);
+    resetVec3Spring(camPosSpring, lobbyCam.pos.x, lobbyCam.pos.y, lobbyCam.pos.z);
+    resetVec3Spring(camLookSpring, lobbyCam.look.x, lobbyCam.look.y, lobbyCam.look.z);
+    resetScalarSpring(camFovSpring, KITCHEN_LOBBY_FOV);
     callbacks.onLaunchProgress?.(null);
     audioManager.pauseMusic();
     setState('title');
@@ -1998,6 +2076,10 @@ export function mountBunaWorld(
     currentEmote = pickNextFlirtyEmote(currentEmote);
     emoteTimer = 3.2;
     idleElapsed = wardrobeMode ? 2.8 : IDLE_EMOTE_THRESHOLD_SEC;
+    if (!wardrobeMode) {
+      kitchenStage.tugHeroJonya(-1.8);
+      pouchBounceSpring.velocity += 2.8;
+    }
     emitParticles(runnerRig.root.position.x, 2.02, runnerRig.root.position.z - 0.05, 0xf43f5e, 10);
     audioManager.playEmoteCue();
   }
@@ -2340,37 +2422,60 @@ export function mountBunaWorld(
           });
 
           if (!currentEmote && !wardrobeMode) {
-            // Active mischievous coffee-bean heist loop beside the hero jonya!
+            // Mischievous bean-stealing heist loop with natural weight transfer, breathing, & finger articulation
             runnerRig.root.rotation.y = KITCHEN_RUNNER_IDLE_YAW;
             const cycle = elapsedTime * 2.05;
             const scoopWave = Math.sin(cycle);
-            const crouch = 0.08 + Math.max(0, scoopWave) * 0.055;
-            runnerRig.hips.position.y = 0.938 - crouch;
-            runnerRig.hips.position.x = 0.04;
-            runnerRig.torso.rotation.x = 0.24 + Math.max(0, scoopWave) * 0.14;
-            runnerRig.torso.rotation.y = -0.18 + scoopWave * 0.16;
+            const scoopPos = Math.max(0, scoopWave);
+            const returnPos = Math.max(0, -scoopWave);
+            const breath = Math.sin(elapsedTime * 3.1);
+            const weightSway = Math.sin(cycle * 0.5) * 0.032;
+            const crouch = 0.075 + scoopPos * 0.055;
 
-            // Right arm reaches into hero jonya tear, scoops beans, sweeps toward hip pouch
+            runnerRig.hips.position.y = 0.938 - crouch + breath * 0.008;
+            runnerRig.hips.position.x = 0.038 + weightSway;
+            runnerRig.hips.rotation.z = -weightSway * 1.1;
+            runnerRig.torso.rotation.x = 0.24 + scoopPos * 0.14 + breath * 0.025;
+            runnerRig.torso.rotation.y = -0.18 + scoopWave * 0.16;
+            runnerRig.leftClavicle.position.y = 0.29 - 0.014;
+            runnerRig.rightClavicle.position.y = 0.29 - 0.012 + scoopPos * 0.014;
+
+            // Right arm reaches into hero jonya tear, scoops beans with wrist flex + finger curl, sweeps into pouch
             runnerRig.rightArm.rotation.x = -0.92 - scoopWave * 0.34;
-            runnerRig.rightArm.rotation.z = 0.28 + Math.max(0, -scoopWave) * 0.22;
-            runnerRig.rightElbow.rotation.x = -0.68 - Math.max(0, -scoopWave) * 0.42;
-            // Left arm clutches the stolen cloth bean pouch eagerly
-            runnerRig.leftArm.rotation.x = -0.45;
+            runnerRig.rightArm.rotation.z = 0.28 + returnPos * 0.22;
+            runnerRig.rightElbow.rotation.x = -0.68 - returnPos * 0.42;
+            runnerRig.rightWrist.rotation.x = 0.18 - scoopWave * 0.26;
+            runnerRig.rightWrist.rotation.z = returnPos * 0.18;
+            const pinchCurl = scoopPos > 0.2 ? 1.08 : 0.28 + returnPos * 0.45;
+            const fingerSplay = scoopPos > 0.2 ? 0.86 : 1.18;
+            animateArticulatedHand(runnerRig.rightHand, pinchCurl, fingerSplay);
+
+            // Left arm cradles & holds the stolen cloth bean pouch open cleanly
+            runnerRig.leftArm.rotation.x = -0.45 - returnPos * 0.08;
             runnerRig.leftArm.rotation.z = -0.22;
             runnerRig.leftElbow.rotation.x = -0.82;
+            runnerRig.leftWrist.rotation.x = 0.12;
+            animateArticulatedHand(runnerRig.leftHand, 0.78, 0.94);
 
-            // Nervous glances toward the back-right archway where Auntie will burst in!
+            // Micro nervous head glances toward the back-right archway where Auntie enters
             const glancePhase = Math.sin(elapsedTime * 0.95);
-            const archwayGlance = glancePhase > 0.45 ? (glancePhase - 0.45) * 0.95 : 0;
+            const archwayGlance = glancePhase > 0.4 ? (glancePhase - 0.4) * 1.05 : 0;
             runnerRig.head.rotation.y = 0.12 + archwayGlance;
-            runnerRig.head.rotation.x = -0.06 + Math.max(0, scoopWave) * 0.1;
+            runnerRig.head.rotation.x = -0.06 + scoopPos * 0.1 + breath * 0.03;
 
-            // Periodically emit roasted coffee beans pouring from the ripped jonya into runner's pouch
+            // Subtle pouch bounce & sway synchronized to beans landing inside
+            const pouchBounce = stepScalarSpring(pouchBounceSpring, 0, 14, 0.52, dt);
+            stolenPouch.rotation.z = Math.sin(cycle) * 0.08;
+            stolenPouch.position.y = -0.02 - Math.abs(pouchBounce) * 0.018;
+
+            // Periodically emit roasted coffee beans pouring from the ripped jonya into runner's pouch + burlap tug
             heistScoopClock += dt;
             if (heistScoopClock >= 0.48) {
               heistScoopClock = 0;
               heistTearLevel = Math.min(1, heistTearLevel + 0.04);
               kitchenStage.setJonyaTearProgress(heistTearLevel);
+              kitchenStage.tugHeroJonya(2.4);
+              pouchBounceSpring.velocity += 2.0;
               stolenPouch.getWorldPosition(_pouchWorldPos);
               kitchenStage.emitHeistScoopBean(_pouchWorldPos.x, _pouchWorldPos.y + 0.06, _pouchWorldPos.z);
             }
@@ -2412,6 +2517,9 @@ export function mountBunaWorld(
         camera.position.lerp(_camTargetPos, 1 - Math.exp(-3.5 * dt));
         _camLook.lerp(_camTargetLook, 1 - Math.exp(-3.5 * dt));
         camera.lookAt(_camLook);
+        resetVec3Spring(camPosSpring, camera.position.x, camera.position.y, camera.position.z);
+        resetVec3Spring(camLookSpring, _camLook.x, _camLook.y, _camLook.z);
+        resetScalarSpring(camFovSpring, camera.fov);
       }
     } else if (gameState === 'launching') {
       launchElapsed += dt;
@@ -2420,7 +2528,11 @@ export function mountBunaWorld(
         baseSpeed: BASE_SPEED,
       });
 
-      // Fire synchronized 2.0s heist-chase audio cues exactly once per launch
+      // Fire synchronized 2.0s heist-chase audio & physical impulses strictly once per launch
+      if (!launchRecoilTugFired && launchElapsed >= 0.04) {
+        launchRecoilTugFired = true;
+        kitchenStage.tugHeroJonya(4.8);
+      }
       if (!launchShoutFired && launchElapsed >= LAUNCH_AUDIO_CUE_TIMES.auntieShout) {
         launchShoutFired = true;
         audioManager.playAuntieShout();
@@ -2431,7 +2543,8 @@ export function mountBunaWorld(
       }
       if (!launchDoorFired && launchElapsed >= LAUNCH_AUDIO_CUE_TIMES.doorBurst) {
         launchDoorFired = true;
-        kitchenStage.impulseDoorOpen(9.8);
+        kitchenStage.impulseDoorOpen(10.6);
+        camShakeSpring.velocity += 2.6; // subtle camera impact micro-shake on door burst
         audioManager.playDoorBurstThud();
         audioManager.playStreetAmbienceSwell();
       }
@@ -2455,15 +2568,27 @@ export function mountBunaWorld(
         } else {
           audioManager.playAsphaltFootstep(side);
         }
+        if (mark >= 0.92 && mark <= 1.42) {
+          kitchenStage.emitGardenFootDust(sample.runnerPos.x, sample.runnerPos.z);
+        }
         launchStepCursor += 1;
       }
+      while (
+        launchAuntieStepCursor < LAUNCH_AUNTIE_STEP_MARKS_SEC.length &&
+        launchElapsed >= LAUNCH_AUNTIE_STEP_MARKS_SEC[launchAuntieStepCursor]
+      ) {
+        const side: -1 | 1 = launchAuntieStepCursor % 2 === 0 ? -1 : 1;
+        audioManager.playAuntieHeavyStep(side);
+        launchAuntieStepCursor += 1;
+      }
 
-      // Physics-driven door burst, dust/steam threshold puff, & smooth lighting cross-fade
+      // Physics-driven door burst, dust/steam threshold puff, tile sheen & lighting cross-fade
       kitchenStage.group.visible = true;
       if (!launchDustFired && sample.doorBurstActive) {
         launchDustFired = true;
         kitchenStage.emitDoorBurst();
       }
+      kitchenStage.setMotionSheen(sample.runnerPos.x, sample.runnerPos.z, sample.runnerSpeed);
       kitchenStage.update(dt, elapsedTime);
       applyLightingBlend(sample.lightingBlend);
       kitchenStage.setGardenLightFactor(1.0 + Math.sin(sample.lightingBlend * Math.PI) * 0.25);
@@ -2485,9 +2610,70 @@ export function mountBunaWorld(
       }
       stepOuterTraffic(dt, deltaScroll);
 
-      // Runner panic reaction, door slam, 2m moonlit garden dash & crisp right turn into lane 0
-      runCycle += sample.runnerStrideSpeed * dt;
+      // Displacement-locked stride coupling -> zero foot-sliding across pivot, tile & garden
+      const rDx = sample.runnerPos.x - prevLaunchRunnerX;
+      const rDz = sample.runnerPos.z - prevLaunchRunnerZ;
+      prevLaunchRunnerX = sample.runnerPos.x;
+      prevLaunchRunnerZ = sample.runnerPos.z;
+      const runnerDisp = Math.hypot(rDx, rDz) + Math.max(0, deltaScroll);
+      if (sample.runnerRunBlend > 0.08 && runnerDisp > 0.0005) {
+        runCycle += (runnerDisp / RUNNER_FULL_STRIDE_METERS) * Math.PI * 2;
+      }
+
+      const aDx = sample.auntiePos.x - prevLaunchAuntieX;
+      const aDz = sample.auntiePos.z - prevLaunchAuntieZ;
+      prevLaunchAuntieX = sample.auntiePos.x;
+      prevLaunchAuntieZ = sample.auntiePos.z;
+      const auntieDisp = Math.hypot(aDx, aDz) + Math.max(0, deltaScroll * 0.5);
+      if (auntieDisp > 0.0005) {
+        auntieRunCycle += (auntieDisp / AUNTIE_FULL_STRIDE_METERS) * Math.PI * 2;
+      }
+
+      // Secondary spring motion on cloth, hair, bean pouch & Auntie's wooden mamaseya
+      const speedRatio = Math.min(1.4, sample.runnerSpeed / BASE_SPEED);
+      const clothLagX = stepScalarSpring(clothLagXSpring, speedRatio * 0.24, 15.0, 0.58, dt);
+      const clothLagZ = stepScalarSpring(clothLagZSpring, -sample.runnerCentrifugalBank * 0.9, 16.0, 0.58, dt);
+      const hairLagX = stepScalarSpring(hairLagXSpring, speedRatio * 0.16, 17.5, 0.54, dt);
+      const pouchSwayX = stepScalarSpring(
+        pouchSwayXSpring,
+        -sample.runnerForwardLean * 0.7 - speedRatio * 0.28,
+        14.5,
+        0.52,
+        dt,
+      );
+      const pouchSwayZ = stepScalarSpring(
+        pouchSwayZSpring,
+        -sample.runnerCentrifugalBank * 1.1,
+        14.5,
+        0.52,
+        dt,
+      );
+      const pouchBounce = stepScalarSpring(
+        pouchBounceSpring,
+        Math.sin(runCycle * 2) * 0.03 * sample.runnerRunBlend,
+        18.0,
+        0.55,
+        dt,
+      );
+      const mamaseyaPitch = stepScalarSpring(
+        mamaseyaPitchSpring,
+        -sample.auntieLungeLean * 0.65 + sample.auntieMamaseyaRaise * 0.14,
+        15.0,
+        0.48,
+        dt,
+      );
+      const mamaseyaRoll = stepScalarSpring(
+        mamaseyaRollSpring,
+        sample.runnerCentrifugalBank * 0.45,
+        15.0,
+        0.52,
+        dt,
+      );
+
       stolenPouch.visible = sample.runnerCarryingPouch;
+      stolenPouch.rotation.set(pouchSwayX, 0, pouchSwayZ);
+      stolenPouch.position.y = -0.02 + pouchBounce;
+
       runnerRig.root.visible = true;
       runnerRig.root.position.set(sample.runnerPos.x, sample.runnerPos.y, sample.runnerPos.z);
 
@@ -2501,6 +2687,12 @@ export function mountBunaWorld(
         collisionElapsed: 0,
         introProgress: 0,
         fearAmount: sample.runnerFearAmount,
+        recoilSquash: sample.runnerRecoilSquash,
+        shoulderRaise: sample.runnerShoulderRaise,
+        centrifugalBank: sample.runnerCentrifugalBank,
+        hairLagX,
+        clothLagX,
+        clothLagZ,
         hasShield: false,
         hasNitro: false,
       });
@@ -2514,12 +2706,17 @@ export function mountBunaWorld(
         runnerRig.leftArm.rotation.x += (-0.95 - runnerRig.leftArm.rotation.x) * (push * 0.55);
       }
 
-      // Auntie bursts in from the back-right archway brandishing her wooden mamaseya!
+      // Auntie bursts in from the back-right archway brandishing her wooden mamaseya with swing inertia!
       auntieRig.root.visible = sample.auntieVisible;
       if (sample.auntieVisible) {
         auntieRig.root.position.set(sample.auntiePos.x, sample.auntiePos.y, sample.auntiePos.z);
-        animateChasingAuntieRig(auntieRig, elapsedTime, runCycle * 1.08, true, {
+        animateChasingAuntieRig(auntieRig, elapsedTime, auntieRunCycle, true, {
           isSurging: true,
+          lungeLean: sample.auntieLungeLean,
+          mamaseyaPitchLag: mamaseyaPitch,
+          mamaseyaRollLag: mamaseyaRoll,
+          clothLagX: clothLagX * 0.75,
+          clothLagZ: clothLagZ * 0.6,
         });
         auntieRig.root.rotation.y = sample.auntieYaw;
         if (sample.auntieMamaseyaRaise > 0.01) {
@@ -2527,20 +2724,49 @@ export function mountBunaWorld(
           auntieRig.rightArm.rotation.x = -1.65 - raise * 0.65 + Math.sin(elapsedTime * 22) * 0.25;
           auntieRig.rightArm.rotation.z = 0.26;
           auntieRig.rightElbow.rotation.x = -0.35;
+          auntieRig.rightWrist.rotation.x += mamaseyaPitch * 0.65;
+          auntieRig.rightWrist.rotation.z += mamaseyaRoll * 0.65;
         }
       }
 
-      // Single unbroken camera spline + dynamic FOV kick + subtle Dutch roll tilt settling to exact 0°
-      if (Math.abs(sample.cameraFov - camera.fov) > 0.01) {
-        camera.fov = sample.cameraFov;
+      // Critically-damped camera spring tracking + velocity FOV widen + ~5° bank settling to 0°
+      const camOmega = sample.elapsed > 1.8 ? 24 : 17.5;
+      stepVec3Spring(
+        camPosSpring,
+        sample.cameraPos.x,
+        sample.cameraPos.y,
+        sample.cameraPos.z,
+        camOmega,
+        1.0,
+        dt,
+      );
+      stepVec3Spring(
+        camLookSpring,
+        sample.cameraLook.x,
+        sample.cameraLook.y,
+        sample.cameraLook.z,
+        camOmega + 1.5,
+        1.0,
+        dt,
+      );
+      const dampedRoll = stepScalarSpring(camRollSpring, sample.cameraRollRad, 18.0, 0.96, dt);
+      const dampedFov = stepScalarSpring(camFovSpring, sample.cameraFov, 15.0, 0.98, dt);
+      const doorShake = stepScalarSpring(camShakeSpring, 0, 28.0, 0.38, dt);
+
+      if (Math.abs(dampedFov - camera.fov) > 0.01) {
+        camera.fov = dampedFov;
         camera.updateProjectionMatrix();
         prevCameraFov = camera.fov;
       }
-      camera.position.set(sample.cameraPos.x, sample.cameraPos.y, sample.cameraPos.z);
-      _camLook.set(sample.cameraLook.x, sample.cameraLook.y, sample.cameraLook.z);
+      camera.position.set(
+        camPosSpring.x + doorShake * 0.025,
+        camPosSpring.y + doorShake * 0.045,
+        camPosSpring.z,
+      );
+      _camLook.set(camLookSpring.x, camLookSpring.y + doorShake * 0.018, camLookSpring.z);
       camera.lookAt(_camLook);
-      if (Math.abs(sample.cameraRollRad) > 0.0001) {
-        camera.rotateZ(sample.cameraRollRad);
+      if (Math.abs(dampedRoll) > 0.0001) {
+        camera.rotateZ(dampedRoll);
       }
 
       // Push lobby UI exit, comic "!" shout pop, & exact 0.5s HUD fade-in progress

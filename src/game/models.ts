@@ -148,7 +148,7 @@ function createArticulatedHand(
   return { fingers, thumbBase, thumbTip, side, holdsPaddle };
 }
 
-function animateArticulatedHand(
+export function animateArticulatedHand(
   hand: ArticulatedHandRig,
   curlNorm: number, // 0 = relaxed semi-open, 1 = athletic sprint curl, >1 = snug tool grip
   splayFactor = 1,
@@ -1833,6 +1833,13 @@ export interface RunnerAnimInput {
   dragActive?: boolean; // true while actively scraping backward along the road
   dragPitchX?: number; // optional hip tilt override so collar locks to Auntie's fist
   fearAmount?: number; // 0..1 wide-eyed frightened reaction beat when caught by Auntie
+  recoilSquash?: number; // 0..1 anticipation squash/lean-back on catch recoil
+  shoulderRaise?: number; // 0..1 panic shrug raising clavicles & arms
+  centrifugalBank?: number; // additive turn banking lean-in (rad)
+  hairLagX?: number;
+  hairLagZ?: number;
+  clothLagX?: number;
+  clothLagZ?: number;
 }
 
 function animateAbebeFace(rig: RunnerRig, input: RunnerAnimInput) {
@@ -2372,22 +2379,54 @@ export function animateRunnerRig(rig: RunnerRig, input: RunnerAnimInput) {
   // Note: Runner faces -Z (away from camera into the street)
   rig.root.rotation.y = Math.PI;
 
+  const applySecondaryOffsets = () => {
+    const sq = input.recoilSquash ?? 0;
+    const shrug = input.shoulderRaise ?? 0;
+    const hLagX = input.hairLagX ?? 0;
+    const hLagZ = input.hairLagZ ?? 0;
+    const cLagX = input.clothLagX ?? 0;
+    const cLagZ = input.clothLagZ ?? 0;
+
+    if (sq > 0.005) {
+      rig.root.scale.set(1 + sq * 0.075, 1 - sq * 0.11, 1 + sq * 0.065);
+    }
+    if (shrug > 0.005) {
+      rig.leftClavicle.position.y += shrug * 0.036;
+      rig.rightClavicle.position.y += shrug * 0.036;
+      rig.leftClavicle.rotation.z += -shrug * 0.12;
+      rig.rightClavicle.rotation.z += shrug * 0.12;
+    }
+    if (rig.hairBouncePivot && (hLagX !== 0 || hLagZ !== 0)) {
+      rig.hairBouncePivot.rotation.x += hLagX;
+      rig.hairBouncePivot.rotation.z += hLagZ;
+    }
+    if (rig.netelaTailPivot && (cLagX !== 0 || cLagZ !== 0)) {
+      rig.netelaTailPivot.rotation.x += cLagX;
+      rig.netelaTailPivot.rotation.z += cLagZ;
+    }
+    if (rig.tunicSkirtPivot && (cLagX !== 0 || cLagZ !== 0)) {
+      rig.tunicSkirtPivot.rotation.x += cLagX * 0.6;
+      rig.tunicSkirtPivot.rotation.z += cLagZ * 0.55;
+    }
+  };
+
   if (mode === 'idle') {
     // On Title Screen, face slightly toward the camera with relaxed grounded standing pose
     rig.root.rotation.y = 0.28;
-    rig.hips.position.y = 0.938 + Math.sin(time * 2.4) * 0.012;
+    rig.hips.position.y = 0.938 + Math.sin(time * 2.4) * 0.012 - (input.recoilSquash ?? 0) * 0.08;
     rig.torso.rotation.x = Math.sin(time * 2.4) * 0.03;
-    rig.leftArm.rotation.z = -0.14;
-    rig.rightArm.rotation.z = 0.14;
-    rig.leftElbow.rotation.x = -0.18;
-    rig.rightElbow.rotation.x = -0.18;
+    rig.leftArm.rotation.z = -0.14 - (input.shoulderRaise ?? 0) * 0.18;
+    rig.rightArm.rotation.z = 0.14 + (input.shoulderRaise ?? 0) * 0.18;
+    rig.leftElbow.rotation.x = -0.18 - (input.shoulderRaise ?? 0) * 0.65;
+    rig.rightElbow.rotation.x = -0.18 - (input.shoulderRaise ?? 0) * 0.65;
     rig.head.rotation.y = Math.sin(time * 1.1) * 0.16;
-    animateArticulatedHand(rig.leftHand, 0.35 + Math.sin(time * 2.4) * 0.05, 1.05);
-    animateArticulatedHand(rig.rightHand, 0.35 - Math.sin(time * 2.4) * 0.05, 1.05);
+    animateArticulatedHand(rig.leftHand, 0.35 + Math.sin(time * 2.4) * 0.05, 1.05 + (input.fearAmount ?? 0) * 0.32);
+    animateArticulatedHand(rig.rightHand, 0.35 - Math.sin(time * 2.4) * 0.05, 1.05 + (input.fearAmount ?? 0) * 0.32);
     animateArticulatedLeg(rig.leftLegRig, -1, -0.04, 0.08, -0.04, 0, 0.15, 0, 0);
     animateArticulatedLeg(rig.rightLegRig, 1, -0.04, 0.08, -0.04, 0, 0.15, 0, 0);
     updateFootShadowDisc(rig.leftFootShadow, rig.leftLegRig, -1, rig.hips.position.y, runnerY, -0.04, 0.08, -0.04);
     updateFootShadowDisc(rig.rightFootShadow, rig.rightLegRig, 1, rig.hips.position.y, runnerY, -0.04, 0.08, -0.04);
+    applySecondaryOffsets();
     return;
   }
 
@@ -2498,9 +2537,9 @@ export function animateRunnerRig(rig: RunnerRig, input: RunnerAnimInput) {
     return;
   }
 
-  // Compute whole-body lateral lane dodge bank (15-30 deg roll into target lane + 2-5 deg landing snap-back wobble)
-  let bankAngle = 0;
-  let bankStrength = 0;
+  // Compute whole-body lateral lane dodge bank (15-30 deg roll into target lane + 2-5 deg landing snap-back wobble + optional turn banking)
+  let bankAngle = input.centrifugalBank ?? 0;
+  let bankStrength = Math.min(1, Math.abs(bankAngle) / 0.35);
   if (dodgeDir !== 0 && dodgeProgress > 0 && dodgeProgress < 1) {
     bankStrength = Math.sin(Math.min(1, dodgeProgress) * Math.PI * 0.78);
     bankAngle = dodgeDir * 0.44 * bankStrength; // ~25 deg peak bank into target lane (local +Z -> world +X)
@@ -2509,7 +2548,7 @@ export function animateRunnerRig(rig: RunnerRig, input: RunnerAnimInput) {
     bankAngle = -dodgeDir * 0.085 * Math.sin((1 - dodgeSettle) * Math.PI) * dodgeSettle;
     bankStrength = dodgeSettle * 0.28;
   } else if (Math.abs(laneVelocity) > 0.25) {
-    bankAngle = THREE.MathUtils.clamp(laneVelocity * 0.025, -0.35, 0.35);
+    bankAngle += THREE.MathUtils.clamp(laneVelocity * 0.025, -0.35, 0.35);
     bankStrength = Math.min(1, Math.abs(bankAngle) / 0.35);
   }
 
@@ -3195,6 +3234,7 @@ export function animateRunnerRig(rig: RunnerRig, input: RunnerAnimInput) {
     rig.hairBouncePivot.rotation.x = clothBounce * 0.45 + stumbleWeight * 0.3;
     rig.hairBouncePivot.scale.y = 1 - clothBounce * 0.35;
   }
+  applySecondaryOffsets();
 }
 
 // --- Collectibles ---
@@ -6339,6 +6379,11 @@ export interface AuntieAnimInput {
   dragging?: boolean;
   dragActive?: boolean;
   dragCycle?: number;
+  lungeLean?: number;
+  mamaseyaPitchLag?: number;
+  mamaseyaRollLag?: number;
+  clothLagX?: number;
+  clothLagZ?: number;
 }
 
 export interface ChasingAuntieRig {
@@ -7464,7 +7509,8 @@ export function animateChasingAuntieRig(
   rig.hips.position.y = pelvisY;
   rig.hips.rotation.y = pelvisYaw;
   rig.hips.rotation.z = bankAngle;
-  rig.torso.rotation.x = (isSurging ? 0.3 : 0.22) + (pelvisY - 0.875) * 0.14 + landSquash * 0.24;
+  rig.torso.rotation.x =
+    (isSurging ? 0.3 : 0.22) + (pelvisY - 0.875) * 0.14 + landSquash * 0.24 + (extra?.lungeLean ?? 0);
   rig.thorax.rotation.y = thoraxCounterYaw;
   rig.thorax.rotation.z = -pelvisYaw * 0.16 + bankAngle * 0.22;
 
@@ -7537,7 +7583,7 @@ export function animateChasingAuntieRig(
   rig.leftWrist.rotation.x = 0.04 + leftFront * 0.08;
   animateArticulatedHand(rig.leftHand, leftFingerCurl, 1.0 - leftFront * 0.18);
 
-  // Right arm brandishes & pumps the wooden ማማሰያ paddle (wilder & higher when surging!)
+  // Right arm brandishes & pumps the wooden ማማሰያ paddle (wilder & higher when surging + delayed wrist inertia!)
   const rightArmCycle = sampleCyclicHermite(u, SPRINT_ARM_X);
   const rightElbowX = sampleCyclicHermite(u, SPRINT_ELBOW_X);
   const rightFront = Math.max(0, -rightArmCycle);
@@ -7548,19 +7594,24 @@ export function animateChasingAuntieRig(
   rig.rightArm.rotation.x = (isSurging ? -1.02 : -0.68) + rightArmCycle * (isSurging ? 0.44 : 0.36);
   rig.rightArm.rotation.z = 0.22 + rightFlare;
   rig.rightElbow.rotation.x = rightElbowX * (isSurging ? 0.56 : 0.72);
-  rig.rightWrist.rotation.x = 0.12 + Math.sin(time * (isSurging ? 18 : 12)) * (isSurging ? 0.2 : 0.1);
-  rig.rightWrist.rotation.z = 0.08;
+  rig.rightWrist.rotation.x =
+    0.12 +
+    Math.sin(time * (isSurging ? 18 : 12)) * (isSurging ? 0.2 : 0.1) +
+    (extra?.mamaseyaPitchLag ?? 0);
+  rig.rightWrist.rotation.z = 0.08 + (extra?.mamaseyaRollLag ?? 0);
   animateArticulatedHand(rig.rightHand, 1.02 + rightFingerCurl * 0.14, 0.85);
 
   // Snappy micro-delayed bounce & centrifugal dodge sway on Kemis skirt, Netela shawl drapes, and bun
   const clothBounce = sampleCyclicHermite(uLagCloth, SPRINT_PELVIS_Y) - 0.92;
+  const clothLagX = extra?.clothLagX ?? 0;
+  const clothLagZ = extra?.clothLagZ ?? 0;
   const maxKneeForward = Math.max(0, -rightHipX, -leftHipX);
-  rig.kemisSkirtPivot.rotation.x = -0.04 - maxKneeForward * 0.14 + clothBounce * 0.22 - landSquash * 0.18;
-  rig.kemisSkirtPivot.rotation.z = -bankAngle * 0.55;
-  rig.netelaBackPivot.rotation.x = (isSurging ? 0.34 : 0.2) + clothBounce * 1.15;
-  rig.netelaBackPivot.rotation.z = -bankAngle * 0.48;
-  rig.leftFrontPanelPivot.rotation.x = 0.12 + clothBounce * 1.0 + leftArmX * 0.12;
-  rig.rightFrontPanelPivot.rotation.x = 0.12 + clothBounce * 1.0 - rightFront * 0.12;
-  rig.lowBunPivot.rotation.x = clothBounce * 1.25;
-  rig.lowBunPivot.rotation.z = -bankAngle * 0.4;
+  rig.kemisSkirtPivot.rotation.x = -0.04 - maxKneeForward * 0.14 + clothBounce * 0.22 - landSquash * 0.18 + clothLagX * 0.7;
+  rig.kemisSkirtPivot.rotation.z = -bankAngle * 0.55 + clothLagZ * 0.65;
+  rig.netelaBackPivot.rotation.x = (isSurging ? 0.34 : 0.2) + clothBounce * 1.15 + clothLagX;
+  rig.netelaBackPivot.rotation.z = -bankAngle * 0.48 + clothLagZ;
+  rig.leftFrontPanelPivot.rotation.x = 0.12 + clothBounce * 1.0 + leftArmX * 0.12 + clothLagX * 0.85;
+  rig.rightFrontPanelPivot.rotation.x = 0.12 + clothBounce * 1.0 - rightFront * 0.12 + clothLagX * 0.85;
+  rig.lowBunPivot.rotation.x = clothBounce * 1.25 + clothLagX * 0.9;
+  rig.lowBunPivot.rotation.z = -bankAngle * 0.4 + clothLagZ * 0.7;
 }

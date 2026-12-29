@@ -780,6 +780,26 @@ class BunaAudioManager {
     }
   }
 
+  public playAuntieHeavyStep(side: -1 | 1) {
+    const ctx = this.ensureContext();
+    const out = this.createPannedNode(side * 0.16);
+    if (!ctx || !out) return;
+    const now = ctx.currentTime;
+
+    const osc = ctx.createOscillator();
+    const gain = ctx.createGain();
+    osc.type = 'sine';
+    osc.frequency.setValueAtTime(side < 0 ? 112 : 124, now);
+    osc.frequency.exponentialRampToValueAtTime(46, now + 0.095);
+    gain.gain.setValueAtTime(0.001, now);
+    gain.gain.linearRampToValueAtTime(0.24, now + 0.006);
+    gain.gain.exponentialRampToValueAtTime(0.001, now + 0.11);
+    osc.connect(gain);
+    gain.connect(out);
+    osc.start(now);
+    osc.stop(now + 0.12);
+  }
+
   // --- Original Soundtrack Slot (Section 10.3) ---
   public subscribeMusicStatus(cb: (status: MusicSlotStatus) => void) {
     this.onStatusChange = cb;

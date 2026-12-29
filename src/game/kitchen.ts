@@ -1,6 +1,7 @@
 import * as THREE from 'three';
 import {
   createDoorPhysicsState,
+  createScalarSpring,
   impulseDoorPhysics,
   KITCHEN_ARCHWAY_CENTER_Z,
   KITCHEN_ARCHWAY_HEIGHT,
@@ -12,9 +13,13 @@ import {
   KITCHEN_DOOR_WALL_X,
   KITCHEN_DOOR_WIDTH,
   KITCHEN_HERO_JONYA_POS,
+  KITCHEN_RUNNER_START_X,
+  KITCHEN_RUNNER_START_Z,
   resetDoorPhysicsState,
+  resetScalarSpring,
   setDoorCloseTarget,
   stepDoorPhysics,
+  stepScalarSpring,
   type DoorPhysicsState,
 } from './cutscene';
 import type { WorldTextures } from './textures';
@@ -28,7 +33,10 @@ export interface KitchenStage {
   setLightingFactor: (interiorWeight: number) => void;
   setGardenLightFactor: (gardenWeight: number) => void;
   setJonyaTearProgress: (progress: number) => void;
+  tugHeroJonya: (impulse?: number) => void;
+  setMotionSheen: (x: number, z: number, speed: number) => void;
   emitDoorBurst: () => void;
+  emitGardenFootDust: (x: number, z: number) => void;
   emitBeanSpill: (originX?: number, originY?: number, originZ?: number) => void;
   emitHeistScoopBean: (destX: number, destY: number, destZ: number) => void;
   resetHeistProps: () => void;
@@ -696,12 +704,41 @@ export function createAddisKitchenStage(
     }),
   );
 
-  // --- 1. Glossy Warm-Beige Tiled Floor ---
+  // --- 1. Glossy Warm-Beige Tiled Floor + Rapid-Motion Specular Sheen ---
   const floor = new THREE.Mesh(trackGeo(new THREE.PlaneGeometry(ROOM_WIDTH, ROOM_DEPTH)), floorMat);
   floor.rotation.x = -Math.PI / 2;
   floor.position.set(ROOM_CENTER_X, FLOOR_Y, ROOM_CENTER_Z);
   floor.receiveShadow = true;
   group.add(floor);
+
+  const sheenCanvas = document.createElement('canvas');
+  sheenCanvas.width = 128;
+  sheenCanvas.height = 128;
+  const shCtx = sheenCanvas.getContext('2d')!;
+  const shGrad = shCtx.createRadialGradient(64, 64, 4, 64, 64, 64);
+  shGrad.addColorStop(0.0, 'rgba(255, 232, 185, 0.55)');
+  shGrad.addColorStop(0.45, 'rgba(255, 214, 152, 0.22)');
+  shGrad.addColorStop(1.0, 'rgba(255, 200, 130, 0.0)');
+  shCtx.fillStyle = shGrad;
+  shCtx.fillRect(0, 0, 128, 128);
+  const sheenTex = new THREE.CanvasTexture(sheenCanvas);
+  sheenTex.colorSpace = THREE.SRGBColorSpace;
+  kTex.all.push(sheenTex);
+
+  const tileSheenMat = trackMat(
+    new THREE.MeshBasicMaterial({
+      map: sheenTex,
+      transparent: true,
+      opacity: 0,
+      blending: THREE.AdditiveBlending,
+      depthWrite: false,
+    }),
+  );
+  const tileSheenMesh = new THREE.Mesh(trackGeo(new THREE.PlaneGeometry(1.75, 1.35)), tileSheenMat);
+  tileSheenMesh.rotation.x = -Math.PI / 2;
+  tileSheenMesh.position.set(KITCHEN_RUNNER_START_X, FLOOR_Y + 0.003, KITCHEN_RUNNER_START_Z);
+  tileSheenMesh.visible = false;
+  group.add(tileSheenMesh);
 
   const backBaseboard = new THREE.Mesh(
     trackGeo(new THREE.BoxGeometry(ROOM_WIDTH, 0.12, 0.06)),
@@ -1624,6 +1661,7 @@ export function createAddisKitchenStage(
   }
 
   const doorPhysics = createDoorPhysicsState();
+  const jonyaSpring = createScalarSpring(0);
   let currentOpenFactor = 0;
 
   function setDoorAngle(angleRad: number, openFactor: number) {
@@ -1637,8 +1675,8 @@ export function createAddisKitchenStage(
     floorSpillMat.opacity = 0.65 * Math.max(0, 1 - currentOpenFactor * 1.4);
   }
 
-  function impulseDoorOpen(angularImpulse = 9.4) {
-    impulseDoorPhysics(doorPhysics, angularImpulse, KITCHEN_DOOR_OPEN_ANGLE_RAD, 46, 5.8);
+  function impulseDoorOpen(angularImpulse = 10.6) {
+    impulseDoorPhysics(doorPhysics, angularImpulse, KITCHEN_DOOR_OPEN_ANGLE_RAD, 52, 5.6, 0.035);
   }
 
   function startDoorClose(initialPush = -1.8) {
@@ -1666,6 +1704,22 @@ export function createAddisKitchenStage(
     moundGroup.scale.setScalar(0.4 + p * 0.75);
   }
 
+  function tugHeroJonya(impulse = 3.2) {
+    jonyaSpring.velocity += impulse;
+  }
+
+  function setMotionSheen(x: number, z: number, speed: number) {
+    const insideKitchen = x >= ROOM_LEFT_X - 0.15 && x <= ROOM_RIGHT_X && speed > 0.45;
+    if (!insideKitchen) {
+      tileSheenMesh.visible = false;
+      tileSheenMat.opacity = 0;
+      return;
+    }
+    tileSheenMesh.visible = true;
+    tileSheenMesh.position.set(x * 0.6 + 0.35, FLOOR_Y + 0.003, z * 0.75);
+    tileSheenMat.opacity = Math.min(0.42, (speed / 12) * 0.38);
+  }
+
   function emitDoorBurst() {
     for (let i = 0; i < dustPuffs.length; i++) {
       const p = dustPuffs[i];
@@ -1680,6 +1734,24 @@ export function createAddisKitchenStage(
       p.baseScale = 0.65 + Math.random() * 1.05;
       p.mesh.scale.setScalar(p.baseScale * 0.45);
       p.mat.opacity = 0.48;
+      p.mesh.visible = true;
+    }
+  }
+
+  let gardenDustCursor = 0;
+  function emitGardenFootDust(x: number, z: number) {
+    for (let k = 0; k < 2; k++) {
+      const p = dustPuffs[gardenDustCursor % dustPuffs.length];
+      gardenDustCursor = (gardenDustCursor + 1) % dustPuffs.length;
+      p.mesh.position.set(x + (Math.random() - 0.5) * 0.18, 0.055, z + (Math.random() - 0.5) * 0.18);
+      p.vx = (Math.random() - 0.5) * 0.9 + 0.45;
+      p.vy = 0.45 + Math.random() * 0.55;
+      p.vz = 0.35 + Math.random() * 0.5;
+      p.maxLife = 0.28 + Math.random() * 0.14;
+      p.life = p.maxLife;
+      p.baseScale = 0.42 + Math.random() * 0.25;
+      p.mesh.scale.setScalar(p.baseScale * 0.4);
+      p.mat.opacity = 0.38;
       p.mesh.visible = true;
     }
   }
@@ -1729,6 +1801,9 @@ export function createAddisKitchenStage(
 
   function resetHeistProps() {
     setJonyaTearProgress(0.35);
+    resetScalarSpring(jonyaSpring, 0);
+    heroJonya.rotation.set(0, -0.35, 0);
+    heroJonya.scale.set(1, 1, 1);
     for (const b of beans) {
       b.mode = 'none';
       b.life = 0;
@@ -1737,12 +1812,20 @@ export function createAddisKitchenStage(
   }
 
   function update(dt: number, time: number) {
+    const clampedDt = Math.max(0, Math.min(0.05, Number.isFinite(dt) ? dt : 0));
     const emberFlicker = 0.88 + Math.sin(time * 9.5) * 0.08 + Math.sin(time * 16.3) * 0.04;
     emberMat.emissiveIntensity = 1.2 * emberFlicker;
 
+    // Elastic burlap fabric recoil on hero jonya when tugged/scooped
+    const jRecoil = stepScalarSpring(jonyaSpring, 0, 15.5, 0.56, clampedDt);
+    heroJonya.rotation.x = -jRecoil * 0.085;
+    heroJonya.rotation.z = jRecoil * 0.075;
+    const jSq = Math.max(-0.08, Math.min(0.08, jRecoil * 0.028));
+    heroJonya.scale.set(1 + jSq, 1 - jSq * 0.85, 1 + jSq);
+
     // Advance real angular spring/hinge physics when unlatched
     if (!doorPhysics.latched) {
-      const stepped = stepDoorPhysics(doorPhysics, dt);
+      const stepped = stepDoorPhysics(doorPhysics, clampedDt);
       doorPivot.rotation.y = stepped.angleRad;
       currentOpenFactor = stepped.openFactor;
       const leakFade = Math.max(0, 1 - currentOpenFactor * 2.4);
@@ -1754,16 +1837,16 @@ export function createAddisKitchenStage(
 
     for (const p of dustPuffs) {
       if (!p.mesh.visible) continue;
-      p.life -= dt;
+      p.life -= clampedDt;
       if (p.life <= 0) {
         p.mesh.visible = false;
         continue;
       }
-      p.mesh.position.x += p.vx * dt;
-      p.mesh.position.y += p.vy * dt;
-      p.mesh.position.z += p.vz * dt;
-      p.vx *= Math.exp(-2.8 * dt);
-      p.vz *= Math.exp(-2.8 * dt);
+      p.mesh.position.x += p.vx * clampedDt;
+      p.mesh.position.y += p.vy * clampedDt;
+      p.mesh.position.z += p.vz * clampedDt;
+      p.vx *= Math.exp(-2.8 * clampedDt);
+      p.vz *= Math.exp(-2.8 * clampedDt);
       const t = 1 - p.life / p.maxLife;
       const scale = p.baseScale * (0.45 + t * 1.45);
       p.mesh.scale.set(scale, scale * 0.72, scale);
@@ -1772,14 +1855,14 @@ export function createAddisKitchenStage(
 
     for (const b of beans) {
       if (b.mode === 'none') continue;
-      b.life -= dt;
+      b.life -= clampedDt;
       if (b.life <= 0) {
         b.mode = 'none';
         b.mesh.visible = false;
         continue;
       }
-      b.mesh.rotation.x += b.rx * dt;
-      b.mesh.rotation.y += b.ry * dt;
+      b.mesh.rotation.x += b.rx * clampedDt;
+      b.mesh.rotation.y += b.ry * clampedDt;
       if (b.mode === 'pour') {
         const t = 1 - b.life / b.maxLife;
         const x = b.startX + (b.destX - b.startX) * t;
@@ -1788,10 +1871,10 @@ export function createAddisKitchenStage(
         const y = b.startY + (b.destY - b.startY) * t + arc;
         b.mesh.position.set(x, y, z);
       } else {
-        b.vy -= 9.8 * dt;
-        b.mesh.position.x += b.vx * dt;
-        b.mesh.position.y += b.vy * dt;
-        b.mesh.position.z += b.vz * dt;
+        b.vy -= 9.8 * clampedDt;
+        b.mesh.position.x += b.vx * clampedDt;
+        b.mesh.position.y += b.vy * clampedDt;
+        b.mesh.position.z += b.vz * clampedDt;
         if (b.mesh.position.y < FLOOR_Y + 0.018) {
           b.mesh.position.y = FLOOR_Y + 0.018;
           b.vy = -b.vy * 0.38;
@@ -1812,6 +1895,8 @@ export function createAddisKitchenStage(
     vertLeak.visible = true;
     bottomLeak.visible = true;
     floorSpillMat.opacity = 0.65;
+    tileSheenMesh.visible = false;
+    tileSheenMat.opacity = 0;
     setLightingFactor(1);
     setGardenLightFactor(1);
     resetHeistProps();
@@ -1839,7 +1924,10 @@ export function createAddisKitchenStage(
     setLightingFactor,
     setGardenLightFactor,
     setJonyaTearProgress,
+    tugHeroJonya,
+    setMotionSheen,
     emitDoorBurst,
+    emitGardenFootDust,
     emitBeanSpill,
     emitHeistScoopBean,
     resetHeistProps,
