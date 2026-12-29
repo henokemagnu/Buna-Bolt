@@ -2596,21 +2596,6 @@ export function mountBunaWorld(
 
           col.z += moveDist;
 
-          // Buna Magnet pulls high Rekebots only when jumping toward runner
-          const magnetActive = hasActivePowerUp(powerUpStack, 'buna_magnet');
-          if (
-            !col.collected &&
-            magnetActive &&
-            col.kind === 'rekebot' &&
-            (physics.isJumping || physics.y > 0.3) &&
-            Math.abs(col.z) < 11
-          ) {
-            const pull = 1 - Math.exp(-10 * dt);
-            col.mesh.position.x += (physics.x - col.mesh.position.x) * pull;
-            col.mesh.position.y += (physics.y + 0.85 - col.mesh.position.y) * pull;
-            col.z += (0 - col.z) * pull * 0.4;
-          }
-
           col.mesh.position.z = col.z;
           col.mesh.rotation.y += dt * (col.kind === 'rekebot' ? 1.8 : col.kind === 'surprise_box' ? 1.9 : 2.6);
           if (col.kind === 'rekebot' || col.kind === 'surprise_box') {
@@ -2626,14 +2611,8 @@ export function mountBunaWorld(
               rimRing.scale.setScalar(0.96 + Math.sin(elapsedTime * 4.5 + i) * 0.06);
             }
           }
-          if (
-            !magnetActive ||
-            col.kind === 'powerup' ||
-            col.kind === 'surprise_box' ||
-            (col.kind === 'rekebot' && !physics.isJumping && physics.y <= 0.3)
-          ) {
-            col.mesh.position.y = col.baseY + Math.sin(elapsedTime * 3.5 + i) * 0.08;
-          }
+          // Non-sini collectibles (Rekebot, Power-Ups, Surprise Box) are unaffected by Magnet Tena Adam
+          col.mesh.position.y = col.baseY + Math.sin(elapsedTime * 3.5 + i) * 0.08;
           if (col.kind === 'powerup' || col.kind === 'surprise_box') {
             const haloRing = col.mesh.userData.haloRing as THREE.Mesh | undefined;
             if (haloRing) {
