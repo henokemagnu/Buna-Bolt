@@ -1,6 +1,7 @@
 import React, { useEffect, useRef, useState } from 'react';
 import {
   AlertTriangle,
+  ArrowLeft,
   Award,
   CheckCircle2,
   ChevronLeft,
@@ -29,6 +30,7 @@ import {
 } from 'lucide-react';
 import {
   getActiveMissionSet,
+  getCompletedMissionsGrouped,
   getMultiplierForCompletedMissions,
   MISSION_BATCH_SIZE,
 } from '../game/missions';
@@ -735,115 +737,279 @@ interface MissionsModalProps {
 
 export function MissionsModal({ profile, onClose }: MissionsModalProps) {
   const { t, languageMeta } = useLanguage();
+  const isRtl = languageMeta.dir === 'rtl';
+  const [view, setView] = useState<'active' | 'completed'>('active');
   const mult = getMultiplierForCompletedMissions(profile.completedMissionIds);
   const completedCount = profile.completedMissionIds.length;
   const completedSetsCount = Math.floor(completedCount / MISSION_BATCH_SIZE);
   const activeSet = getActiveMissionSet(profile.completedMissionIds);
+  const completedGroups = getCompletedMissionsGrouped(profile.completedMissionIds);
 
   return (
     <div className="absolute inset-0 z-30 flex items-center justify-center bg-black/60 p-3.5">
       <div
         role="dialog"
         aria-modal="true"
-        aria-label={t.missions}
+        aria-label={view === 'completed' ? t.completedMissionsTitle : t.missions}
         dir={languageMeta.dir}
-        className="w-full max-w-lg max-h-[88%] flex flex-col rounded-3xl bg-[#261409] border-2 border-[#f59e0b] p-5 shadow-2xl"
+        className="w-full max-w-lg max-h-[88%] min-h-[380px] flex flex-col rounded-3xl bg-[#261409] border-2 border-[#f59e0b] p-5 shadow-2xl"
       >
-        <div className="flex items-center justify-between mb-3">
-          <div className="flex items-center gap-2">
-            <Award className="w-6 h-6 text-[#facc15]" />
-            <div>
-              <h2 className="font-laser uppercase text-2xl text-[#fde047] leading-tight">{t.missionsTitle}</h2>
-              <p data-testid="missions-subtitle" className="text-xs text-[#fde68a]/80">
-                {t.multiplierLevel}: <strong className="text-[#4ade80]">x{mult}</strong>
-              </p>
-            </div>
-          </div>
-          <button
-            type="button"
-            aria-label={t.close}
-            onClick={onClose}
-            className="w-9 h-9 rounded-xl bg-[#1a0d05] border border-[#78350f] flex items-center justify-center text-[#fde68a] cursor-pointer"
-          >
-            <X className="w-4 h-4" />
-          </button>
-        </div>
-
-        <div
-          data-testid="missions-set-reward-banner"
-          className="mb-3 rounded-2xl bg-[#1a0d05] border border-[#f59e0b]/45 px-3.5 py-2.5 flex items-center justify-between gap-3 shrink-0"
-        >
-          <div className="flex items-center gap-2.5 min-w-0">
-            <div className="w-9 h-9 rounded-xl bg-[#261409] border border-[#f59e0b]/45 flex items-center justify-center shrink-0">
-              <RekebotSvgIcon className="w-5 h-5 drop-shadow-[0_0_6px_rgba(251,191,36,0.75)]" />
-            </div>
-            <div className="min-w-0">
-              <div className="text-[11px] uppercase tracking-wider font-bold text-[#fcd34d]">
-                {t.setReward}
+        {view === 'active' ? (
+          <>
+            <div className="flex items-center justify-between mb-3 shrink-0">
+              <div className="flex items-center gap-2">
+                <Award className="w-6 h-6 text-[#facc15]" />
+                <div>
+                  <h2 className="font-laser uppercase text-2xl text-[#fde047] leading-tight">{t.missionsTitle}</h2>
+                  <p data-testid="missions-subtitle" className="text-xs text-[#fde68a]/80">
+                    {t.multiplierLevel}: <strong className="text-[#4ade80]">x{mult}</strong>
+                  </p>
+                </div>
               </div>
-              <p className="text-xs text-[#fde68a]/80 truncate">
-                {t.finishAllMissions}
-              </p>
-            </div>
-          </div>
-        </div>
-
-        <div data-testid="missions-list" className="overflow-y-auto space-y-2.5 pr-1">
-          {activeSet.missions.map((m) => {
-            const done = profile.completedMissionIds.includes(m.id);
-            const val = done ? m.target : profile.missionStats[m.statKey];
-            const pct = Math.min(100, Math.round((val / m.target) * 100));
-            return (
-              <div
-                key={m.id}
-                data-testid={`mission-card-${m.id}`}
-                className={`rounded-2xl p-3.5 border ${
-                  done ? 'bg-[#14532d]/45 border-[#4ade80]/60' : 'bg-[#1a0d05] border-[#78350f]'
-                }`}
+              <button
+                type="button"
+                aria-label={t.close}
+                onClick={onClose}
+                className="w-9 h-9 rounded-xl bg-[#1a0d05] border border-[#78350f] flex items-center justify-center text-[#fde68a] hover:text-[#fff8eb] hover:border-[#f59e0b] cursor-pointer transition-colors"
               >
-                <div className="flex items-center justify-between gap-2 mb-1">
-                  <div className="font-bold text-sm text-[#fff8eb] flex items-center gap-1.5">
-                    {done && <CheckCircle2 className="w-4 h-4 text-[#4ade80]" />}
-                    {m.title}
+                <X className="w-4 h-4" />
+              </button>
+            </div>
+
+            <div
+              data-testid="missions-set-reward-banner"
+              className="mb-3 rounded-2xl bg-[#1a0d05] border border-[#f59e0b]/45 px-3.5 py-2.5 flex items-center justify-between gap-3 shrink-0"
+            >
+              <div className="flex items-center gap-2.5 min-w-0">
+                <div className="w-9 h-9 rounded-xl bg-[#261409] border border-[#f59e0b]/45 flex items-center justify-center shrink-0">
+                  <RekebotSvgIcon className="w-5 h-5 drop-shadow-[0_0_6px_rgba(251,191,36,0.75)]" />
+                </div>
+                <div className="min-w-0">
+                  <div className="text-[11px] uppercase tracking-wider font-bold text-[#fcd34d]">
+                    {t.setReward}
                   </div>
+                  <p className="text-xs text-[#fde68a]/80 truncate">
+                    {t.finishAllMissions}
+                  </p>
+                </div>
+              </div>
+            </div>
+
+            <div data-testid="missions-list" className="overflow-y-auto space-y-2.5 pr-1 flex-1">
+              {activeSet.missions.map((m) => {
+                const done = profile.completedMissionIds.includes(m.id);
+                const val = done ? m.target : profile.missionStats[m.statKey];
+                const pct = Math.min(100, Math.round((val / m.target) * 100));
+                return (
                   <div
-                    className={`text-xs font-bold tabular-nums ${
-                      done ? 'text-[#4ade80]' : 'text-[#fde68a]/70'
+                    key={m.id}
+                    data-testid={`mission-card-${m.id}`}
+                    className={`rounded-2xl p-3.5 border ${
+                      done ? 'bg-[#14532d]/45 border-[#4ade80]/60' : 'bg-[#1a0d05] border-[#78350f]'
                     }`}
                   >
-                    {done ? t.completed : `${pct}%`}
+                    <div className="flex items-center justify-between gap-2 mb-1">
+                      <div className="font-bold text-sm text-[#fff8eb] flex items-center gap-1.5">
+                        {done && <CheckCircle2 className="w-4 h-4 text-[#4ade80]" />}
+                        {m.title}
+                      </div>
+                      <div
+                        className={`text-xs font-bold tabular-nums ${
+                          done ? 'text-[#4ade80]' : 'text-[#fde68a]/70'
+                        }`}
+                      >
+                        {done ? t.completed : `${pct}%`}
+                      </div>
+                    </div>
+                    <p className="text-xs text-[#fde68a]/75 mb-2">{m.description}</p>
+                    <div className="flex items-center gap-2">
+                      <div className="flex-1 h-2 rounded-full bg-[#0f0703] overflow-hidden">
+                        <div
+                          className={`h-full ${done ? 'bg-[#4ade80]' : 'bg-[#f59e0b]'}`}
+                          style={{ width: `${pct}%` }}
+                        />
+                      </div>
+                      <span className="text-[11px] font-bold tabular-nums text-[#fef3c7]">
+                        {Math.min(val, m.target)}/{m.target}
+                      </span>
+                    </div>
                   </div>
-                </div>
-                <p className="text-xs text-[#fde68a]/75 mb-2">{m.description}</p>
-                <div className="flex items-center gap-2">
-                  <div className="flex-1 h-2 rounded-full bg-[#0f0703] overflow-hidden">
-                    <div
-                      className={`h-full ${done ? 'bg-[#4ade80]' : 'bg-[#f59e0b]'}`}
-                      style={{ width: `${pct}%` }}
-                    />
-                  </div>
-                  <span className="text-[11px] font-bold tabular-nums text-[#fef3c7]">
-                    {Math.min(val, m.target)}/{m.target}
-                  </span>
+                );
+              })}
+            </div>
+
+            <div
+              data-testid="missions-footer"
+              className="pt-3 mt-3 border-t border-[#78350f] flex items-center justify-center text-xs text-[#fde68a] shrink-0"
+            >
+              <button
+                type="button"
+                data-testid="missions-sets-completed"
+                aria-label={`${t.setLabel}: ${completedSetsCount} - ${t.viewCompletedMissions}`}
+                onClick={() => {
+                  audioManager.playMenuClick();
+                  setView('completed');
+                }}
+                className="group inline-flex items-center gap-2 px-3.5 py-1.5 rounded-full bg-[#1a0d05] border border-[#f59e0b]/60 text-[#fde047] hover:border-[#fde047] hover:bg-[#261409] active:scale-[0.98] transition-all cursor-pointer shadow-sm"
+              >
+                <MissionSetSvgIcon className="w-5 h-5 shrink-0 group-hover:scale-110 transition-transform" />
+                <span className="font-extrabold tabular-nums text-sm">
+                  {completedSetsCount}
+                </span>
+                <span className="text-xs font-medium text-[#fde68a]/80 group-hover:text-[#fff8eb]">
+                  · {t.viewCompletedMissions}
+                </span>
+                <ChevronRight className={`w-3.5 h-3.5 text-[#fde68a]/70 group-hover:text-[#fde047] group-hover:translate-x-0.5 transition-all ${isRtl ? 'rotate-180 group-hover:-translate-x-0.5' : ''}`} />
+              </button>
+            </div>
+          </>
+        ) : (
+          <>
+            <div className="flex items-center justify-between mb-3 shrink-0">
+              <div className="flex items-center gap-2 min-w-0">
+                <button
+                  type="button"
+                  data-testid="missions-back-btn"
+                  aria-label={t.backToActiveMissions}
+                  onClick={() => {
+                    audioManager.playMenuClick();
+                    setView('active');
+                  }}
+                  className="w-9 h-9 rounded-xl bg-[#1a0d05] border border-[#78350f] flex items-center justify-center text-[#fde68a] hover:text-[#fff8eb] hover:border-[#f59e0b] cursor-pointer transition-colors shrink-0"
+                >
+                  <ArrowLeft className={`w-4 h-4 ${isRtl ? 'rotate-180' : ''}`} />
+                </button>
+                <div className="min-w-0">
+                  <h2 className="font-laser uppercase text-xl sm:text-2xl text-[#fde047] leading-tight truncate">
+                    {t.completedMissionsTitle}
+                  </h2>
+                  <p className="text-xs text-[#fde68a]/80 truncate">
+                    {t.completedLabel}: <strong className="text-[#4ade80]">{completedCount}</strong> · {t.setLabel}: <strong className="text-[#fde047]">{completedSetsCount}</strong>
+                  </p>
                 </div>
               </div>
-            );
-          })}
-        </div>
+              <button
+                type="button"
+                aria-label={t.close}
+                onClick={onClose}
+                className="w-9 h-9 rounded-xl bg-[#1a0d05] border border-[#78350f] flex items-center justify-center text-[#fde68a] hover:text-[#fff8eb] hover:border-[#f59e0b] cursor-pointer transition-colors shrink-0"
+              >
+                <X className="w-4 h-4" />
+              </button>
+            </div>
 
-        <div
-          data-testid="missions-footer"
-          className="pt-3 mt-3 border-t border-[#78350f] flex items-center justify-center text-xs text-[#fde68a]"
-        >
-          <span
-            data-testid="missions-sets-completed"
-            aria-label={`${t.setLabel}: ${completedSetsCount}`}
-            className="inline-flex items-center gap-1.5 font-extrabold tabular-nums text-[#fde047] text-sm"
-          >
-            <MissionSetSvgIcon className="w-5 h-5 shrink-0" />
-            {completedSetsCount}
-          </span>
-        </div>
+            {completedGroups.length === 0 ? (
+              <div
+                data-testid="completed-missions-empty"
+                className="flex-1 flex flex-col items-center justify-center text-center p-6 rounded-2xl bg-[#1a0d05] border border-[#78350f]/60 my-auto"
+              >
+                <div className="w-14 h-14 rounded-2xl bg-[#261409] border border-[#f59e0b]/50 flex items-center justify-center mb-3 text-[#facc15] shadow-[0_0_15px_rgba(245,158,11,0.2)]">
+                  <MissionSetSvgIcon className="w-8 h-8" />
+                </div>
+                <h3 className="font-laser uppercase text-lg text-[#fde047] mb-1.5">
+                  {t.noCompletedSetsYet}
+                </h3>
+                <p className="text-xs text-[#fde68a]/75 max-w-xs leading-relaxed mb-4">
+                  {t.noCompletedSetsDesc}
+                </p>
+                <button
+                  type="button"
+                  data-testid="completed-missions-empty-back-btn"
+                  onClick={() => {
+                    audioManager.playMenuClick();
+                    setView('active');
+                  }}
+                  className="px-4 py-2 rounded-xl bg-gradient-to-r from-[#d97706] to-[#f59e0b] text-[#1a0d05] font-extrabold text-xs uppercase tracking-wider shadow-md hover:brightness-105 active:scale-95 transition-all cursor-pointer"
+                >
+                  {t.backToActiveMissions}
+                </button>
+              </div>
+            ) : (
+              <div data-testid="completed-missions-list" className="overflow-y-auto space-y-3.5 pr-1 flex-1">
+                {completedGroups.map((group) => (
+                  <div
+                    key={`set-${group.setNumber}`}
+                    data-testid={`completed-set-group-${group.setNumber}`}
+                    className="rounded-2xl bg-[#1a0d05] border border-[#78350f]/80 p-3"
+                  >
+                    <div className="flex items-center justify-between gap-2 pb-2 mb-2.5 border-b border-[#78350f]/60">
+                      <div className="flex items-center gap-2">
+                        <span className="w-6 h-6 rounded-lg bg-[#261409] border border-[#f59e0b]/50 flex items-center justify-center text-xs font-laser text-[#fde047]">
+                          {group.setNumber}
+                        </span>
+                        <span className="font-bold text-sm text-[#fde047]">
+                          {formatText(
+                            group.isFullyCompleted ? t.setCompletedBadge : t.setInProgressBadge,
+                            { number: group.setNumber },
+                          )}
+                        </span>
+                      </div>
+                      <div className="flex items-center gap-2 text-xs font-bold tabular-nums">
+                        <span className={group.isFullyCompleted ? 'text-[#4ade80]' : 'text-[#fde68a]/80'}>
+                          {group.completedCount}/{group.totalCount}
+                        </span>
+                        {group.isFullyCompleted && (
+                          <span className="inline-flex items-center gap-1 text-[11px] text-[#fbbf24] bg-[#261409] border border-[#f59e0b]/40 rounded-full px-2 py-0.5">
+                            <RekebotSvgIcon className="w-3 h-3" /> +3
+                          </span>
+                        )}
+                      </div>
+                    </div>
+
+                    <div className="space-y-2">
+                      {group.missions.map((m) => (
+                        <div
+                          key={m.id}
+                          data-testid={`completed-mission-card-${m.id}`}
+                          className="rounded-xl p-2.5 border bg-[#14532d]/40 border-[#4ade80]/60"
+                        >
+                          <div className="flex items-center justify-between gap-2 mb-1">
+                            <div className="font-bold text-xs sm:text-sm text-[#fff8eb] flex items-center gap-1.5">
+                              <CheckCircle2 className="w-3.5 h-3.5 text-[#4ade80] shrink-0" />
+                              <span>{m.title}</span>
+                            </div>
+                            <span className="text-[11px] font-bold text-[#4ade80] tabular-nums">
+                              {t.completedLabel}
+                            </span>
+                          </div>
+                          <p className="text-[11px] text-[#fde68a]/75 mb-1.5">{m.description}</p>
+                          <div className="flex items-center gap-2">
+                            <div className="flex-1 h-1.5 rounded-full bg-[#0f0703] overflow-hidden">
+                              <div className="h-full bg-[#4ade80] w-full" />
+                            </div>
+                            <span className="text-[10px] font-bold tabular-nums text-[#fef3c7]">
+                              {m.target}/{m.target}
+                            </span>
+                          </div>
+                        </div>
+                      ))}
+                    </div>
+                  </div>
+                ))}
+              </div>
+            )}
+
+            <div
+              data-testid="completed-missions-footer"
+              className="pt-3 mt-3 border-t border-[#78350f] flex items-center justify-between shrink-0 text-xs"
+            >
+              <button
+                type="button"
+                onClick={() => {
+                  audioManager.playMenuClick();
+                  setView('active');
+                }}
+                className="inline-flex items-center gap-1.5 text-xs font-bold text-[#fde68a] hover:text-[#fff8eb] transition-colors cursor-pointer"
+              >
+                <ArrowLeft className={`w-3.5 h-3.5 ${isRtl ? 'rotate-180' : ''}`} />
+                <span>{t.backToActiveMissions}</span>
+              </button>
+              <span className="text-xs font-bold text-[#fde047] tabular-nums">
+                {completedSetsCount} {t.setLabel}
+              </span>
+            </div>
+          </>
+        )}
       </div>
     </div>
   );

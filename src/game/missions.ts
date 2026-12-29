@@ -208,6 +208,50 @@ export function getMultiplierForCompletedMissions(completedMissionIds: string[])
   return 1 + Math.floor(completedMissionIds.length / MISSION_BATCH_SIZE);
 }
 
+export interface CompletedSetGroup {
+  setNumber: number;
+  isFullyCompleted: boolean;
+  completedCount: number;
+  totalCount: number;
+  missions: MissionDefinition[];
+}
+
+export function getCompletedMissionsGrouped(completedMissionIds: string[]): CompletedSetGroup[] {
+  if (!Array.isArray(completedMissionIds) || completedMissionIds.length === 0) {
+    return [];
+  }
+  const completedSet = new Set(completedMissionIds);
+  const activeSet = getActiveMissionSet(completedMissionIds);
+  let maxSetNumber = Math.max(1, activeSet.setNumber);
+
+  for (const id of completedMissionIds) {
+    const match = id.match(/^m_s(\d+)_\d+$/);
+    if (match) {
+      const num = parseInt(match[1], 10);
+      if (Number.isFinite(num) && num > maxSetNumber) {
+        maxSetNumber = num;
+      }
+    }
+  }
+
+  const groups: CompletedSetGroup[] = [];
+  for (let s = 1; s <= maxSetNumber; s++) {
+    const batch = getMissionsForSet(s);
+    const completedMissions = batch.filter((m) => completedSet.has(m.id));
+    if (completedMissions.length > 0) {
+      groups.push({
+        setNumber: s,
+        isFullyCompleted: completedMissions.length === batch.length,
+        completedCount: completedMissions.length,
+        totalCount: batch.length,
+        missions: completedMissions,
+      });
+    }
+  }
+
+  return groups;
+}
+
 export interface MissionEvaluationResult {
   newlyCompleted: MissionDefinition[];
   allCompletedIds: string[];

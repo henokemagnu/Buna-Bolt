@@ -112,6 +112,7 @@ import {
 import { LANGUAGE_OPTIONS, TRANSLATIONS } from './i18n';
 import {
   getActiveMissionSet,
+  getCompletedMissionsGrouped,
   getMissionsForSet,
   getMultiplierForCompletedMissions,
   isValidMissionId,
@@ -1562,3 +1563,77 @@ test('Save Me! shockwave clearance zone, invulnerability grace, Auntie reset, an
     assert.ok(tr.saveMeBalance.includes('{count}'));
   }
 });
+
+test('Completed missions list groups correctly by set with full/partial flags and 8 locales', () => {
+  // 1. Zero completed missions returns empty array
+  assert.deepEqual(getCompletedMissionsGrouped([]), []);
+
+  // 2. Partial completion within Set 1
+  const partialSet1 = ['m_dist_300', 'm_sini_40'];
+  const groupsPartial = getCompletedMissionsGrouped(partialSet1);
+  assert.equal(groupsPartial.length, 1);
+  assert.equal(groupsPartial[0].setNumber, 1);
+  assert.equal(groupsPartial[0].isFullyCompleted, false);
+  assert.equal(groupsPartial[0].completedCount, 2);
+  assert.equal(groupsPartial[0].totalCount, 3);
+  assert.equal(groupsPartial[0].missions.length, 2);
+  assert.equal(groupsPartial[0].missions[0].id, 'm_dist_300');
+  assert.equal(groupsPartial[0].missions[1].id, 'm_sini_40');
+
+  // 3. Full Set 1 completed
+  const fullSet1 = ['m_dist_300', 'm_sini_40', 'm_rekebot_4'];
+  const groupsFull1 = getCompletedMissionsGrouped(fullSet1);
+  assert.equal(groupsFull1.length, 1);
+  assert.equal(groupsFull1[0].setNumber, 1);
+  assert.equal(groupsFull1[0].isFullyCompleted, true);
+  assert.equal(groupsFull1[0].completedCount, 3);
+  assert.equal(groupsFull1[0].totalCount, 3);
+
+  // 4. Multi-set completion: Set 1 complete (3), Set 2 complete (3), Set 3 partial (1)
+  const multiSet = [
+    'm_dist_300',
+    'm_sini_40',
+    'm_rekebot_4', // Set 1
+    'm_jump_15',
+    'm_slide_10',
+    'm_powerup_3', // Set 2
+    'm_dist_1500', // Set 3
+  ];
+  const groupsMulti = getCompletedMissionsGrouped(multiSet);
+  assert.equal(groupsMulti.length, 3);
+  assert.equal(groupsMulti[0].setNumber, 1);
+  assert.equal(groupsMulti[0].isFullyCompleted, true);
+  assert.equal(groupsMulti[0].completedCount, 3);
+
+  assert.equal(groupsMulti[1].setNumber, 2);
+  assert.equal(groupsMulti[1].isFullyCompleted, true);
+  assert.equal(groupsMulti[1].completedCount, 3);
+
+  assert.equal(groupsMulti[2].setNumber, 3);
+  assert.equal(groupsMulti[2].isFullyCompleted, false);
+  assert.equal(groupsMulti[2].completedCount, 1);
+  assert.equal(groupsMulti[2].totalCount, 3);
+  assert.equal(groupsMulti[2].missions[0].id, 'm_dist_1500');
+
+  // 5. Dynamic infinite set grouping (e.g., Set 4)
+  const dynamicSet4 = ['m_s4_0', 'm_s4_1', 'm_s4_2'];
+  const groupsDynamic = getCompletedMissionsGrouped([...fullSet1, ...dynamicSet4]);
+  assert.equal(groupsDynamic.length, 2);
+  assert.equal(groupsDynamic[0].setNumber, 1);
+  assert.equal(groupsDynamic[1].setNumber, 4);
+  assert.equal(groupsDynamic[1].isFullyCompleted, true);
+  assert.equal(groupsDynamic[1].completedCount, 3);
+
+  // 6. Verify i18n keys across all 8 supported languages
+  for (const opt of LANGUAGE_OPTIONS) {
+    const tr = TRANSLATIONS[opt.code];
+    assert.ok(tr.completedMissionsTitle.length > 0, `Missing completedMissionsTitle for ${opt.code}`);
+    assert.ok(tr.backToActiveMissions.length > 0, `Missing backToActiveMissions for ${opt.code}`);
+    assert.ok(tr.noCompletedSetsYet.length > 0, `Missing noCompletedSetsYet for ${opt.code}`);
+    assert.ok(tr.noCompletedSetsDesc.length > 0, `Missing noCompletedSetsDesc for ${opt.code}`);
+    assert.ok(tr.setCompletedBadge.includes('{number}'), `Missing {number} in setCompletedBadge for ${opt.code}`);
+    assert.ok(tr.setInProgressBadge.includes('{number}'), `Missing {number} in setInProgressBadge for ${opt.code}`);
+    assert.ok(tr.viewCompletedMissions.length > 0, `Missing viewCompletedMissions for ${opt.code}`);
+  }
+});
+
