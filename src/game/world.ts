@@ -30,6 +30,7 @@ import {
 } from './cutscene';
 import { createAddisKitchenStage } from './kitchen';
 import {
+  animateAgelgelOpen,
   animateArticulatedHand,
   animateChasingAuntieRig,
   animateRunnerRig,
@@ -38,6 +39,7 @@ import {
   createAcaciaTree,
   createAddisBuilding,
   createAddisSkyline,
+  createAgelgelMesh,
   createAuntieBunaCorner,
   createChasingAuntieRig,
   createCorridorPalmTree,
@@ -48,8 +50,10 @@ import {
   createRekebotMesh,
   createRunnerRig,
   createSiniMesh,
-  createSurpriseBoxMesh,
+  disposeAgelgelCache,
+  disposeAgelgelInstanceMaterials,
   disposeStackedBurlapCache,
+  resetAgelgelMeshState,
   type ChasingAuntieRig,
   type RunnerRig,
 } from './models';
@@ -93,10 +97,12 @@ import {
   queueAuntieMirroredAction,
   resetAuntieAfterRevive,
   resolveBajajHitOutcome,
+  resolvePostCountdownInvulnerability,
   resolveUnshieldedObstacleHit,
-  REVIVE_INVULNERABILITY_SECONDS,
   SAVE_ME_FLOG_DELAY_SECONDS,
   shiftLane,
+  shouldAnimateReviveEffectsForState,
+  shouldFreezeSimulationForState,
   shouldIgnoreObstacleCollision,
   SINI_FLIGHT_DURATION,
   SINI_MAGNET_RADIUS,
@@ -241,6 +247,7 @@ export interface BunaWorldController {
   launchFromLobby: () => void;
   skipLaunchCutscene: () => void;
   pauseRun: () => void;
+  beginResumeCountdown: () => boolean;
   resumeRun: () => void;
   reviveRun: (rekebotsSpentFromRun?: number) => boolean;
   finalizeRunFromSaveMe: () => void;
@@ -1173,10 +1180,10 @@ export function mountBunaWorld(
       const reused = surpriseBoxMeshPool.pop();
       if (reused) {
         reused.visible = true;
-        reused.rotation.set(0, 0, 0);
+        resetAgelgelMeshState(reused);
         return reused;
       }
-      const created = createSurpriseBoxMesh(textures);
+      const created = createAgelgelMesh(textures);
       scene.add(created);
       return created;
     }
@@ -1212,9 +1219,11 @@ export function mountBunaWorld(
       return;
     }
     if (col.kind === 'surprise_box') {
+      resetAgelgelMeshState(col.mesh);
       if (surpriseBoxMeshPool.length < 6) {
         surpriseBoxMeshPool.push(col.mesh);
       } else {
+        disposeAgelgelInstanceMaterials(col.mesh);
         scene.remove(col.mesh);
       }
       return;
@@ -1328,6 +1337,7 @@ export function mountBunaWorld(
   let revivesUsed = 0;
   let rekebotsSpentInRun = 0;
   let invulnerabilityTimer = 0;
+  let pendingReviveGrace = false;
   let pendingSaveMeAfterFlog = false;
   let gameOverDragElapsed = 0;
   let gameOverDragDistRemaining = 0;
@@ -1605,7 +1615,9 @@ export function mountBunaWorld(
     clearSiniEffects();
     audioManager.resetSiniStreak();
     resetSegmentPositions();
+    trafficSystem?.reset();
     physics = createInitialRunnerPhysics();
+    prevX = 0;
     runElapsedSeconds = 0;
     distanceMeters = 0;
     coinsCollected = 0;
@@ -1638,6 +1650,7 @@ export function mountBunaWorld(
     revivesUsed = 0;
     rekebotsSpentInRun = 0;
     invulnerabilityTimer = 0;
+    pendingReviveGrace = false;
     pendingSaveMeAfterFlog = false;
     gameOverDragElapsed = 0;
     gameOverDragDistRemaining = 0;
@@ -1655,6 +1668,8 @@ export function mountBunaWorld(
     stolenPouch.visible = false;
     applyLightingBlend(1);
     introTimer = 0.42; // Quick intro celebration animation
+    runnerRig.root.position.set(0, 0, 0);
+    runnerRig.root.rotation.set(0, Math.PI, 0);
     auntieRig.root.visible = true;
     auntieRig.root.position.set(auntiePursuit.x, 0, auntiePursuit.z);
     if (camera.fov !== GAMEPLAY_CAMERA_FOV) {
@@ -1790,13 +1805,25 @@ export function mountBunaWorld(
   }
 
   function pauseRun() {
-    if (gameState !== 'playing') return;
+    if (gameState !== 'playing' && gameState !== 'resuming') return;
     audioManager.pauseMusic();
     setState('paused');
   }
 
+  function beginResumeCountdown(): boolean {
+    if (gameState !== 'paused') return false;
+    setState('resuming');
+    callbacks.onHudUpdate(buildSnapshot());
+    return true;
+  }
+
   function resumeRun() {
-    if (gameState !== 'paused') return;
+    if (gameState !== 'resuming' && gameState !== 'paused') return;
+    physics.jumpBufferTimer = 0;
+    physics.slideBufferTimer = 0;
+    const grace = resolvePostCountdownInvulnerability(pendingReviveGrace);
+    invulnerabilityTimer = grace.invulnerabilityTimer;
+    pendingReviveGrace = grace.pendingReviveGrace;
     audioManager.playMusic();
     setState('playing');
     callbacks.onHudUpdate(buildSnapshot());
@@ -1844,6 +1871,7 @@ export function mountBunaWorld(
     physics.slideBufferTimer = 0;
     prevX = physics.x;
     runnerRig.root.position.set(physics.x, 0, 0);
+    runnerRig.root.rotation.set(0, Math.PI, 0);
     runnerRig.root.visible = true;
 
     animateRunnerRig(runnerRig, {
@@ -1865,14 +1893,15 @@ export function mountBunaWorld(
     auntieRig.root.position.set(auntiePursuit.x, 0, auntiePursuit.z);
     auntieRig.root.visible = false;
 
-    // Brief invulnerability/blink grace period + shockwave blast VFX & camera pulse
-    invulnerabilityTimer = REVIVE_INVULNERABILITY_SECONDS;
-    hitstopTimer = 0.055;
+    // Hold gameplay frozen during the 3-2-1 countdown; start the 1.8s grace period AFTER countdown ends
+    invulnerabilityTimer = 0;
+    pendingReviveGrace = true;
+    hitstopTimer = 0;
     trauma = 0.78;
     triggerReviveShockwave(physics.x, 0);
     audioManager.playReviveShockwave();
-    audioManager.playMusic();
-    setState('playing');
+    audioManager.pauseMusic();
+    setState('resuming');
     callbacks.onHudUpdate(buildSnapshot());
     return true;
   }
@@ -1893,12 +1922,16 @@ export function mountBunaWorld(
     resetSegmentPositions();
     trafficSystem?.reset();
     physics = createInitialRunnerPhysics();
+    prevX = 0;
+    runElapsedSeconds = 0;
     distanceMeters = 0;
     coinsCollected = 0;
     rekebotsCollected = 0;
     surpriseBoxesCollected = 0;
     powerupsCollected = 0;
     powerUpScoreBonus = 0;
+    jumpsCount = 0;
+    slidesCount = 0;
     powerUpStack = createInitialPowerUpStack();
     nextRekebotDistanceMeters = getRekebotSpawnIntervalMeters(baseMultiplier);
     lastSurpriseBoxDistanceMeters = 0;
@@ -1909,6 +1942,8 @@ export function mountBunaWorld(
     introTimer = 0;
     loadingPreview = false;
     runnerRig.root.visible = true;
+    runnerRig.root.position.set(KITCHEN_RUNNER_START_X, KITCHEN_RUNNER_START_Y, KITCHEN_RUNNER_START_Z);
+    runnerRig.root.rotation.set(0, KITCHEN_RUNNER_IDLE_YAW, 0);
     auntieRig.root.visible = false;
     activeCrashScenario = null;
     activeCrashSide = 1;
@@ -1918,6 +1953,7 @@ export function mountBunaWorld(
     revivesUsed = 0;
     rekebotsSpentInRun = 0;
     invulnerabilityTimer = 0;
+    pendingReviveGrace = false;
     pendingSaveMeAfterFlog = false;
     gameOverDragElapsed = 0;
     gameOverDragDistRemaining = 0;
@@ -2180,10 +2216,11 @@ export function mountBunaWorld(
     // Subtle spatial drift (Section 10.1)
     audioManager.tickSpatialDrift(dt);
 
-    const isFrozen = gameState === 'paused' || gameState === 'saveme';
+    const isFrozen = shouldFreezeSimulationForState(gameState);
+    const animateReviveEffects = shouldAnimateReviveEffectsForState(gameState);
 
-    // Update particles regardless of hitstop so bursts stay crisp (frozen on pause / Save Me!)
-    if (!isFrozen) {
+    // Update particles & revive shockwave VFX (particles/shockwave stay active during 'resuming' countdown)
+    if (animateReviveEffects) {
       for (const p of particlePool) {
         if (!p.mesh.visible) continue;
         p.life -= dt;
@@ -3231,6 +3268,28 @@ export function mountBunaWorld(
             continue;
           }
 
+          if (col.kind === 'surprise_box' && col.siniState === 'popping') {
+            const AGELGEL_OPEN_DURATION = 0.42;
+            col.popElapsed += dt;
+            const openP = Math.min(1, col.popElapsed / AGELGEL_OPEN_DURATION);
+            col.mesh.position.x += (physics.x - col.mesh.position.x) * Math.min(1, dt * 10);
+            col.z = -1.65 - openP * 0.75;
+            col.mesh.position.z = col.z;
+            col.mesh.position.y = col.baseY + 0.25 + Math.sin(openP * Math.PI) * 0.34;
+            col.mesh.rotation.y += dt * 3.8;
+            animateAgelgelOpen(col.mesh, openP);
+            const colShadow = col.mesh.userData.shadow as THREE.Mesh | undefined;
+            if (colShadow) {
+              colShadow.position.y = 0.025 - col.mesh.position.y;
+              (colShadow.material as THREE.MeshBasicMaterial).opacity = Math.max(0, 0.34 * (1 - openP));
+            }
+            if (col.popElapsed >= AGELGEL_OPEN_DURATION) {
+              releaseCollectibleMesh(col);
+              activeCollectibles.splice(i, 1);
+            }
+            continue;
+          }
+
           col.z += moveDist;
 
           col.mesh.position.z = col.z;
@@ -3239,7 +3298,7 @@ export function mountBunaWorld(
             const pulse = 1 + Math.sin(elapsedTime * 4.5 + i) * 0.08;
             const glowSprite = col.mesh.userData.glowSprite as THREE.Sprite | undefined;
             if (glowSprite) {
-              const baseScale = col.kind === 'surprise_box' ? 2.05 : 1.95;
+              const baseScale = col.kind === 'surprise_box' ? 2.1 : 1.95;
               glowSprite.scale.set(baseScale * pulse, baseScale * pulse, 1);
             }
             const rimRing = col.mesh.userData.rimRing as THREE.Mesh | undefined;
@@ -3248,7 +3307,7 @@ export function mountBunaWorld(
               rimRing.scale.setScalar(0.96 + Math.sin(elapsedTime * 4.5 + i) * 0.06);
             }
           }
-          // Non-sini collectibles (Rekebot, Power-Ups, Surprise Box) are unaffected by Magnet Tena Adam
+          // Non-sini collectibles (Rekebot, Power-Ups, Agelgel) are unaffected by Magnet Tena Adam
           col.mesh.position.y = col.baseY + Math.sin(elapsedTime * 3.5 + i) * 0.08;
           if (col.kind === 'powerup' || col.kind === 'surprise_box') {
             const haloRing = col.mesh.userData.haloRing as THREE.Mesh | undefined;
@@ -3277,24 +3336,29 @@ export function mountBunaWorld(
               )
             ) {
               col.collected = true;
-              col.mesh.visible = false;
 
-              if (col.kind === 'rekebot') {
-                rekebotsCollected += 1;
-                audioManager.playRekebotPickup(col.lane);
-                emitParticles(col.mesh.position.x, col.mesh.position.y, col.z, 0xfbbf24, 14);
-              } else if (col.kind === 'surprise_box') {
+              if (col.kind === 'surprise_box') {
+                col.siniState = 'popping';
+                col.popElapsed = 0;
                 surpriseBoxesCollected += 1;
                 audioManager.playRekebotPickup(col.lane);
-                emitParticles(col.mesh.position.x, col.mesh.position.y, col.z, 0xfde047, 18);
-                triggerGlowRing(col.mesh.position.x, col.mesh.position.y, col.z);
-              } else if (col.kind === 'powerup') {
-                powerupsCollected += 1;
-                const pType = col.powerUpType ?? 'buna_magnet';
-                const duration = getPowerUpDuration(pType, powerUpLevels[pType] ?? 0);
-                powerUpStack = activatePowerUpInStack(powerUpStack, pType, duration);
-                audioManager.playPowerupStart();
-                emitParticles(col.mesh.position.x, col.mesh.position.y, col.z, 0x38bdf8, 14);
+                emitParticles(col.mesh.position.x, col.mesh.position.y + 0.16, col.z, 0xfde047, 16);
+                emitParticles(col.mesh.position.x, col.mesh.position.y + 0.08, col.z, 0x7c3f1c, 10);
+                triggerGlowRing(col.mesh.position.x, col.mesh.position.y + 0.12, col.z);
+              } else {
+                col.mesh.visible = false;
+                if (col.kind === 'rekebot') {
+                  rekebotsCollected += 1;
+                  audioManager.playRekebotPickup(col.lane);
+                  emitParticles(col.mesh.position.x, col.mesh.position.y, col.z, 0xfbbf24, 14);
+                } else if (col.kind === 'powerup') {
+                  powerupsCollected += 1;
+                  const pType = col.powerUpType ?? 'buna_magnet';
+                  const duration = getPowerUpDuration(pType, powerUpLevels[pType] ?? 0);
+                  powerUpStack = activatePowerUpInStack(powerUpStack, pType, duration);
+                  audioManager.playPowerupStart();
+                  emitParticles(col.mesh.position.x, col.mesh.position.y, col.z, 0x38bdf8, 14);
+                }
               }
               callbacks.onHudUpdate(buildSnapshot());
             }
@@ -3334,6 +3398,31 @@ export function mountBunaWorld(
         lastHudSync = now;
         callbacks.onHudUpdate(buildSnapshot());
       }
+    } else if (gameState === 'resuming') {
+      // Keep world motion, scrolling, distance, power-ups, and collision frozen during 3 -> 2 -> 1,
+      // while smoothly returning camera behind the upright runner (e.g. from Save Me! crash angle).
+      runnerRig.root.visible = true;
+      const targetFov = hasActivePowerUp(powerUpStack, 'jebena_boost') ? 68 : 60;
+      if (Math.abs(targetFov - camera.fov) > 0.01) {
+        camera.fov += (targetFov - camera.fov) * (1 - Math.exp(-6 * dt));
+        if (Math.abs(targetFov - camera.fov) <= 0.01) {
+          camera.fov = targetFov;
+        }
+      }
+      if (Math.abs(camera.fov - prevCameraFov) > 0.005) {
+        camera.updateProjectionMatrix();
+        prevCameraFov = camera.fov;
+      }
+
+      const shake = trauma * trauma;
+      const shakeX = (Math.random() - 0.5) * shake * 0.45;
+      const shakeY = (Math.random() - 0.5) * shake * 0.35;
+
+      _camTargetPos.set(physics.x * 0.55 + shakeX, 3.55 + physics.y * 0.35 + shakeY, 7.15);
+      _camTargetLook.set(physics.x * 0.4, 1.15 + physics.y * 0.25, -14);
+      camera.position.lerp(_camTargetPos, 1 - Math.exp(-9 * dt));
+      _camLook.lerp(_camTargetLook, 1 - Math.exp(-10 * dt));
+      camera.lookAt(_camLook);
     } else if (gameState === 'collision') {
       // Comedic floor-drag or Bajaj ground-fall failure animation before showing Results screen
       if (hitstopTimer > 0) {
@@ -3795,6 +3884,7 @@ export function mountBunaWorld(
     launchFromLobby,
     skipLaunchCutscene,
     pauseRun,
+    beginResumeCountdown,
     resumeRun,
     reviveRun,
     finalizeRunFromSaveMe,
@@ -3824,6 +3914,11 @@ export function mountBunaWorld(
       window.removeEventListener('pointerup', onWindowPointerUp);
       window.removeEventListener('pointermove', onWindowPointerMove);
       clearDynamicEntities();
+      for (const pooledAgelgel of surpriseBoxMeshPool) {
+        disposeAgelgelInstanceMaterials(pooledAgelgel);
+        scene.remove(pooledAgelgel);
+      }
+      surpriseBoxMeshPool.length = 0;
       obstaclePools.clear();
       trafficSystem?.dispose();
       kitchenStage.dispose();
@@ -3831,6 +3926,7 @@ export function mountBunaWorld(
       pouchKnotGeo.dispose();
       pouchMat.dispose();
       pouchTieMat.dispose();
+      disposeAgelgelCache(textures);
       disposeStackedBurlapCache(textures);
       disposeWorldTextures(textures);
       shockwaveRingGeo.dispose();

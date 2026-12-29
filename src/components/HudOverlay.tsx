@@ -1,8 +1,8 @@
 import React from 'react';
-import { CheckCircle2, Gift, Pause } from 'lucide-react';
+import { CheckCircle2, Pause } from 'lucide-react';
 import { buildHudDrainBars, MAX_ACTIVE_POWERUPS } from '../game/rules';
 import type { ActivePowerUpSlot, PowerUpType, RunStats } from '../game/types';
-import { PowerUpSvgIcon, SiniSvgIcon } from './BunaIcons';
+import { AgelgelSvgIcon, PowerUpSvgIcon, SiniSvgIcon } from './BunaIcons';
 import { useLanguage } from './LanguageContext';
 
 export interface MissionToastItem {
@@ -14,6 +14,7 @@ interface HudOverlayProps {
   stats: RunStats;
   missionToast?: MissionToastItem | null;
   isPaused?: boolean;
+  canPause?: boolean;
   siniPunchSeq?: number;
   onSiniTargetMeasure?: (x: number, y: number) => void;
   onPause: () => void;
@@ -25,6 +26,7 @@ export function HudOverlay({
   stats,
   missionToast = null,
   isPaused = false,
+  canPause = true,
   siniPunchSeq = 0,
   onSiniTargetMeasure,
   onPause,
@@ -143,9 +145,10 @@ export function HudOverlay({
               {(stats.surpriseBoxesCollected ?? 0) > 0 && (
                 <div
                   data-testid="hud-surprise-boxes"
+                  aria-label="Agelgel"
                   className="bg-[#231208]/90 border border-[#fbbf24]/70 rounded-lg px-2 py-1 flex items-center gap-1 shadow text-xs font-bold tabular-nums text-[#fde047] leading-none"
                 >
-                  <Gift className="w-3.5 h-3.5 shrink-0" />
+                  <AgelgelSvgIcon className="w-4 h-4 shrink-0" />
                   <span>{stats.surpriseBoxesCollected}</span>
                 </div>
               )}
@@ -153,16 +156,18 @@ export function HudOverlay({
           </div>
 
           {/* Logical End: Accessible Pause [P] */}
-          <div className={`${entryOpacity < 0.99 ? 'pointer-events-none' : 'pointer-events-auto'} flex items-center shrink-0`}>
+          <div className={`${!canPause || entryOpacity < 0.99 ? 'pointer-events-none opacity-65' : 'pointer-events-auto'} flex items-center shrink-0`}>
             <button
               type="button"
               tabIndex={-1}
+              disabled={!canPause || entryOpacity < 0.99}
               aria-label={t.pauseGame}
               onClick={(e) => {
                 e.currentTarget.blur();
+                if (!canPause) return;
                 onPause();
               }}
-              className="w-11 h-11 rounded-xl bg-[#f59e0b] hover:bg-[#fbbf24] active:scale-95 transition-transform border-2 border-[#fef08a] flex items-center justify-center text-[#231208] shadow-lg cursor-pointer"
+              className="w-11 h-11 rounded-xl bg-[#f59e0b] hover:bg-[#fbbf24] active:scale-95 transition-transform border-2 border-[#fef08a] flex items-center justify-center text-[#231208] shadow-lg cursor-pointer disabled:cursor-default"
             >
               <Pause className="w-5 h-5 fill-current" />
             </button>

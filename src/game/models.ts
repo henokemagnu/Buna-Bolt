@@ -13,8 +13,23 @@ import {
   createStackedBurlapObstacle,
   disposeStackedBurlapCache,
 } from './burlapModel';
+import {
+  animateAgelgelOpen,
+  createAgelgelMesh,
+  disposeAgelgelCache,
+  disposeAgelgelInstanceMaterials,
+  resetAgelgelMeshState,
+} from './agelgelModel';
 
-export { applyStackedBurlapVariant, disposeStackedBurlapCache };
+export {
+  animateAgelgelOpen,
+  applyStackedBurlapVariant,
+  createAgelgelMesh,
+  disposeAgelgelCache,
+  disposeAgelgelInstanceMaterials,
+  disposeStackedBurlapCache,
+  resetAgelgelMeshState,
+};
 
 export interface ArticulatedFingerRig {
   mcp: THREE.Group;
@@ -4025,100 +4040,7 @@ export function applySiniMeshMultiplier(
 }
 
 export function createSurpriseBoxMesh(textures: WorldTextures): THREE.Group {
-  const group = new THREE.Group();
-
-  const crateMat = new THREE.MeshStandardMaterial({
-    color: 0x5c280b,
-    emissive: 0x78350f,
-    emissiveIntensity: 0.25,
-    roughness: 0.42,
-    metalness: 0.14,
-  });
-
-  const goldRibbonMat = new THREE.MeshPhysicalMaterial({
-    color: 0xfacc15,
-    emissive: 0xf59e0b,
-    emissiveIntensity: 0.55,
-    roughness: 0.2,
-    metalness: 0.72,
-    clearcoat: 0.7,
-  });
-
-  // Main espresso-chest crate & slightly overhanging lid
-  const body = new THREE.Mesh(new THREE.BoxGeometry(0.68, 0.56, 0.68), crateMat);
-  body.position.y = -0.02;
-  group.add(body);
-
-  const lid = new THREE.Mesh(new THREE.BoxGeometry(0.76, 0.14, 0.76), crateMat);
-  lid.position.y = 0.31;
-  group.add(lid);
-
-  // Criss-crossing golden ribbon bands + lid trim
-  const ribbonX = new THREE.Mesh(new THREE.BoxGeometry(0.78, 0.71, 0.14), goldRibbonMat);
-  ribbonX.position.y = 0.04;
-  group.add(ribbonX);
-
-  const ribbonZ = new THREE.Mesh(new THREE.BoxGeometry(0.14, 0.71, 0.78), goldRibbonMat);
-  ribbonZ.position.y = 0.04;
-  group.add(ribbonZ);
-
-  // Top twin gift bow loops
-  const bowGeo = new THREE.TorusGeometry(0.11, 0.032, 8, 16);
-  const bowL = new THREE.Mesh(bowGeo, goldRibbonMat);
-  bowL.position.set(-0.11, 0.44, 0);
-  bowL.rotation.set(0.2, 0.2, 0.45);
-  group.add(bowL);
-
-  const bowR = new THREE.Mesh(bowGeo, goldRibbonMat);
-  bowR.position.set(0.11, 0.44, 0);
-  bowR.rotation.set(0.2, -0.2, -0.45);
-  group.add(bowR);
-
-  // Glowing golden halo ring + soft aura sprite matching Collectible pickups
-  const rimRing = new THREE.Mesh(
-    new THREE.TorusGeometry(0.62, 0.026, 10, 32),
-    new THREE.MeshBasicMaterial({
-      color: 0xfde047,
-      transparent: true,
-      opacity: 0.75,
-      blending: THREE.AdditiveBlending,
-      depthWrite: false,
-    }),
-  );
-  rimRing.rotation.x = Math.PI / 2.2;
-  rimRing.position.y = 0.02;
-  group.add(rimRing);
-
-  const glowSprite = new THREE.Sprite(
-    new THREE.SpriteMaterial({
-      map: textures.rekebotGlowMap,
-      color: 0xf59e0b,
-      transparent: true,
-      opacity: 0.85,
-      blending: THREE.AdditiveBlending,
-      depthWrite: false,
-    }),
-  );
-  glowSprite.position.y = 0.06;
-  glowSprite.scale.set(2.05, 2.05, 1);
-  group.add(glowSprite);
-
-  const shadowMat = new THREE.MeshBasicMaterial({
-    map: textures.contactShadowMap,
-    transparent: true,
-    depthWrite: false,
-    opacity: 0.34,
-  });
-  const shadow = new THREE.Mesh(new THREE.CircleGeometry(0.54, 18), shadowMat);
-  shadow.rotation.x = -Math.PI / 2;
-  shadow.position.y = 0.025 - 2.55;
-  group.add(shadow);
-
-  group.userData.rimRing = rimRing;
-  group.userData.glowSprite = glowSprite;
-  group.userData.shadow = shadow;
-  group.scale.setScalar(1.06);
-  return group;
+  return createAgelgelMesh(textures);
 }
 
 export function createRekebotMesh(textures: WorldTextures): THREE.Group {

@@ -1826,9 +1826,34 @@ export function evaluateSiniFlightBezier(
 export const MAX_REVIVES_PER_RUN = 5;
 export const SAVE_ME_FLOG_DELAY_SECONDS = 1.0;
 export const SAVE_ME_COUNTDOWN_SECONDS = 5;
+export const RESUME_COUNTDOWN_SECONDS = 3;
 export const REVIVE_INVULNERABILITY_SECONDS = 1.8;
 export const REVIVE_CLEAR_BEHIND_Z = 4.0;
 export const REVIVE_CLEAR_AHEAD_Z = -46.0;
+
+export function shouldFreezeSimulationForState(state: string): boolean {
+  return state === 'paused' || state === 'saveme' || state === 'resuming';
+}
+
+export function shouldAnimateReviveEffectsForState(state: string): boolean {
+  return state === 'resuming' || !shouldFreezeSimulationForState(state);
+}
+
+export function resolvePostCountdownInvulnerability(pendingReviveGrace: boolean): {
+  invulnerabilityTimer: number;
+  pendingReviveGrace: boolean;
+} {
+  if (pendingReviveGrace) {
+    return {
+      invulnerabilityTimer: REVIVE_INVULNERABILITY_SECONDS,
+      pendingReviveGrace: false,
+    };
+  }
+  return {
+    invulnerabilityTimer: 0,
+    pendingReviveGrace: false,
+  };
+}
 
 export function canOfferRevive(revivesUsed: number): boolean {
   const safeUsed = Number.isFinite(revivesUsed) ? Math.max(0, Math.floor(revivesUsed)) : 0;

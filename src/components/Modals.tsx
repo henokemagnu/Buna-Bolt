@@ -8,7 +8,6 @@ import {
   ChevronRight,
   Eye,
   EyeOff,
-  Gift,
   Globe,
   Home,
   Loader2,
@@ -62,6 +61,7 @@ import {
   type SurpriseBoxReward,
 } from '../game/types';
 import {
+  AgelgelSvgIcon,
   MissionSetSvgIcon,
   MultiplierSiniSvgIcon,
   PowerUpAbundanceSvgIcon,
@@ -122,20 +122,32 @@ import {
 } from '../services/profileHelpers';
 import { useLanguage } from './LanguageContext';
 
+export type PauseExitConfirmAction = 'restart' | 'main_menu';
+
 interface PauseModalProps {
   stats: RunStats;
+  isSubDialogOpen?: boolean;
   onResume: () => void;
   onRestart: () => void;
   onMainMenu: () => void;
 }
 
-export function PauseModal({ stats, onResume, onRestart, onMainMenu }: PauseModalProps) {
+export function PauseModal({
+  stats,
+  isSubDialogOpen = false,
+  onResume,
+  onRestart,
+  onMainMenu,
+}: PauseModalProps) {
   const { t, languageMeta } = useLanguage();
   return (
-    <div className="absolute inset-0 z-30 flex items-center justify-center bg-black/55 p-3.5">
+    <div
+      aria-hidden={isSubDialogOpen}
+      className="absolute inset-0 z-30 flex items-center justify-center bg-black/55 p-3.5"
+    >
       <div
         role="dialog"
-        aria-modal="true"
+        aria-modal={!isSubDialogOpen}
         aria-label={t.paused}
         dir={languageMeta.dir}
         className="w-full max-w-sm rounded-3xl bg-[#261409] border-2 border-[#f59e0b] p-6 shadow-2xl text-center"
@@ -163,27 +175,118 @@ export function PauseModal({ stats, onResume, onRestart, onMainMenu }: PauseModa
         <div className="flex flex-col gap-2.5">
           <button
             type="button"
+            disabled={isSubDialogOpen}
             onClick={onResume}
-            className="w-full py-3 rounded-xl bg-[#f59e0b] hover:bg-[#fbbf24] text-[#231208] font-laser uppercase text-lg leading-none flex items-center justify-center gap-2 cursor-pointer"
+            className="w-full py-3 rounded-xl bg-[#f59e0b] hover:bg-[#fbbf24] disabled:pointer-events-none text-[#231208] font-laser uppercase text-lg leading-none flex items-center justify-center gap-2 cursor-pointer"
           >
             <Play className="w-5 h-5 fill-current" />
             {t.resumeRun}
           </button>
           <button
             type="button"
+            data-testid="pause-restart-btn"
+            disabled={isSubDialogOpen}
             onClick={onRestart}
-            className="w-full py-2.5 rounded-xl bg-[#381d0e] hover:bg-[#4a2612] border border-[#d97706]/50 text-[#fef3c7] font-bold text-sm flex items-center justify-center gap-2 cursor-pointer"
+            className="w-full py-2.5 rounded-xl bg-[#381d0e] hover:bg-[#4a2612] disabled:pointer-events-none border border-[#d97706]/50 text-[#fef3c7] font-bold text-sm flex items-center justify-center gap-2 cursor-pointer"
           >
             <RotateCcw className="w-4 h-4" />
             {t.restart}
           </button>
           <button
             type="button"
+            data-testid="pause-main-menu-btn"
+            disabled={isSubDialogOpen}
             onClick={onMainMenu}
-            className="w-full py-2.5 rounded-xl bg-[#1a0d05] hover:bg-[#2b1609] border border-[#78350f] text-[#fde68a] font-bold text-sm flex items-center justify-center gap-2 cursor-pointer"
+            className="w-full py-2.5 rounded-xl bg-[#1a0d05] hover:bg-[#2b1609] disabled:pointer-events-none border border-[#78350f] text-[#fde68a] font-bold text-sm flex items-center justify-center gap-2 cursor-pointer"
           >
             <Home className="w-4 h-4" />
             {t.mainMenu}
+          </button>
+        </div>
+      </div>
+    </div>
+  );
+}
+
+interface PauseExitConfirmModalProps {
+  action: PauseExitConfirmAction;
+  isProcessing?: boolean;
+  onCancel: () => void;
+  onProceed: () => void;
+}
+
+export function PauseExitConfirmModal({
+  action,
+  isProcessing = false,
+  onCancel,
+  onProceed,
+}: PauseExitConfirmModalProps) {
+  const { t, languageMeta } = useLanguage();
+  const title =
+    action === 'restart' ? t.pauseConfirmRestartTitle : t.pauseConfirmMenuTitle;
+
+  return (
+    <div
+      data-testid="pause-confirm-backdrop"
+      onClick={(e) => {
+        if (e.target === e.currentTarget && !isProcessing) {
+          onCancel();
+        }
+      }}
+      style={{
+        backdropFilter: 'blur(4px)',
+        WebkitBackdropFilter: 'blur(4px)',
+      }}
+      className="animate-modal-backdrop-in absolute inset-0 z-40 flex items-center justify-center bg-black/70 p-4"
+    >
+      <div
+        role="alertdialog"
+        aria-modal="true"
+        aria-labelledby="pause-confirm-title"
+        aria-describedby="pause-confirm-desc"
+        dir={languageMeta.dir}
+        data-testid="pause-confirm-dialog"
+        className="animate-modal-pop-in w-full max-w-[330px] rounded-2xl bg-[#261409] border-2 border-[#f59e0b] p-5 shadow-[0_20px_50px_rgba(0,0,0,0.85),0_0_26px_rgba(245,158,11,0.24)] space-y-4 text-center"
+      >
+        <div className="flex flex-col items-center gap-2.5">
+          <div className="w-14 h-14 rounded-2xl bg-[#3d180c] border-2 border-[#f59e0b]/90 flex items-center justify-center shadow-[0_0_18px_rgba(245,158,11,0.28)]">
+            <AlertTriangle className="w-8 h-8 text-[#fde047]" />
+          </div>
+          <h3
+            id="pause-confirm-title"
+            className="font-laser uppercase text-xl leading-tight text-[#fde047]"
+          >
+            {title}
+          </h3>
+        </div>
+
+        <div className="rounded-xl bg-[#1a0d05] border border-[#78350f] p-3.5">
+          <p
+            id="pause-confirm-desc"
+            className="text-xs font-semibold text-[#fef3c7]/90 leading-relaxed"
+          >
+            {t.pauseConfirmWarningBody}
+          </p>
+        </div>
+
+        <div className="flex gap-2.5">
+          <button
+            type="button"
+            data-testid="pause-confirm-cancel"
+            disabled={isProcessing}
+            onClick={onCancel}
+            className="flex-1 py-2.5 px-3 rounded-xl bg-[#2b170b] hover:bg-[#3d2110] disabled:opacity-60 border border-[#78350f] text-sm font-bold text-[#fde68a] cursor-pointer"
+          >
+            {t.cancel}
+          </button>
+          <button
+            type="button"
+            data-testid="pause-confirm-proceed"
+            disabled={isProcessing}
+            onClick={onProceed}
+            className="flex-1 py-2.5 px-3 rounded-xl bg-[#dc2626] hover:bg-[#ef4444] disabled:opacity-60 border border-[#fbbf24]/80 text-sm font-extrabold text-[#fffbeb] cursor-pointer shadow-md"
+          >
+            {t.pauseConfirmProceed}
           </button>
         </div>
       </div>
@@ -201,7 +304,7 @@ export function ResumeCountdownOverlay({ count }: ResumeCountdownOverlayProps) {
       data-testid="resume-countdown-overlay"
       aria-live="assertive"
       aria-label={`Resuming in ${count}`}
-      className="absolute inset-0 z-30 flex items-center justify-center select-none"
+      className="absolute inset-0 z-30 pointer-events-auto flex items-center justify-center select-none"
     >
       <div
         key={count}
@@ -611,11 +714,14 @@ export function GameOverModal({
           >
             <div className="flex items-center justify-between gap-2 text-xs font-bold text-[#fde047]">
               <span className="inline-flex items-center gap-1.5">
-                <Gift className="w-4 h-4 text-[#facc15] shrink-0" />
+                <AgelgelSvgIcon
+                  isOpen={freeBoxState === 'opening' || freeBoxState === 'reward'}
+                  className="w-5 h-5 shrink-0"
+                />
                 <span>
                   {freeBoxesAvailable > 0
                     ? formatText(t.freeSurpriseBoxesAvailable, { count: freeBoxesAvailable })
-                    : t.tabSurpriseBox}
+                    : t.agelgelFullTitle}
                 </span>
               </span>
               {collectedBoxesThisRun > 0 && (
@@ -666,7 +772,7 @@ export function GameOverModal({
                 onClick={handleOpenGameOverFreeBox}
                 className="w-full py-2 px-3 rounded-xl bg-gradient-to-r from-[#d97706] via-[#f59e0b] to-[#fbbf24] hover:from-[#b45309] hover:to-[#f59e0b] disabled:opacity-60 text-[#231208] font-extrabold text-xs flex items-center justify-center gap-1.5 shadow-md cursor-pointer"
               >
-                <Gift className="w-3.5 h-3.5 shrink-0" />
+                <AgelgelSvgIcon isOpen={freeBoxState === 'opening'} className="w-4 h-4 shrink-0" />
                 <span>
                   {freeBoxState === 'opening'
                     ? t.opening
@@ -1859,10 +1965,10 @@ function getRarityStyle(rarity: SurpriseBoxRarity) {
 }
 
 const SURPRISE_BOX_TEASERS: readonly string[] = [
-  "Dare to peek? Even Auntie won't spoil this!",
-  "Shake it twice and hope it's not just steam.",
-  'One box stands between you and pure buna glory.',
-  "Spend 300 Sini. Pretend you're totally responsible.",
+  "Dare to untie the Agelgel? Even Auntie won't spoil this!",
+  "Lift the raw-hide straps and see what's tucked inside.",
+  'One stitched Agelgel stands between you and pure buna glory.',
+  "Spend 300 Sini on an Agelgel. Pretend you're totally responsible.",
 ];
 
 export function MeModal({
@@ -1990,7 +2096,7 @@ export function MeModal({
         missing: Math.max(0, SURPRISE_BOX_COST_SINI - profile.totalSini),
         target: {
           kind: 'surprise_box',
-          name: t.tabSurpriseBox,
+          name: t.agelgelFullTitle,
         },
       });
       return;
@@ -2143,7 +2249,7 @@ export function MeModal({
                 : 'text-[#fde68a]/75 hover:text-[#fde68a] hover:bg-[#2c1507]'
             }`}
           >
-            <Gift className="w-3.5 h-3.5 shrink-0" />
+            <AgelgelSvgIcon className="w-4 h-4 shrink-0" />
             <span className="whitespace-nowrap truncate max-w-full">{t.tabSurpriseBox}</span>
           </button>
         </div>
@@ -2811,7 +2917,7 @@ export function MeModal({
         );
       })()}
 
-      {/* SUBMENU 4: SURPRISE BOX (FREE TOKENS OR 300 SINI) */}
+      {/* SUBMENU 4: አገልግል (AGELGEL) (FREE TOKENS OR 300 SINI) */}
       {activeTab === 'surprise_box' && (
         <div
           dir={languageMeta.dir}
@@ -2820,15 +2926,15 @@ export function MeModal({
           {/* Header & Loot Teaser */}
           <div className="space-y-1 w-full">
             <div className="flex items-center justify-center gap-2">
-              <Gift className="w-5 h-5 text-[#facc15]" />
+              <AgelgelSvgIcon className="w-6 h-6 shrink-0" />
               <h3 className="font-laser uppercase text-lg text-[#fde047] leading-none">
-                {t.tabSurpriseBox}
+                {t.agelgelFullTitle}
               </h3>
             </div>
             <p className="text-xs text-[#fde68a]/90 font-medium">{t.surpriseBoxHint}</p>
             {freeSurpriseBoxes > 0 && (
               <div className="inline-flex items-center gap-1.5 px-3 py-1 rounded-lg bg-[#14532d]/70 border border-[#4ade80]/60 text-xs font-extrabold text-[#86efac] tabular-nums">
-                <Gift className="w-3.5 h-3.5 shrink-0" />
+                <AgelgelSvgIcon className="w-4 h-4 shrink-0" />
                 <span>{formatText(t.freeSurpriseBoxesAvailable, { count: freeSurpriseBoxes })}</span>
               </div>
             )}
@@ -2840,16 +2946,18 @@ export function MeModal({
             </div>
           </div>
 
-          {/* Central Surprise Box Display */}
+          {/* Central Agelgel Display */}
           <div className="flex-1 flex flex-col items-center justify-center w-full px-2 py-1 min-h-[160px]">
             {boxState === 'idle' && (
               <div className="flex flex-col items-center gap-3">
-                {/* Glowing traditional Ethiopian Rekebot gift box */}
+                {/* Glowing traditional Ethiopian Agelgel */}
                 <div className="relative">
                   <div className="absolute -inset-4 bg-gradient-to-r from-[#f59e0b]/20 via-[#ec4899]/20 to-[#a855f7]/20 rounded-full blur-xl animate-pulse" />
-                  <div className="relative w-28 h-28 rounded-2xl bg-gradient-to-br from-[#451a03] via-[#261409] to-[#1a0d05] border-2 border-[#f59e0b] shadow-[0_0_25px_rgba(245,158,11,0.4)] flex flex-col items-center justify-center p-2.5">
-                    <Gift className="w-12 h-12 text-[#fde047] drop-shadow-md" />
-                    <span className="font-laser text-[11px] text-[#fde047] uppercase mt-1">Addis Gift</span>
+                  <div className="relative w-28 h-28 rounded-2xl bg-gradient-to-br from-[#451a03] via-[#261409] to-[#1a0d05] border-2 border-[#f59e0b] shadow-[0_0_25px_rgba(245,158,11,0.4)] flex flex-col items-center justify-center p-2">
+                    <AgelgelSvgIcon className="w-16 h-16 drop-shadow-md" />
+                    <span className="font-laser text-[10px] text-[#fde047] uppercase mt-0.5">
+                      Agelgel
+                    </span>
                   </div>
                 </div>
 
@@ -2872,7 +2980,7 @@ export function MeModal({
                 <div className="relative">
                   <div className="absolute -inset-6 bg-[#f59e0b]/30 rounded-full blur-2xl animate-ping" />
                   <div className="relative w-28 h-28 rounded-2xl bg-[#451a03] border-2 border-[#facc15] shadow-[0_0_35px_rgba(250,204,21,0.8)] flex flex-col items-center justify-center p-2.5 animate-bounce">
-                    <Sparkles className="w-12 h-12 text-[#fde047] animate-spin" />
+                    <AgelgelSvgIcon isOpen className="w-16 h-16 drop-shadow-[0_0_12px_rgba(253,224,71,0.75)]" />
                   </div>
                 </div>
                 <p className="font-laser uppercase text-sm text-[#fde047]">{t.opening}</p>
@@ -2925,7 +3033,7 @@ export function MeModal({
                       : 'bg-[#292524] hover:bg-[#3a3432] border border-[#78350f]/80 text-[#fde68a]/85'
                   }`}
                 >
-                  <Gift className="w-4 h-4 shrink-0" />
+                  <AgelgelSvgIcon className="w-5 h-5 shrink-0" />
                   <span>
                     {freeSurpriseBoxes > 0
                       ? formatText(t.openFreeSurpriseBox, { count: freeSurpriseBoxes })
@@ -2947,7 +3055,7 @@ export function MeModal({
                       : 'bg-[#292524] hover:bg-[#3a3432] border border-[#78350f]/80 text-[#fde68a]/85 cursor-pointer'
                 }`}
               >
-                <Gift className="w-4 h-4 shrink-0" />
+                <AgelgelSvgIcon isOpen={boxState === 'opening'} className="w-5 h-5 shrink-0" />
                 <span>
                   {boxState === 'opening'
                     ? t.opening
@@ -3053,7 +3161,7 @@ export function MeModal({
                         <SurpriseBoxCadenceSvgIcon className="w-10 h-10" />
                       )
                     ) : (
-                      <Gift className="w-9 h-9 text-[#fde047]" />
+                      <AgelgelSvgIcon className="w-10 h-10" />
                     )
                   ) : isRekebot ? (
                     <RekebotSvgIcon className="w-9 h-9" />

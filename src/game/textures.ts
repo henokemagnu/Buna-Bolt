@@ -4,6 +4,11 @@ import {
   disposeBurlapPbrTextures,
   type BurlapPbrTextures,
 } from './burlapTextures';
+import {
+  createAgelgelPbrTextures,
+  disposeAgelgelPbrTextures,
+  type AgelgelPbrTextures,
+} from './agelgelTextures';
 
 export interface WorldTextures {
   roadMap: THREE.CanvasTexture;
@@ -74,6 +79,7 @@ export interface WorldTextures {
   sefedPowerUpMap: THREE.CanvasTexture;
   sefedPowerUpBump: THREE.CanvasTexture;
   burlap: BurlapPbrTextures;
+  agelgel: AgelgelPbrTextures;
 }
 
 export function createWorldTextures(maxAnisotropy: number, textureScale = 1): WorldTextures {
@@ -2440,6 +2446,7 @@ export function createWorldTextures(maxAnisotropy: number, textureScale = 1): Wo
   const sefedPowerUpBump = tuneTex(new THREE.CanvasTexture(sefedBmpCanvas), false);
 
   const burlap = createBurlapPbrTextures(makeCanvas, tuneTex);
+  const agelgel = createAgelgelPbrTextures(makeCanvas, tuneTex);
 
   return {
     roadMap,
@@ -2500,6 +2507,7 @@ export function createWorldTextures(maxAnisotropy: number, textureScale = 1): Wo
     sefedPowerUpMap,
     sefedPowerUpBump,
     burlap,
+    agelgel,
   };
 }
 
@@ -2512,9 +2520,10 @@ export function disposeWorldTextures(textures: WorldTextures): void {
   };
 
   disposeBurlapPbrTextures(textures.burlap);
+  disposeAgelgelPbrTextures(textures.agelgel);
 
   for (const [key, value] of Object.entries(textures)) {
-    if (key === 'burlap') continue;
+    if (key === 'burlap' || key === 'agelgel') continue;
     if (Array.isArray(value)) {
       for (const item of value) {
         if (item instanceof THREE.Texture) disposeTex(item);

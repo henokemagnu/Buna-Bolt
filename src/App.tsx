@@ -47,6 +47,7 @@ import {
   getAvailableRekebotsForRevive,
   getReviveCost,
   MAX_REVIVES_PER_RUN,
+  RESUME_COUNTDOWN_SECONDS,
   SAVE_ME_COUNTDOWN_SECONDS,
 } from './game/rules';
 import { mountBunaWorld, type BunaWorldController, type LaunchOverlayProgress } from './game/world';
@@ -91,7 +92,7 @@ import { HudOverlay, type MissionToastItem } from './components/HudOverlay';
 import { LanguageProvider, useLanguage } from './components/LanguageContext';
 import { LoadingScreen } from './components/LoadingScreen';
 import { StudioIntro } from './components/StudioIntro';
-import type { ProfileUpdatePayload } from './components/Modals';
+import type { PauseExitConfirmAction, ProfileUpdatePayload } from './components/Modals';
 import { TelegramOnlyGate } from './components/TelegramOnlyGate';
 import { TitleOverlay } from './components/TitleOverlay';
 
@@ -112,6 +113,9 @@ const MissionsModal = React.lazy(() =>
 );
 const PauseModal = React.lazy(() =>
   import('./components/Modals').then((m) => ({ default: m.PauseModal })),
+);
+const PauseExitConfirmModal = React.lazy(() =>
+  import('./components/Modals').then((m) => ({ default: m.PauseExitConfirmModal })),
 );
 const ResumeCountdownOverlay = React.lazy(() =>
   import('./components/Modals').then((m) => ({ default: m.ResumeCountdownOverlay })),
@@ -250,6 +254,10 @@ function BunaBoltApp() {
   const [resumeCountdown, setResumeCountdown] = useState<number | null>(null);
   const resumeCountdownRef = useRef<number | null>(null);
   resumeCountdownRef.current = resumeCountdown;
+  const [pauseConfirmAction, setPauseConfirmAction] = useState<PauseExitConfirmAction | null>(null);
+  const pauseConfirmActionRef = useRef<PauseExitConfirmAction | null>(null);
+  pauseConfirmActionRef.current = pauseConfirmAction;
+  const pauseExitLockRef = useRef(false);
   const blockingIntroRef = useRef(true);
   blockingIntroRef.current = introPhase !== 'done';
 
@@ -712,8 +720,18 @@ function BunaBoltApp() {
           setSiniPunchSeq((n) => n + 1);
         },
         onStateChange: (next) => {
-          if (next === 'saveme' || next === 'title' || next === 'playing') {
+          gameStateRef.current = next;
+          if (next === 'saveme' || next === 'title' || next === 'playing' || next === 'resuming') {
             saveMeLockRef.current = false;
+          }
+          if (next !== 'paused') {
+            pauseConfirmActionRef.current = null;
+            setPauseConfirmAction(null);
+            pauseExitLockRef.current = false;
+          }
+          if (next !== 'resuming') {
+            resumeCountdownRef.current = null;
+            setResumeCountdown(null);
           }
           if (next === 'launching') {
             launchStartedAtRef.current = performance.now();
@@ -752,6 +770,7 @@ function BunaBoltApp() {
     lockPortraitOrientation();
     clearMissionToastState();
     initMissionRunTrack(profileRef.current);
+    resumeCountdownRef.current = null;
     setResumeCountdown(null);
     setOpenModal(null);
     setNewlyCompletedMissions([]);
@@ -774,6 +793,7 @@ function BunaBoltApp() {
     lockPortraitOrientation();
     clearMissionToastState();
     initMissionRunTrack(profileRef.current);
+    resumeCountdownRef.current = null;
     setResumeCountdown(null);
     setOpenModal(null);
     setNewlyCompletedMissions([]);
@@ -795,6 +815,13 @@ function BunaBoltApp() {
     // Brief double-tap guard so frantic taps on RUN NOW cannot skip the opening burst
     if (performance.now() - launchStartedAtRef.current < 160) return;
     worldRef.current?.skipLaunchCutscene();
+  }, []);
+
+  const startResumeCountdown = useCallback(() => {
+    if (resumeCountdownRef.current !== null) return;
+    audioManager.playMenuClick();
+    resumeCountdownRef.current = RESUME_COUNTDOWN_SECONDS;
+    setResumeCountdown(RESUME_COUNTDOWN_SECONDS);
   }, []);
 
   const handleSaveMe = useCallback(() => {
@@ -839,8 +866,9 @@ function BunaBoltApp() {
       return;
     }
 
+    startResumeCountdown();
     saveMeLockRef.current = false;
-  }, []);
+  }, [startResumeCountdown]);
 
   const handleSkipSaveMe = useCallback(() => {
     if (saveMeLockRef.current || gameStateRef.current !== 'saveme') return;
@@ -854,24 +882,114 @@ function BunaBoltApp() {
   }, []);
 
   const handleResumeRequest = useCallback(() => {
-    if (gameStateRef.current !== 'paused' || resumeCountdownRef.current !== null) return;
+    if (
+      gameStateRef.current !== 'paused' ||
+      resumeCountdownRef.current !== null ||
+      pauseConfirmActionRef.current !== null
+    ) {
+      return;
+    }
+    const started = worldRef.current?.beginResumeCountdown() ?? false;
+    if (!started) return;
+    startResumeCountdown();
+  }, [startResumeCountdown]);
+
+  const handleRequestPauseConfirm = useCallback((action: PauseExitConfirmAction) => {
+    if (
+      gameStateRef.current !== 'paused' ||
+      resumeCountdownRef.current !== null ||
+      pauseExitLockRef.current
+    ) {
+      return;
+    }
     audioManager.playMenuClick();
-    setResumeCountdown(3);
+    pauseConfirmActionRef.current = action;
+    setPauseConfirmAction(action);
   }, []);
+
+  const handleCancelPauseConfirm = useCallback(() => {
+    if (pauseExitLockRef.current || pauseConfirmActionRef.current === null) return;
+    audioManager.playMenuClick();
+    pauseConfirmActionRef.current = null;
+    setPauseConfirmAction(null);
+  }, []);
+
+  const handleAbortToMainMenu = useCallback(() => {
+    clearMissionToastState();
+    initMissionRunTrack(profileRef.current);
+    resumeCountdownRef.current = null;
+    setResumeCountdown(null);
+    setOpenModal(null);
+    setNewlyCompletedMissions([]);
+    setLastSetBonusRekebots(0);
+    setLeaderboardSyncStatus('idle');
+    setSiniPunchSeq(0);
+    saveMeLockRef.current = false;
+    setRunStats(INITIAL_STATS);
+    audioManager.playMenuClick();
+    worldRef.current?.returnToTitle();
+  }, [clearMissionToastState, initMissionRunTrack]);
+
+  const handleProceedPauseConfirm = useCallback(() => {
+    if (pauseExitLockRef.current) return;
+    const action = pauseConfirmActionRef.current;
+    if (!action || gameStateRef.current !== 'paused') return;
+    pauseExitLockRef.current = true;
+    pauseConfirmActionRef.current = null;
+    setPauseConfirmAction(null);
+    if (action === 'restart') {
+      setRunStats(INITIAL_STATS);
+      handleStart();
+    } else {
+      handleAbortToMainMenu();
+    }
+  }, [handleAbortToMainMenu, handleStart]);
 
   useEffect(() => {
     if (resumeCountdown === null) return;
     const timer = window.setTimeout(() => {
+      if (gameStateRef.current !== 'resuming') {
+        resumeCountdownRef.current = null;
+        setResumeCountdown(null);
+        return;
+      }
       if (resumeCountdown > 1) {
         audioManager.playMenuClick();
-        setResumeCountdown(resumeCountdown - 1);
+        const nextCount = resumeCountdown - 1;
+        resumeCountdownRef.current = nextCount;
+        setResumeCountdown(nextCount);
       } else {
+        resumeCountdownRef.current = null;
         setResumeCountdown(null);
         worldRef.current?.resumeRun();
       }
     }, 1000);
     return () => window.clearTimeout(timer);
   }, [resumeCountdown]);
+
+  // Cancel active 3-2-1 countdown cleanly into Pause if app/tab is backgrounded
+  useEffect(() => {
+    const cancelCountdownToPaused = () => {
+      if (gameStateRef.current === 'resuming' || resumeCountdownRef.current !== null) {
+        resumeCountdownRef.current = null;
+        setResumeCountdown(null);
+        if (worldRef.current?.getState() === 'resuming') {
+          worldRef.current.pauseRun();
+        }
+      }
+    };
+    const onVisibilityChange = () => {
+      if (document.visibilityState === 'hidden') {
+        cancelCountdownToPaused();
+      }
+    };
+    window.addEventListener('pagehide', cancelCountdownToPaused);
+    document.addEventListener('visibilitychange', onVisibilityChange);
+    return () => {
+      window.removeEventListener('pagehide', cancelCountdownToPaused);
+      document.removeEventListener('visibilitychange', onVisibilityChange);
+    };
+  }, []);
 
   const handleToggleMute = useCallback(() => {
     const next = !audioManager.isMuted();
@@ -1449,6 +1567,25 @@ function BunaBoltApp() {
         return;
       }
 
+      if (state === 'resuming') {
+        if (
+          e.code === 'ArrowLeft' ||
+          e.code === 'ArrowRight' ||
+          e.code === 'ArrowUp' ||
+          e.code === 'ArrowDown' ||
+          e.code === 'KeyP' ||
+          e.code === 'Escape' ||
+          e.code === 'KeyA' ||
+          e.code === 'KeyD' ||
+          e.code === 'KeyW' ||
+          e.code === 'KeyS' ||
+          e.code === 'Space'
+        ) {
+          e.preventDefault();
+        }
+        return;
+      }
+
       if (e.code === 'Escape' || e.code === 'KeyP') {
         if (modal) {
           if (modal === 'me') {
@@ -1471,7 +1608,11 @@ function BunaBoltApp() {
         }
         if (state === 'paused') {
           e.preventDefault();
-          handleResumeRequest();
+          if (pauseConfirmActionRef.current !== null) {
+            handleCancelPauseConfirm();
+          } else {
+            handleResumeRequest();
+          }
           return;
         }
       }
@@ -1525,7 +1666,14 @@ function BunaBoltApp() {
 
     window.addEventListener('keydown', onKeyDown);
     return () => window.removeEventListener('keydown', onKeyDown);
-  }, [handleStart, handleLaunchFromLobby, handleToggleMute, handleResumeRequest, handleSkipSaveMe]);
+  }, [
+    handleStart,
+    handleLaunchFromLobby,
+    handleToggleMute,
+    handleResumeRequest,
+    handleCancelPauseConfirm,
+    handleSkipSaveMe,
+  ]);
 
   // Reliable Mobile Touch Gestures: Swipe L/R/Up/Down + Double Tap (Section 3.2)
   useEffect(() => {
@@ -1739,19 +1887,20 @@ function BunaBoltApp() {
       )}
 
       {(gameState === 'playing' ||
+        gameState === 'resuming' ||
         gameState === 'collision' ||
-        (gameState === 'launching' && (launchProgress?.hudOpacity ?? 0) > 0.005) ||
-        (gameState === 'paused' && resumeCountdown !== null)) && (
+        (gameState === 'launching' && (launchProgress?.hudOpacity ?? 0) > 0.005)) && (
         <HudOverlay
           stats={runStats}
           missionToast={activeMissionToast}
-          isPaused={gameState === 'paused' || gameState === 'collision'}
+          isPaused={gameState === 'resuming' || gameState === 'collision'}
+          canPause={gameState === 'playing'}
           siniPunchSeq={siniPunchSeq}
           entryOpacity={gameState === 'launching' ? (launchProgress?.hudOpacity ?? 0) : 1}
           entryOffsetY={gameState === 'launching' ? (launchProgress?.hudOffsetY ?? 10) : 0}
           onSiniTargetMeasure={handleSiniTargetMeasure}
           onPause={() => {
-            if (resumeCountdownRef.current === null) {
+            if (gameStateRef.current === 'playing' && resumeCountdownRef.current === null) {
               worldRef.current?.pauseRun();
             }
           }}
@@ -1759,20 +1908,25 @@ function BunaBoltApp() {
       )}
 
       <Suspense fallback={null}>
-        {gameState === 'paused' && resumeCountdown === null && (
+        {gameState === 'paused' && (
           <PauseModal
             stats={runStats}
+            isSubDialogOpen={pauseConfirmAction !== null}
             onResume={handleResumeRequest}
-            onRestart={handleStart}
-            onMainMenu={() => {
-              clearMissionToastState();
-              setResumeCountdown(null);
-              worldRef.current?.returnToTitle();
-            }}
+            onRestart={() => handleRequestPauseConfirm('restart')}
+            onMainMenu={() => handleRequestPauseConfirm('main_menu')}
           />
         )}
 
-        {gameState === 'paused' && resumeCountdown !== null && (
+        {gameState === 'paused' && pauseConfirmAction !== null && (
+          <PauseExitConfirmModal
+            action={pauseConfirmAction}
+            onCancel={handleCancelPauseConfirm}
+            onProceed={handleProceedPauseConfirm}
+          />
+        )}
+
+        {gameState === 'resuming' && resumeCountdown !== null && (
           <ResumeCountdownOverlay count={resumeCountdown} />
         )}
 

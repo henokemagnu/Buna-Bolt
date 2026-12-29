@@ -358,54 +358,167 @@ export function MultiplierSiniSvgIcon({ className = 'w-8 h-8' }: { className?: s
   );
 }
 
+export function AgelgelSvgIcon({
+  className = 'w-8 h-8',
+  isOpen = false,
+}: {
+  className?: string;
+  isOpen?: boolean;
+}) {
+  return (
+    <svg viewBox="0 0 36 36" className={className} aria-hidden="true">
+      {/* Tall asymmetric cream raw-hide carrying strap */}
+      <path
+        d="M15.2 12.6C16.2 7.2 18.8 3.6 15.2 3.6C12.2 3.6 15.4 2.1 19.8 3.7C24.2 5.3 25.4 10.6 25.8 14.8"
+        fill="none"
+        stroke="#e6d6ae"
+        strokeWidth="2.1"
+        strokeLinecap="round"
+        strokeLinejoin="round"
+      />
+      <path
+        d="M15.2 12.6C16.2 7.2 18.8 3.6 15.2 3.6C12.2 3.6 15.4 2.1 19.8 3.7C24.2 5.3 25.4 10.6 25.8 14.8"
+        fill="none"
+        stroke="#9a7c4d"
+        strokeWidth="0.65"
+        strokeLinecap="round"
+        opacity="0.7"
+      />
+
+      {/* Lower bowl body (warm reddish-brown cognac leather) */}
+      <path
+        d="M5.4 20.6C5.8 27.6 10.8 32 18 32C25.2 32 30.2 27.6 30.6 20.6Z"
+        fill="#a34f26"
+        stroke="#4f220c"
+        strokeWidth="1.15"
+      />
+      {/* Warm mottled highlight on lower bowl */}
+      <path
+        d="M9 22.8C10.4 27.8 14 29.9 18 29.9C22 29.9 25.4 27.8 26.8 23.2"
+        fill="none"
+        stroke="#c96f3c"
+        strokeWidth="1.3"
+        strokeLinecap="round"
+        opacity="0.55"
+      />
+
+      {/* Peeking woven grass/straw collar along the seam */}
+      <ellipse cx="18" cy="20.4" rx="12.1" ry="2.2" fill="#cbb788" stroke="#634f2b" strokeWidth="0.85" />
+      <path
+        d="M7.8 20.3h20.4"
+        stroke="#786135"
+        strokeWidth="0.9"
+        strokeDasharray="1.4 1.3"
+      />
+
+      {/* Dark recessed saddle-stitching along lower bowl rim */}
+      <path
+        d="M6.4 21.8C10.5 23.2 25.5 23.2 29.6 21.8"
+        fill="none"
+        stroke="#2c1408"
+        strokeWidth="1.25"
+        strokeDasharray="1.3 1.7"
+        strokeLinecap="round"
+      />
+
+      {/* Inner warm glow when open */}
+      {isOpen && (
+        <ellipse cx="18" cy="19.5" rx="7.5" ry="2.3" fill="#fde047" opacity="0.92" />
+      )}
+
+      {/* Domed conical lid + crisscrossing rawhide straps */}
+      <g transform={isOpen ? 'translate(0, -4.2) rotate(-10 18 17)' : undefined}>
+        <path
+          d="M4.8 19.6C5.6 17.8 12.2 12.4 18 12.4C23.8 12.4 30.4 17.8 31.2 19.6C28.4 21.4 7.6 21.4 4.8 19.6Z"
+          fill="#b86032"
+          stroke="#4f220c"
+          strokeWidth="1.15"
+        />
+        {/* Faint pale wear highlight near dome crown */}
+        <ellipse cx="20.2" cy="14.1" rx="2.4" ry="0.9" fill="#dfc49c" opacity="0.48" />
+        {/* Lid edge stitches */}
+        <path
+          d="M5.9 19.2C10.5 20.6 25.5 20.6 30.1 19.2"
+          fill="none"
+          stroke="#3b1908"
+          strokeWidth="1.05"
+          strokeDasharray="1.2 1.6"
+          strokeLinecap="round"
+        />
+        {/* Top raw-hide harness ring */}
+        <ellipse
+          cx="18"
+          cy="13.2"
+          rx="4.4"
+          ry="1.2"
+          fill="none"
+          stroke="#e6d6ae"
+          strokeWidth="1.5"
+        />
+        {/* Crisscrossing rawhide straps over lid down to bowl sides */}
+        <path
+          d="M14.2 13.7C11 15.6 7.4 17.8 6.4 20.5M21.8 13.7C25 15.6 28.6 17.8 29.6 20.5M19.8 14.2L22.2 22.8"
+          fill="none"
+          stroke="#e6d6ae"
+          strokeWidth="1.55"
+          strokeLinecap="round"
+        />
+        <rect x="21.2" y="21.4" width="2.1" height="2.4" rx="0.5" fill="#d9c698" stroke="#5e4421" strokeWidth="0.45" />
+      </g>
+    </svg>
+  );
+}
+
 export function SurpriseBoxCadenceSvgIcon({ className = 'w-8 h-8' }: { className?: string }) {
   return (
     <svg viewBox="0 0 36 36" className={className} aria-hidden="true">
       {/* Distance radar arcs */}
       <path
-        d="M8 10.5a13.5 13.5 0 0 1 20 0"
+        d="M7.5 8.5a14 14 0 0 1 21 0"
         fill="none"
         stroke="#fbbf24"
-        strokeWidth="1.6"
+        strokeWidth="1.55"
         strokeLinecap="round"
-        opacity="0.7"
+        opacity="0.72"
       />
       <path
-        d="M11.5 13.2a8.5 8.5 0 0 1 13 0"
+        d="M11 11.2a9 9 0 0 1 14 0"
         fill="none"
         stroke="#fde047"
-        strokeWidth="1.6"
+        strokeWidth="1.55"
         strokeLinecap="round"
       />
-      {/* Espresso wood Surprise Crate */}
-      <rect
-        x="8.5"
-        y="15"
-        width="19"
-        height="14.5"
-        rx="2.6"
-        fill="#5c280b"
-        stroke="#f59e0b"
-        strokeWidth="1.6"
-      />
-      <rect
-        x="7.2"
-        y="13.8"
-        width="21.6"
-        height="4"
-        rx="1.4"
-        fill="#78350f"
-        stroke="#facc15"
-        strokeWidth="1.3"
-      />
-      {/* Golden ribbon & bow */}
-      <rect x="16.4" y="13.8" width="3.2" height="15.7" fill="#facc15" />
-      <rect x="8.5" y="21" width="19" height="2.6" fill="#facc15" />
+      {/* Agelgel carry loop */}
       <path
-        d="M18 13.8c-2-2.2-4.4-1.8-4.2 0 .2 1.2 2.4 1 4.2 0zm0 0c2-2.2 4.4-1.8 4.2 0-.2 1.2-2.4 1-4.2 0z"
-        fill="#fde047"
-        stroke="#b45309"
-        strokeWidth="0.7"
+        d="M16 17.4C16.8 13.5 19 11.2 21.8 12.2C24 13 24.4 16 24.6 18.6"
+        fill="none"
+        stroke="#e6d6ae"
+        strokeWidth="1.7"
+        strokeLinecap="round"
+      />
+      {/* Lower leather bowl */}
+      <path
+        d="M7.2 22.4C7.6 28 11.8 31.4 18 31.4C24.2 31.4 28.4 28 28.8 22.4Z"
+        fill="#a34f26"
+        stroke="#f59e0b"
+        strokeWidth="1.2"
+      />
+      {/* Woven seam */}
+      <ellipse cx="18" cy="22.1" rx="10.2" ry="1.7" fill="#cbb788" />
+      {/* Domed lid & straps */}
+      <path
+        d="M6.8 21.5C7.6 19.9 13 16.4 18 16.4C23 16.4 28.4 19.9 29.2 21.5C26.8 23 9.2 23 6.8 21.5Z"
+        fill="#b86032"
+        stroke="#fde047"
+        strokeWidth="1.05"
+      />
+      <ellipse cx="18" cy="17.1" rx="3.4" ry="0.95" fill="none" stroke="#e6d6ae" strokeWidth="1.2" />
+      <path
+        d="M15 17.5C12.2 19 9.4 20.6 8.4 22.4M21 17.5C23.8 19 26.6 20.6 27.6 22.4M19.4 17.8L21.3 24.4"
+        fill="none"
+        stroke="#e6d6ae"
+        strokeWidth="1.3"
+        strokeLinecap="round"
       />
     </svg>
   );
