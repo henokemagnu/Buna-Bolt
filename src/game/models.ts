@@ -6,7 +6,7 @@ import type {
   RunnerCharacter,
   SiniMultiplierValue,
 } from './types';
-import type { AuntieMood, BajajCrashScenario } from './rules';
+import { computeSefedAuraScale, type AuntieMood, type BajajCrashScenario } from './rules';
 import type { WorldTextures } from './textures';
 import {
   applyStackedBurlapVariant,
@@ -711,7 +711,7 @@ export interface RunnerRig {
   leftBlush: THREE.Mesh;
   rightBlush: THREE.Mesh;
   blushMat: THREE.MeshStandardMaterial;
-  shieldAura: THREE.Mesh;
+  shieldAura: THREE.Group;
   nitroFlames: THREE.Group;
   contactShadow: THREE.Mesh;
   leftFootShadow: THREE.Mesh;
@@ -1524,19 +1524,8 @@ export function createRunnerRig(
   const leftLegRig = makeRunnerLeg(-1);
   const rightLegRig = makeRunnerLeg(1);
 
-  // Shield Aura (only visible when teff_shield active)
-  const shieldAura = new THREE.Mesh(
-    new THREE.SphereGeometry(0.92, 20, 16),
-    new THREE.MeshStandardMaterial({
-      color: 0x38bdf8,
-      emissive: 0x0ea5e9,
-      emissiveIntensity: 0.45,
-      transparent: true,
-      opacity: 0.28,
-      depthWrite: false,
-      roughness: 0.15,
-    }),
-  );
+  // Sefed (ሰፌድ) Orbiting Shield Aura (only visible when teff_shield active)
+  const shieldAura = createSefedPlayerOrbitGroup(textures);
   shieldAura.position.y = 1.05;
   shieldAura.visible = false;
   root.add(shieldAura);
@@ -1823,6 +1812,7 @@ export interface RunnerAnimInput {
   introProgress: number;
   blushAmount?: number;
   hasShield: boolean;
+  shieldRemaining?: number;
   hasNitro: boolean;
   // Six-state locomotion transition inputs (all optional for backward compatibility)
   jumpElapsed?: number;
@@ -2262,11 +2252,22 @@ export function animateRunnerRig(rig: RunnerRig, input: RunnerAnimInput) {
 
   animateAbebeFace(rig, input);
 
-  rig.shieldAura.visible = hasShield;
-  if (hasShield) {
-    rig.shieldAura.rotation.y = time * 1.8;
-    const pulse = 1 + Math.sin(time * 5) * 0.04;
-    rig.shieldAura.scale.setScalar(pulse);
+  const sefedScale = computeSefedAuraScale(hasShield, input.shieldRemaining, time);
+  rig.shieldAura.visible = hasShield && sefedScale > 0.004;
+  if (rig.shieldAura.visible) {
+    // Non-stop 360° horizontal orbit around the player's full body
+    rig.shieldAura.rotation.y = time * 4.2;
+    rig.shieldAura.scale.setScalar(sefedScale);
+    const orbitDisc = rig.shieldAura.userData.sefedDisc as THREE.Object3D | undefined;
+    if (orbitDisc) {
+      // Gentle self-spin & bobbing so the red/green/yellow weave catches light throughout the orbit
+      orbitDisc.rotation.y = time * 2.4;
+      orbitDisc.position.y = Math.sin(time * 5.2) * 0.08;
+    }
+    const innerRing = rig.shieldAura.userData.innerRing as THREE.Object3D | undefined;
+    if (innerRing) {
+      innerRing.rotation.z = -time * 2.2;
+    }
   }
   rig.nitroFlames.visible = hasNitro;
   if (hasNitro !== rig.nitroActive) {
@@ -3748,6 +3749,171 @@ export function createRekebotMesh(textures: WorldTextures): THREE.Group {
   return group;
 }
 
+/**
+ * Builds a composite multi-part 3D Ethiopian woven Sefed (ሰፌድ) tray.
+ * Features coiled cream/gold straw face with bold red/green/yellow stripes,
+ * segmented multi-color wrapped rim, center coil button, and top hanging loop.
+ */
+function createSefedTrayGroup(textures?: WorldTextures, radius = 0.44): THREE.Group {
+  const tray = new THREE.Group();
+
+  // Woven coiled straw face material (matte straw roughness contrasting with satin rim cords)
+  const faceMat = new THREE.MeshStandardMaterial({
+    color: textures ? 0xffffff : 0xead8b1,
+    map: textures?.sefedPowerUpMap ?? null,
+    bumpMap: textures?.sefedPowerUpBump ?? null,
+    bumpScale: 0.02,
+    emissive: 0x7c2d12,
+    emissiveIntensity: 0.14,
+    roughness: 0.84,
+    metalness: 0.02,
+  });
+
+  // Shallow woven edge cylinder gives crisp thickness from grazing side angles
+  const edgeMat = new THREE.MeshStandardMaterial({
+    color: 0xd4b986,
+    roughness: 0.82,
+    metalness: 0.02,
+  });
+  const core = new THREE.Mesh(new THREE.CylinderGeometry(radius, radius, 0.034, 32), edgeMat);
+  core.rotation.x = Math.PI / 2;
+  tray.add(core);
+
+  // Front & back circular woven Sefed faces with centered spiral UV mapping
+  const faceGeo = new THREE.CircleGeometry(radius, 36);
+  const frontFace = new THREE.Mesh(faceGeo, faceMat);
+  frontFace.position.z = 0.018;
+  tray.add(frontFace);
+
+  const backFace = new THREE.Mesh(faceGeo, faceMat);
+  backFace.position.z = -0.018;
+  backFace.rotation.y = Math.PI;
+  tray.add(backFace);
+
+  // Multi-colored satin-wrapped outer rim segments (crimson, gold, emerald, plum)
+  const rimColors = [0xdc2626, 0xfacc15, 0x059669, 0xa21caf];
+  const segArc = (Math.PI * 2) / rimColors.length;
+  rimColors.forEach((col, idx) => {
+    const rimMat = new THREE.MeshStandardMaterial({
+      color: col,
+      emissive: col,
+      emissiveIntensity: 0.18,
+      roughness: 0.42,
+      metalness: 0.08,
+    });
+    const seg = new THREE.Mesh(
+      new THREE.TorusGeometry(radius, 0.034, 10, 12, segArc + 0.03),
+      rimMat,
+    );
+    seg.rotation.z = idx * segArc;
+    tray.add(seg);
+  });
+
+  // Raised center button coil on both sides
+  const centerMat = new THREE.MeshStandardMaterial({
+    color: 0xfacc15,
+    emissive: 0xd97706,
+    emissiveIntensity: 0.35,
+    roughness: 0.35,
+    metalness: 0.25,
+  });
+  const centerGeo = new THREE.TorusGeometry(radius * 0.09, 0.014, 8, 16);
+  const centerFront = new THREE.Mesh(centerGeo, centerMat);
+  centerFront.position.z = 0.022;
+  tray.add(centerFront);
+  const centerBack = new THREE.Mesh(centerGeo, centerMat);
+  centerBack.position.z = -0.022;
+  tray.add(centerBack);
+
+  // Small natural braided hanging loop at the top rim (inspired by traditional Sefed trays)
+  const loopMat = new THREE.MeshStandardMaterial({
+    color: 0xb91c1c,
+    roughness: 0.65,
+    metalness: 0.04,
+  });
+  const loop = new THREE.Mesh(new THREE.TorusGeometry(0.052, 0.011, 8, 14), loopMat);
+  loop.position.set(0, radius + 0.045, 0);
+  tray.add(loop);
+
+  return tray;
+}
+
+/**
+ * Player rig orbiting Sefed (ሰፌድ) protective aura group.
+ * Orbits horizontally 360° around the runner's full body with a warm golden-crimson glow.
+ */
+function createSefedPlayerOrbitGroup(textures?: WorldTextures): THREE.Group {
+  const orbitGroup = new THREE.Group();
+  const orbitRadius = 0.96;
+
+  // Faint warm golden-crimson protective shell around the player's body
+  const shell = new THREE.Mesh(
+    new THREE.SphereGeometry(0.92, 20, 14),
+    new THREE.MeshStandardMaterial({
+      color: 0xf59e0b,
+      emissive: 0xdc2626,
+      emissiveIntensity: 0.32,
+      transparent: true,
+      opacity: 0.13,
+      depthWrite: false,
+      roughness: 0.22,
+    }),
+  );
+  orbitGroup.add(shell);
+
+  // Primary horizontal golden halo orbit ring encircling the player
+  const outerRing = new THREE.Mesh(
+    new THREE.TorusGeometry(orbitRadius, 0.024, 10, 48),
+    new THREE.MeshBasicMaterial({
+      color: 0xfbbf24,
+      transparent: true,
+      opacity: 0.78,
+      blending: THREE.AdditiveBlending,
+      depthWrite: false,
+    }),
+  );
+  outerRing.rotation.x = Math.PI / 2;
+  orbitGroup.add(outerRing);
+
+  // Secondary inner crimson glowing ring slightly angled for dynamic 3D energy
+  const innerRing = new THREE.Mesh(
+    new THREE.TorusGeometry(orbitRadius - 0.05, 0.015, 8, 48),
+    new THREE.MeshBasicMaterial({
+      color: 0xe11d48,
+      transparent: true,
+      opacity: 0.62,
+      blending: THREE.AdditiveBlending,
+      depthWrite: false,
+    }),
+  );
+  innerRing.rotation.x = Math.PI / 2 - 0.18;
+  orbitGroup.add(innerRing);
+
+  // Hero woven Sefed tray orbiting horizontally around the player's body at radius 0.96m
+  const sefedDisc = createSefedTrayGroup(textures, 0.41);
+  sefedDisc.position.set(orbitRadius, 0, 0);
+  sefedDisc.rotation.y = Math.PI / 2;
+  orbitGroup.add(sefedDisc);
+
+  // Subtle glowing warm crimson-gold spark gem opposite the Sefed for balanced orbit readability
+  const trailOrb = new THREE.Mesh(
+    new THREE.OctahedronGeometry(0.085, 1),
+    new THREE.MeshBasicMaterial({
+      color: 0xfde047,
+      transparent: true,
+      opacity: 0.85,
+      blending: THREE.AdditiveBlending,
+      depthWrite: false,
+    }),
+  );
+  trailOrb.position.set(-orbitRadius, 0, 0);
+  orbitGroup.add(trailOrb);
+
+  orbitGroup.userData.sefedDisc = sefedDisc;
+  orbitGroup.userData.innerRing = innerRing;
+  return orbitGroup;
+}
+
 export function createPowerUpMesh(type: PowerUpType, textures?: WorldTextures): THREE.Group {
   const group = new THREE.Group();
 
@@ -3938,42 +4104,40 @@ export function createPowerUpMesh(type: PowerUpType, textures?: WorldTextures): 
       group.add(wing);
     });
   } else {
-    // teff_shield (traditional Ethiopian Gasha shield)
-    const shieldMat = new THREE.MeshStandardMaterial({
-      color: 0x0ea5e9,
-      emissive: 0x0284c7,
-      emissiveIntensity: 0.4,
-      roughness: 0.25,
-      metalness: 0.75,
-    });
-    const bossMat = new THREE.MeshStandardMaterial({
-      color: 0xfbbf24,
-      roughness: 0.2,
-      metalness: 0.9,
-    });
-    const disc = new THREE.Mesh(new THREE.CylinderGeometry(0.42, 0.42, 0.08, 22), shieldMat);
-    disc.rotation.x = Math.PI / 2;
-    group.add(disc);
-    const boss = new THREE.Mesh(new THREE.SphereGeometry(0.14, 14, 10), bossMat);
-    boss.position.z = 0.06;
-    group.add(boss);
+    // teff_shield: traditional Ethiopian woven Sefed (ሰፌድ)
+    const sefedTray = createSefedTrayGroup(textures, 0.44);
+    group.add(sefedTray);
   }
 
   // All 3 power-ups float high in the air with glowing halo ring & ground lane shadow
-  const auraColor =
-    type === 'teff_shield' ? 0x38bdf8 : type === 'buna_magnet' ? 0xfacc15 : 0xfacc15;
+  const isSefed = type === 'teff_shield';
+  const auraColor = isSefed ? 0xf59e0b : 0xfacc15;
   const haloRing = new THREE.Mesh(
-    new THREE.TorusGeometry(0.56, 0.022, 10, 32),
+    new THREE.TorusGeometry(0.56, 0.024, 10, 32),
     new THREE.MeshBasicMaterial({
       color: auraColor,
       transparent: true,
-      opacity: type === 'buna_magnet' ? 0.56 : 0.68,
+      opacity: type === 'buna_magnet' ? 0.56 : 0.72,
       blending: THREE.AdditiveBlending,
       depthWrite: false,
     }),
   );
   haloRing.rotation.x = Math.PI / 2.2;
   group.add(haloRing);
+  if (isSefed) {
+    const crimsonRing = new THREE.Mesh(
+      new THREE.TorusGeometry(0.62, 0.014, 8, 32),
+      new THREE.MeshBasicMaterial({
+        color: 0xe11d48,
+        transparent: true,
+        opacity: 0.55,
+        blending: THREE.AdditiveBlending,
+        depthWrite: false,
+      }),
+    );
+    crimsonRing.rotation.x = Math.PI / 2.2;
+    haloRing.add(crimsonRing);
+  }
   group.userData.haloRing = haloRing;
 
   if (textures) {

@@ -1812,8 +1812,8 @@ const POWERUPS_CONFIG: readonly {
   },
   {
     type: 'teff_shield',
-    name: 'Gasha Shield',
-    amharic: 'የተፍ ጋሻ',
+    name: 'Sefed',
+    amharic: 'ሰፌድ',
     tagline: 'Blocks 1 obstacle crash without spilling your hot coffee',
   },
 ];

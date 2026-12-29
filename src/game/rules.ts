@@ -213,7 +213,7 @@ export const POWERUP_ABUNDANCE_STEP = 0.05;
 
 /**
  * Relative spawn weights when a power-up slot rolls.
- * Gasha Shield (teff_shield) is reduced by 50% compared to the original
+ * Sefed (teff_shield) is reduced by 50% compared to the original
  * 1/3 equal share (1/3 -> 1/6 = 2/12), while total power-up drop cadence
  * remains unchanged (buna_magnet 5/12, jebena_boost 5/12, teff_shield 2/12).
  */
@@ -223,15 +223,34 @@ export const POWERUP_SPAWN_WEIGHTS: Readonly<Record<PowerUpType, number>> = {
   teff_shield: 2,
 };
 
-export function pickPowerUpType(rng: () => number = Math.random): PowerUpType {
-  const roll = rng() * (POWERUP_SPAWN_WEIGHTS.buna_magnet + POWERUP_SPAWN_WEIGHTS.jebena_boost + POWERUP_SPAWN_WEIGHTS.teff_shield);
-  if (roll < POWERUP_SPAWN_WEIGHTS.buna_magnet) {
-    return 'buna_magnet';
+export const POWERUP_ALL_TYPES: readonly PowerUpType[] = [
+  'buna_magnet',
+  'jebena_boost',
+  'teff_shield',
+];
+
+export function pickPowerUpType(
+  rng: () => number = Math.random,
+  activePowerUpTypes: readonly PowerUpType[] = [],
+): PowerUpType | null {
+  const activeSet = new Set(activePowerUpTypes);
+  const eligible = POWERUP_ALL_TYPES.filter((type) => !activeSet.has(type));
+  if (eligible.length === 0) {
+    return null;
   }
-  if (roll < POWERUP_SPAWN_WEIGHTS.buna_magnet + POWERUP_SPAWN_WEIGHTS.jebena_boost) {
-    return 'jebena_boost';
+  if (eligible.length === 1) {
+    return eligible[0];
   }
-  return 'teff_shield';
+  const totalWeight = eligible.reduce((sum, type) => sum + POWERUP_SPAWN_WEIGHTS[type], 0);
+  let roll = rng() * totalWeight;
+  for (const type of eligible) {
+    const weight = POWERUP_SPAWN_WEIGHTS[type];
+    if (roll < weight) {
+      return type;
+    }
+    roll -= weight;
+  }
+  return eligible[eligible.length - 1];
 }
 
 export function getPowerUpSpawnChance(tier: number): number {
@@ -281,10 +300,37 @@ export const POWERUP_LABELS: Record<PowerUpType, { title: string; subtitle: stri
     subtitle: 'Blazing sprint + phase through obstacles',
   },
   teff_shield: {
-    title: 'Gasha Shield',
+    title: 'Sefed (ሰፌድ)',
     subtitle: 'Absorbs one collision impact',
   },
 };
+
+export const SEFED_SHRINK_WINDOW_SECONDS = 1.0;
+
+/**
+ * Computes the uniform scale factor for the orbiting Sefed shield aura.
+ * - Full breathing pulse when > 1.0s remains (or remaining is unspecified).
+ * - Smooth cubic ease-in-out shrink from 1.0 down to 0.0 over the final 1.0s.
+ * - Returns 0 when inactive or expired.
+ */
+export function computeSefedAuraScale(
+  hasShield: boolean,
+  shieldRemaining: number | undefined,
+  time: number,
+): number {
+  if (!hasShield) return 0;
+  const pulse = 1 + Math.sin(time * 5) * 0.035;
+  if (shieldRemaining === undefined || !Number.isFinite(shieldRemaining)) {
+    return pulse;
+  }
+  if (shieldRemaining <= 0) return 0;
+  if (shieldRemaining >= SEFED_SHRINK_WINDOW_SECONDS) {
+    return pulse;
+  }
+  const t = Math.max(0, Math.min(1, shieldRemaining / SEFED_SHRINK_WINDOW_SECONDS));
+  const eased = t * t * (3 - 2 * t);
+  return eased * pulse;
+}
 
 export const IDLE_EMOTES: readonly IdleEmoteId[] = [
   'eskista_shimmy',
@@ -1207,6 +1253,7 @@ export interface TrackGenerationOptions {
   surpriseBoxCadenceTier?: number;
   powerUpAbundanceTier?: number;
   spawnSurpriseBox?: boolean;
+  activePowerUpTypes?: readonly PowerUpType[];
 }
 
 export interface TrackRowPattern {
@@ -1457,14 +1504,16 @@ export function generateTrackPattern(
       zOffset: 5.0,
     });
   } else if (rng() < powerUpSpawnChance) {
-    const powerUpType = pickPowerUpType(rng);
-    collectibles.push({
-      lane: safeExtraLane,
-      kind: 'powerup',
-      powerUpType,
-      y: getPowerUpSpawnY(powerUpType),
-      zOffset: 5.2,
-    });
+    const powerUpType = pickPowerUpType(rng, options?.activePowerUpTypes);
+    if (powerUpType !== null) {
+      collectibles.push({
+        lane: safeExtraLane,
+        kind: 'powerup',
+        powerUpType,
+        y: getPowerUpSpawnY(powerUpType),
+        zOffset: 5.2,
+      });
+    }
   }
 
   return { obstacles, collectibles };

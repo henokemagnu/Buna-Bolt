@@ -83,6 +83,9 @@ import {
   POWERUP_ABUNDANCE_STEP,
   POWERUP_SPAWN_WEIGHTS,
   pickPowerUpType,
+  POWERUP_LABELS,
+  SEFED_SHRINK_WINDOW_SECONDS,
+  computeSefedAuraScale,
   SURPRISE_BOX_AIR_Y,
   SURPRISE_BOX_COST_SINI,
   SURPRISE_BOX_INTERVALS_METERS,
@@ -1689,6 +1692,92 @@ test('Completed missions list groups correctly by set with full/partial flags an
     assert.ok(tr.setCompletedBadge.includes('{number}'), `Missing {number} in setCompletedBadge for ${opt.code}`);
     assert.ok(tr.setInProgressBadge.includes('{number}'), `Missing {number} in setInProgressBadge for ${opt.code}`);
     assert.ok(tr.viewCompletedMissions.length > 0, `Missing viewCompletedMissions for ${opt.code}`);
+  }
+});
+
+test('Active elapsing power-ups are excluded from spawning while preserving weights and drop cadence', () => {
+  // Single active excluded: Jebena Nitro active -> only Magnet (5/7) and Shield (2/7)
+  assert.equal(pickPowerUpType(() => 0.0, ['jebena_boost']), 'buna_magnet');
+  assert.equal(pickPowerUpType(() => 5 / 7 - 0.001, ['jebena_boost']), 'buna_magnet');
+  assert.equal(pickPowerUpType(() => 5 / 7 + 0.001, ['jebena_boost']), 'teff_shield');
+  assert.equal(pickPowerUpType(() => 0.999, ['jebena_boost']), 'teff_shield');
+
+  // Single active excluded: Shield active -> Magnet (5/10) and Nitro (5/10)
+  assert.equal(pickPowerUpType(() => 0.49, ['teff_shield']), 'buna_magnet');
+  assert.equal(pickPowerUpType(() => 0.51, ['teff_shield']), 'jebena_boost');
+
+  // Two active excluded -> always returns the single remaining inactive type
+  assert.equal(pickPowerUpType(() => 0.1, ['buna_magnet', 'jebena_boost']), 'teff_shield');
+  assert.equal(pickPowerUpType(() => 0.9, ['buna_magnet', 'teff_shield']), 'jebena_boost');
+  assert.equal(pickPowerUpType(() => 0.5, ['jebena_boost', 'teff_shield']), 'buna_magnet');
+
+  // All three active -> returns null (no spawn)
+  assert.equal(pickPowerUpType(() => 0.2, ['buna_magnet', 'jebena_boost', 'teff_shield']), null);
+
+  // generateTrackPattern with all 3 active spawns zero power-ups even on guaranteed roll
+  const allActiveChunk = generateTrackPattern(500, () => 0.01, false, 18, 10, {
+    powerUpAbundanceTier: 5,
+    activePowerUpTypes: ['buna_magnet', 'jebena_boost', 'teff_shield'],
+  });
+  assert.equal(allActiveChunk.collectibles.some((c) => c.kind === 'powerup'), false);
+
+  // Empirical check with Jebena Nitro active: 0 nitro spawns, preserved overall ~39% drop rate at tier 5
+  let seed = 4242;
+  const seededRng = () => {
+    seed = (seed * 1664525 + 1013904223) >>> 0;
+    return seed / 0x100000000;
+  };
+  let totalDrops = 0;
+  let nitroDrops = 0;
+  let magnetDrops = 0;
+  let shieldDrops = 0;
+  for (let i = 0; i < 2000; i++) {
+    const chunk = generateTrackPattern(500, seededRng, false, 18, 10, {
+      powerUpAbundanceTier: 5,
+      activePowerUpTypes: ['jebena_boost'],
+    });
+    const pu = chunk.collectibles.find((c) => c.kind === 'powerup');
+    if (pu?.powerUpType) {
+      totalDrops += 1;
+      if (pu.powerUpType === 'jebena_boost') nitroDrops += 1;
+      if (pu.powerUpType === 'buna_magnet') magnetDrops += 1;
+      if (pu.powerUpType === 'teff_shield') shieldDrops += 1;
+    }
+  }
+  assert.equal(nitroDrops, 0, 'Active Jebena Nitro must never spawn');
+  assert.ok(Math.abs(totalDrops / 2000 - 0.39) < 0.03, `Expected ~39% drop rate, got ${totalDrops / 2000}`);
+  assert.ok(Math.abs(magnetDrops / totalDrops - 5 / 7) < 0.06, `Expected ~71.4% magnet share, got ${magnetDrops / totalDrops}`);
+  assert.ok(Math.abs(shieldDrops / totalDrops - 2 / 7) < 0.06, `Expected ~28.6% shield share, got ${shieldDrops / totalDrops}`);
+});
+
+test('Sefed (ሰፌድ) shrinks smoothly during its final 1 second and updates labels across all 8 locales', () => {
+  assert.equal(SEFED_SHRINK_WINDOW_SECONDS, 1.0);
+  assert.equal(POWERUP_LABELS.teff_shield.title, 'Sefed (ሰፌድ)');
+
+  // Inactive returns 0
+  assert.equal(computeSefedAuraScale(false, 5.0, 1.0), 0);
+  // Expired returns 0
+  assert.equal(computeSefedAuraScale(true, 0, 1.0), 0);
+  assert.equal(computeSefedAuraScale(true, -0.2, 1.0), 0);
+
+  // Full breathing scale when >= 1.0s remains
+  const fullScale = computeSefedAuraScale(true, 3.0, 0);
+  const boundaryScale = computeSefedAuraScale(true, 1.0, 0);
+  assert.ok(Math.abs(fullScale - 1.0) < 0.05);
+  assert.ok(Math.abs(boundaryScale - fullScale) < 0.001);
+
+  // Smooth monotonic shrink across the final 1.0s down to 0
+  const s08 = computeSefedAuraScale(true, 0.8, 0);
+  const s05 = computeSefedAuraScale(true, 0.5, 0);
+  const s02 = computeSefedAuraScale(true, 0.2, 0);
+  assert.ok(s08 > s05 && s05 > s02 && s02 > 0, `Expected monotonic shrink, got ${s08}, ${s05}, ${s02}`);
+  assert.ok(Math.abs(s05 - 0.5) < 0.05, `Expected ~0.5 mid-shrink scale, got ${s05}`);
+
+  // All 8 locales display Sefed (ሰፌድ) instead of Gasha Shield
+  for (const opt of LANGUAGE_OPTIONS) {
+    const label = TRANSLATIONS[opt.code].powerUpShield;
+    assert.ok(label.includes('ሰፌድ'), `Expected ሰፌድ in powerUpShield for ${opt.code}, got "${label}"`);
+    assert.ok(!/gasha|ጋሻ|гаша|加沙|جاشا/i.test(label), `Old Gasha label lingered in ${opt.code}: "${label}"`);
   }
 });
 

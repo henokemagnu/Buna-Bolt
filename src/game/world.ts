@@ -1280,6 +1280,9 @@ export function mountBunaWorld(
     const surpriseInterval = getSurpriseBoxIntervalMeters(upgradeState.surpriseBoxCadenceTier);
     const shouldSpawnSurpriseBox = spawnTrackDist - lastSurpriseBoxDistanceMeters >= surpriseInterval;
     const currentBaseSpeed = getSpeedForRunTime(runElapsedSeconds);
+    const activePowerUpTypes = powerUpStack.slots
+      .filter((slot) => slot.remaining > 0)
+      .map((slot) => slot.type);
     const pattern = generateTrackPattern(
       distanceMeters,
       Math.random,
@@ -1290,6 +1293,7 @@ export function mountBunaWorld(
         multiplierSiniTier: upgradeState.multiplierSiniTier,
         powerUpAbundanceTier: upgradeState.powerUpAbundanceTier,
         spawnSurpriseBox: shouldSpawnSurpriseBox,
+        activePowerUpTypes,
       },
     );
     if (pattern.collectibles.some((c) => c.kind === 'surprise_box')) {
@@ -1612,6 +1616,7 @@ export function mountBunaWorld(
       collisionElapsed: 0,
       introProgress: 0,
       hasShield: hasActivePowerUp(powerUpStack, 'teff_shield'),
+      shieldRemaining: powerUpStack.slots.find((s) => s.type === 'teff_shield')?.remaining,
       hasNitro: hasActivePowerUp(powerUpStack, 'jebena_boost'),
     });
 
@@ -2207,6 +2212,7 @@ export function mountBunaWorld(
           collisionElapsed: 0,
           introProgress: introTimer > 0 ? 1 - introTimer / 0.42 : 0,
           hasShield: hasActivePowerUp(powerUpStack, 'teff_shield'),
+          shieldRemaining: powerUpStack.slots.find((s) => s.type === 'teff_shield')?.remaining,
           hasNitro: hasActivePowerUp(powerUpStack, 'jebena_boost'),
           jumpElapsed: physics.jumpElapsed,
           jumpAirDuration: physics.jumpAirDuration,
@@ -2347,7 +2353,8 @@ export function mountBunaWorld(
                   powerUpStack = consumePowerUpInStack(powerUpStack, 'teff_shield');
                   hitstopTimer = 0.055;
                   trauma = 0.72;
-                  emitParticles(physics.x, 1.1, 0, 0x38bdf8, 20);
+                  emitParticles(physics.x, 1.1, 0, 0xfbbf24, 14);
+                  emitParticles(physics.x, 1.1, 0, 0xe11d48, 10);
                   audioManager.playShieldBounce();
                   callbacks.onHudUpdate(buildSnapshot());
                 } else {
@@ -2396,7 +2403,8 @@ export function mountBunaWorld(
                 powerUpStack = consumePowerUpInStack(powerUpStack, 'teff_shield');
                 hitstopTimer = 0.05;
                 trauma = 0.65;
-                emitParticles(physics.x, 1.1, 0, 0x38bdf8, 18);
+                emitParticles(physics.x, 1.1, 0, 0xfbbf24, 12);
+                emitParticles(physics.x, 1.1, 0, 0xe11d48, 10);
                 audioManager.playShieldBounce();
                 callbacks.onHudUpdate(buildSnapshot());
               } else {

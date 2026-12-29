@@ -196,10 +196,37 @@ export function PowerUpSvgIcon({
       </svg>
     );
   }
+  // teff_shield -> Sefed (ሰፌድ) woven Ethiopian tray
   return (
-    <svg viewBox="0 0 24 24" className={className} aria-hidden="true">
-      <circle cx="12" cy="12" r="8.5" fill="#0ea5e9" stroke="#fbbf24" strokeWidth="2" />
-      <circle cx="12" cy="12" r="2.8" fill="#fbbf24" />
+    <svg
+      viewBox="0 0 24 24"
+      className={`${className} drop-shadow-[0_0_4px_rgba(245,158,11,0.7)]`}
+      aria-hidden="true"
+    >
+      {/* Subtle warm golden-crimson aura */}
+      <circle cx="12" cy="12.2" r="10.2" fill="#dc2626" opacity="0.16" />
+      {/* Top braided hanging loop */}
+      <circle cx="12" cy="2.9" r="1.25" fill="none" stroke="#b91c1c" strokeWidth="1" />
+      {/* Natural coiled straw base */}
+      <circle cx="12" cy="12.3" r="8.4" fill="#ecdcb5" stroke="#dc2626" strokeWidth="1.6" />
+      {/* Segmented multi-color wrapped outer rim accents */}
+      <path d="M5.4 6.9A8.4 8.4 0 0 1 12 3.9" fill="none" stroke="#059669" strokeWidth="1.7" strokeLinecap="round" />
+      <path d="M12 3.9A8.4 8.4 0 0 1 18.6 6.9" fill="none" stroke="#facc15" strokeWidth="1.7" strokeLinecap="round" />
+      <path d="M18.6 17.7A8.4 8.4 0 0 1 12 20.7" fill="none" stroke="#059669" strokeWidth="1.7" strokeLinecap="round" />
+      <path d="M12 20.7A8.4 8.4 0 0 1 5.4 17.7" fill="none" stroke="#facc15" strokeWidth="1.7" strokeLinecap="round" />
+      {/* Concentric coiled straw rings */}
+      <circle cx="12" cy="12.3" r="6.2" fill="none" stroke="#b5945b" strokeWidth="0.6" strokeDasharray="1.6 1.2" />
+      <circle cx="12" cy="12.3" r="4.1" fill="none" stroke="#b5945b" strokeWidth="0.6" strokeDasharray="1.4 1.1" />
+      {/* Red, yellow, and emerald green geometric woven stripe wedges */}
+      <path d="M12 4.7L13.5 9.2H10.5Z" fill="#dc2626" />
+      <path d="M19.4 12.3L15.1 13.7V10.9Z" fill="#059669" />
+      <path d="M12 19.9L10.5 15.4H13.5Z" fill="#dc2626" />
+      <path d="M4.6 12.3L8.9 10.9V13.7Z" fill="#059669" />
+      <path d="M17.2 7.1L14.9 10.8L13.4 9.3Z" fill="#facc15" />
+      <path d="M6.8 17.5L9.1 13.8L10.6 15.3Z" fill="#facc15" />
+      {/* Tight crimson & gold center spiral button */}
+      <circle cx="12" cy="12.3" r="2.1" fill="#b91c1c" />
+      <circle cx="12" cy="12.3" r="1.0" fill="#facc15" />
     </svg>
   );
 }
@@ -396,9 +423,14 @@ export function PowerUpAbundanceSvgIcon({ className = 'w-8 h-8' }: { className?:
       <path d="M11.5 16.6V10.6M11.5 13.6l-2.3-1.6M11.5 12.8l2.2-1.5" stroke="#86efac" strokeWidth="1.3" strokeLinecap="round" />
       <circle cx="11.5" cy="10.2" r="1.15" fill="#fde047" />
 
-      {/* Top-right: Gasha Shield */}
-      <circle cx="24.5" cy="13.5" r="5.3" fill="#0369a1" stroke="#fbbf24" strokeWidth="1.3" />
-      <circle cx="24.5" cy="13.5" r="1.8" fill="#fbbf24" />
+      {/* Top-right: Sefed (ሰፌድ) */}
+      <circle cx="24.5" cy="13.5" r="5.3" fill="#ecdcb5" stroke="#dc2626" strokeWidth="1.35" />
+      <path d="M24.5 8.2A5.3 5.3 0 0 1 29.8 13.5" fill="none" stroke="#059669" strokeWidth="1.35" />
+      <path d="M24.5 18.8A5.3 5.3 0 0 1 19.2 13.5" fill="none" stroke="#facc15" strokeWidth="1.35" />
+      <path d="M24.5 9.2L25.5 11.7H23.5Z" fill="#dc2626" />
+      <path d="M24.5 17.8L23.5 15.3H25.5Z" fill="#059669" />
+      <circle cx="24.5" cy="13.5" r="1.45" fill="#b91c1c" />
+      <circle cx="24.5" cy="13.5" r="0.65" fill="#facc15" />
 
       {/* Bottom-center: Jebena Nitro */}
       <circle cx="18" cy="24" r="4.4" fill="#1c1917" stroke="#facc15" strokeWidth="1.4" />

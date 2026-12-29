@@ -61,6 +61,8 @@ export interface WorldTextures {
     THREE.CanvasTexture,
   ];
   wovenArchCoilBump: THREE.CanvasTexture;
+  sefedPowerUpMap: THREE.CanvasTexture;
+  sefedPowerUpBump: THREE.CanvasTexture;
   burlap: BurlapPbrTextures;
 }
 
@@ -1874,6 +1876,192 @@ export function createWorldTextures(maxAnisotropy: number, textureScale = 1): Wo
     THREE.CanvasTexture,
   ] = [wovenArchMap0, wovenArchMap1, wovenArchMap2, wovenArchMap3];
 
+  // Dedicated high-detail Sefed (ሰፌድ) power-up woven tray color + bump textures
+  // Inspired by the reference images: natural cream/gold coiled straw spiral with bold
+  // crimson red, emerald green, and golden yellow geometric stripes and segmented wrapped rim.
+  const { canvas: sefedColCanvas, ctx: sfCtx } = makeCanvas(512, 512);
+  const { canvas: sefedBmpCanvas, ctx: sfbCtx } = makeCanvas(512, 512);
+  const sfCx = 256;
+  const sfCy = 256;
+  const sfR = 248;
+
+  // Base cream-straw fill & neutral bump base
+  sfCtx.fillStyle = '#e6d8b5';
+  sfCtx.fillRect(0, 0, 512, 512);
+  sfbCtx.fillStyle = '#7c7c7c';
+  sfbCtx.fillRect(0, 0, 512, 512);
+
+  // Subtle warm radial shading from center coil outward
+  const strawGrad = sfCtx.createRadialGradient(sfCx, sfCy, 8, sfCx, sfCy, sfR);
+  strawGrad.addColorStop(0, '#c8b896');
+  strawGrad.addColorStop(0.28, '#e3d5b3');
+  strawGrad.addColorStop(0.75, '#efe2c2');
+  strawGrad.addColorStop(1, '#d8c598');
+  sfCtx.fillStyle = strawGrad;
+  sfCtx.beginPath();
+  sfCtx.arc(sfCx, sfCy, sfR, 0, Math.PI * 2);
+  sfCtx.fill();
+
+  // Concentric coiled straw rings (24 tight coils) + matching bump ridges
+  const coilCount = 24;
+  const ringStep = sfR / coilCount;
+  for (let i = 0; i < coilCount; i++) {
+    const r = (i + 0.5) * ringStep;
+    const isOuterRim = i >= coilCount - 1;
+    const strawTone =
+      i < 4
+        ? i % 2 === 0 ? '#cbb996' : '#ddd0b2'
+        : i % 3 === 0 ? '#e8dcc0' : i % 3 === 1 ? '#dccda9' : '#f1e5c8';
+    sfCtx.strokeStyle = strawTone;
+    sfCtx.lineWidth = ringStep * 0.9;
+    sfCtx.beginPath();
+    sfCtx.arc(sfCx, sfCy, r, 0, Math.PI * 2);
+    sfCtx.stroke();
+
+    // Subtle dark groove between coils
+    sfCtx.strokeStyle = 'rgba(72, 48, 22, 0.34)';
+    sfCtx.lineWidth = 1.6;
+    sfCtx.beginPath();
+    sfCtx.arc(sfCx, sfCy, (i + 1) * ringStep, 0, Math.PI * 2);
+    sfCtx.stroke();
+
+    // Bump coil ridge & valley
+    sfbCtx.strokeStyle = isOuterRim ? '#dcdcdc' : '#b8b8b8';
+    sfbCtx.lineWidth = ringStep * 0.68;
+    sfbCtx.beginPath();
+    sfbCtx.arc(sfCx, sfCy, r, 0, Math.PI * 2);
+    sfbCtx.stroke();
+    sfbCtx.strokeStyle = '#383838';
+    sfbCtx.lineWidth = 1.8;
+    sfbCtx.beginPath();
+    sfbCtx.arc(sfCx, sfCy, (i + 1) * ringStep, 0, Math.PI * 2);
+    sfbCtx.stroke();
+  }
+
+  // Natural radial stitch wrapping ticks around every coil
+  for (let i = 1; i < coilCount; i++) {
+    const r = (i + 0.5) * ringStep;
+    const ticks = Math.max(18, Math.round((2 * Math.PI * r) / 7.5));
+    for (let t = 0; t < ticks; t++) {
+      const a = (t / ticks) * Math.PI * 2 + (i % 2) * 0.04;
+      const cos = Math.cos(a);
+      const sin = Math.sin(a);
+      sfCtx.strokeStyle = (t + i) % 5 === 0 ? 'rgba(92, 62, 30, 0.32)' : 'rgba(255, 250, 232, 0.24)';
+      sfCtx.lineWidth = 1.4;
+      sfCtx.beginPath();
+      sfCtx.moveTo(sfCx + cos * (r - ringStep * 0.42), sfCy + sin * (r - ringStep * 0.42));
+      sfCtx.lineTo(sfCx + cos * (r + ringStep * 0.42), sfCy + sin * (r + ringStep * 0.42));
+      sfCtx.stroke();
+
+      sfbCtx.strokeStyle = (t + i) % 2 === 0 ? '#d8d8d8' : '#585858';
+      sfbCtx.lineWidth = 1.2;
+      sfbCtx.beginPath();
+      sfbCtx.moveTo(sfCx + cos * (r - ringStep * 0.38), sfCy + sin * (r - ringStep * 0.38));
+      sfbCtx.lineTo(sfCx + cos * (r + ringStep * 0.38), sfCy + sin * (r + ringStep * 0.38));
+      sfbCtx.stroke();
+    }
+  }
+
+  // Bold woven Ethiopian geometric stripes (crimson red, emerald green, golden yellow)
+  // Inspired by ref 1's alternating stepped red/green/yellow triangles on natural straw
+  const stripeWedges = 6;
+  for (let w = 0; w < stripeWedges; w++) {
+    const baseAngle = (w / stripeWedges) * Math.PI * 2 + 0.14;
+    for (let i = 10; i < coilCount - 1; i++) {
+      const rInner = i * ringStep + 1;
+      const rOuter = (i + 1) * ringStep - 1;
+      const rMid = (rInner + rOuter) * 0.5;
+      const spread = 0.055 + (i - 10) * 0.022;
+
+      // Wide crimson red core band
+      sfCtx.strokeStyle = i % 2 === 0 ? '#c81e3a' : '#dc2626';
+      sfCtx.lineWidth = ringStep - 1.5;
+      sfCtx.beginPath();
+      sfCtx.arc(sfCx, sfCy, rMid, baseAngle - spread, baseAngle + spread);
+      sfCtx.stroke();
+
+      // Flanking golden yellow & emerald green thin border stitches on both edges
+      const edgeBand = 0.026;
+      const yellowCol = '#facc15';
+      const greenCol = '#059669';
+      for (const side of [-1, 1]) {
+        const yStart = side === -1 ? baseAngle - spread - edgeBand : baseAngle + spread;
+        sfCtx.strokeStyle = yellowCol;
+        sfCtx.lineWidth = ringStep - 1.4;
+        sfCtx.beginPath();
+        sfCtx.arc(sfCx, sfCy, rMid, yStart, yStart + edgeBand);
+        sfCtx.stroke();
+
+        const gStart = side === -1 ? baseAngle - spread - edgeBand * 2 : baseAngle + spread + edgeBand;
+        sfCtx.strokeStyle = greenCol;
+        sfCtx.lineWidth = ringStep - 1.4;
+        sfCtx.beginPath();
+        sfCtx.arc(sfCx, sfCy, rMid, gStart, gStart + edgeBand);
+        sfCtx.stroke();
+      }
+    }
+  }
+
+  // Re-stamp crisp thin radial stitch lines across the dyed stripes so they read as woven threads
+  for (let i = 10; i < coilCount - 1; i++) {
+    const r = (i + 0.5) * ringStep;
+    const ticks = Math.round((2 * Math.PI * r) / 6.8);
+    sfCtx.strokeStyle = 'rgba(42, 22, 10, 0.22)';
+    sfCtx.lineWidth = 1.1;
+    for (let t = 0; t < ticks; t++) {
+      const a = (t / ticks) * Math.PI * 2;
+      sfCtx.beginPath();
+      sfCtx.moveTo(sfCx + Math.cos(a) * (r - ringStep * 0.44), sfCy + Math.sin(a) * (r - ringStep * 0.44));
+      sfCtx.lineTo(sfCx + Math.cos(a) * (r + ringStep * 0.44), sfCy + Math.sin(a) * (r + ringStep * 0.44));
+      sfCtx.stroke();
+    }
+    sfCtx.strokeStyle = 'rgba(56, 30, 14, 0.28)';
+    sfCtx.lineWidth = 1.3;
+    sfCtx.beginPath();
+    sfCtx.arc(sfCx, sfCy, (i + 1) * ringStep, 0, Math.PI * 2);
+    sfCtx.stroke();
+  }
+
+  // Tight natural center spiral button accented in warm crimson & gold
+  sfCtx.strokeStyle = '#b91c1c';
+  sfCtx.lineWidth = 4.2;
+  sfCtx.beginPath();
+  sfCtx.arc(sfCx, sfCy, 11, 0, Math.PI * 2);
+  sfCtx.stroke();
+  sfCtx.fillStyle = '#facc15';
+  sfCtx.beginPath();
+  sfCtx.arc(sfCx, sfCy, 5.5, 0, Math.PI * 2);
+  sfCtx.fill();
+
+  // Multi-colored wrapped outer rim (red, emerald green, golden yellow, magenta/plum segments)
+  const rimSegments = [
+    '#dc2626', '#facc15', '#059669', '#a21caf',
+    '#dc2626', '#facc15', '#059669', '#be123c',
+    '#facc15', '#059669', '#dc2626', '#facc15',
+  ];
+  const segArc = (Math.PI * 2) / rimSegments.length;
+  for (let s = 0; s < rimSegments.length; s++) {
+    sfCtx.strokeStyle = rimSegments[s];
+    sfCtx.lineWidth = ringStep * 1.45;
+    sfCtx.beginPath();
+    sfCtx.arc(sfCx, sfCy, sfR - ringStep * 0.52, s * segArc, (s + 1) * segArc + 0.01);
+    sfCtx.stroke();
+  }
+  // Rim whip-stitch ticks
+  const rimTicks = 120;
+  sfCtx.strokeStyle = 'rgba(30, 16, 6, 0.28)';
+  sfCtx.lineWidth = 1.5;
+  for (let t = 0; t < rimTicks; t++) {
+    const a = (t / rimTicks) * Math.PI * 2;
+    sfCtx.beginPath();
+    sfCtx.moveTo(sfCx + Math.cos(a) * (sfR - ringStep * 1.25), sfCy + Math.sin(a) * (sfR - ringStep * 1.25));
+    sfCtx.lineTo(sfCx + Math.cos(a) * (sfR + 2), sfCy + Math.sin(a) * (sfR + 2));
+    sfCtx.stroke();
+  }
+
+  const sefedPowerUpMap = tuneTex(new THREE.CanvasTexture(sefedColCanvas), true);
+  const sefedPowerUpBump = tuneTex(new THREE.CanvasTexture(sefedBmpCanvas), false);
+
   const burlap = createBurlapPbrTextures(makeCanvas, tuneTex);
 
   return {
@@ -1922,6 +2110,8 @@ export function createWorldTextures(maxAnisotropy: number, textureScale = 1): Wo
     wovenArchMaps,
     wovenArchMedallionMaps,
     wovenArchCoilBump,
+    sefedPowerUpMap,
+    sefedPowerUpBump,
     burlap,
   };
 }
