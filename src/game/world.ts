@@ -7,6 +7,7 @@ import {
   GAMEPLAY_CAMERA_LOOK,
   GAMEPLAY_CAMERA_POS,
   getKitchenLobbyCamera,
+  KITCHEN_LOBBY_FOV,
   KITCHEN_RUNNER_IDLE_YAW,
   KITCHEN_RUNNER_START_X,
   KITCHEN_RUNNER_START_Y,
@@ -310,6 +311,9 @@ export function mountBunaWorld(
     camera.position.set(0, 2.55, 6.2);
     _camLook.set(0, 1.95, -14);
   } else {
+    camera.fov = KITCHEN_LOBBY_FOV;
+    camera.updateProjectionMatrix();
+    prevCameraFov = KITCHEN_LOBBY_FOV;
     const lobbyCam = getKitchenLobbyCamera(initAspect < 0.85);
     camera.position.set(lobbyCam.pos.x, lobbyCam.pos.y, lobbyCam.pos.z);
     _camLook.set(lobbyCam.look.x, lobbyCam.look.y, lobbyCam.look.z);
@@ -506,9 +510,9 @@ export function mountBunaWorld(
   kitchenStage.group.visible = !initialLoadingPreview;
   scene.add(kitchenStage.group);
 
-  // Scratch lighting palette colors for smooth tungsten-kitchen -> night-street cross-fade
-  const _kitchenHemiSky = new THREE.Color(0xdfb888);
-  const _kitchenHemiGround = new THREE.Color(0x452d1a);
+  // Scratch lighting palette colors for smooth dim-tungsten-kitchen -> night-street cross-fade
+  const _kitchenHemiSky = new THREE.Color(0xc99c6b);
+  const _kitchenHemiGround = new THREE.Color(0x2a1a0e);
   const _nightHemiSky = new THREE.Color(0x5a7cb8);
   const _nightHemiGround = new THREE.Color(0x161f33);
 
@@ -517,10 +521,10 @@ export function mountBunaWorld(
     kitchenStage.setLightingFactor(1 - b);
     hemiLight.color.copy(_kitchenHemiSky).lerp(_nightHemiSky, b);
     hemiLight.groundColor.copy(_kitchenHemiGround).lerp(_nightHemiGround, b);
-    hemiLight.intensity = 0.88 + (0.56 - 0.88) * b;
-    sunLight.intensity = 0.38 + (1.12 - 0.38) * b;
-    streetWarmFill.intensity = 0.65 + (0.36 - 0.65) * b;
-    renderer.toneMappingExposure = 0.98 + (0.94 - 0.98) * b;
+    hemiLight.intensity = 0.38 + (0.56 - 0.38) * b;
+    sunLight.intensity = 0.18 + (1.12 - 0.18) * b;
+    streetWarmFill.intensity = 0.22 + (0.36 - 0.22) * b;
+    renderer.toneMappingExposure = 0.84 + (0.94 - 0.84) * b;
   }
   applyLightingBlend(initialLoadingPreview ? 1 : 0);
 
@@ -1844,10 +1848,10 @@ export function mountBunaWorld(
     const lobbyCam = getKitchenLobbyCamera(camera.aspect < 0.85);
     camera.position.set(lobbyCam.pos.x, lobbyCam.pos.y, lobbyCam.pos.z);
     _camLook.set(lobbyCam.look.x, lobbyCam.look.y, lobbyCam.look.z);
-    if (camera.fov !== GAMEPLAY_CAMERA_FOV) {
-      camera.fov = GAMEPLAY_CAMERA_FOV;
+    if (camera.fov !== KITCHEN_LOBBY_FOV) {
+      camera.fov = KITCHEN_LOBBY_FOV;
       camera.updateProjectionMatrix();
-      prevCameraFov = GAMEPLAY_CAMERA_FOV;
+      prevCameraFov = KITCHEN_LOBBY_FOV;
     }
     camera.lookAt(_camLook);
     callbacks.onLaunchProgress?.(null);
@@ -2296,6 +2300,13 @@ export function mountBunaWorld(
           const sway = Math.sin(elapsedTime * 0.38) * (camera.aspect < 0.85 ? 0.05 : 0.09);
           _camTargetPos.set(lobbyCam.pos.x + sway, lobbyCam.pos.y, lobbyCam.pos.z);
           _camTargetLook.set(lobbyCam.look.x, lobbyCam.look.y, lobbyCam.look.z);
+        }
+        const targetLobbyFov = wardrobeMode ? GAMEPLAY_CAMERA_FOV : KITCHEN_LOBBY_FOV;
+        if (Math.abs(targetLobbyFov - camera.fov) > 0.02) {
+          camera.fov += (targetLobbyFov - camera.fov) * (1 - Math.exp(-5.0 * dt));
+          if (Math.abs(targetLobbyFov - camera.fov) <= 0.02) camera.fov = targetLobbyFov;
+          camera.updateProjectionMatrix();
+          prevCameraFov = camera.fov;
         }
         camera.position.lerp(_camTargetPos, 1 - Math.exp(-3.5 * dt));
         _camLook.lerp(_camTargetLook, 1 - Math.exp(-3.5 * dt));

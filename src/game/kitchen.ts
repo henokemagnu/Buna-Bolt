@@ -32,11 +32,11 @@ const FLOOR_Y = 0.03;
 const ROOM_LEFT_X = KITCHEN_DOOR_WALL_X; // -1.75
 const ROOM_RIGHT_X = 3.65;
 const ROOM_BACK_Z = -2.2;
-const ROOM_FRONT_Z = 5.6;
+const ROOM_FRONT_Z = 9.0;
 const ROOM_WIDTH = ROOM_RIGHT_X - ROOM_LEFT_X; // 5.4
-const ROOM_DEPTH = ROOM_FRONT_Z - ROOM_BACK_Z; // 7.8
+const ROOM_DEPTH = ROOM_FRONT_Z - ROOM_BACK_Z; // 11.2
 const ROOM_CENTER_X = (ROOM_LEFT_X + ROOM_RIGHT_X) / 2; // 0.95
-const ROOM_CENTER_Z = (ROOM_BACK_Z + ROOM_FRONT_Z) / 2; // 1.7
+const ROOM_CENTER_Z = (ROOM_BACK_Z + ROOM_FRONT_Z) / 2; // 3.4
 const CEILING_Y = 3.65;
 
 function makeCanvasTexture(
@@ -476,7 +476,7 @@ export function createAddisKitchenStage(anisotropy: number): KitchenStage {
     new THREE.MeshStandardMaterial({
       color: 0xfff7dc,
       emissive: 0xffc668,
-      emissiveIntensity: 2.35,
+      emissiveIntensity: 1.55,
       roughness: 0.15,
     }),
   );
@@ -1072,16 +1072,16 @@ export function createAddisKitchenStage(anisotropy: number): KitchenStage {
   floorSpill.position.set(ROOM_LEFT_X + 0.72, FLOOR_Y + 0.006, KITCHEN_DOOR_CENTER_Z);
   group.add(floorSpill);
 
-  // --- 6. Warm Interior Tungsten Lights (zero shadows for rock-solid FPS) ---
-  const bulbLight = new THREE.PointLight(0xffcb78, 16.0, 14, 1.45);
+  // --- 6. Warm Interior Tungsten Lights (dim, cozy lobby mood; zero shadows for rock-solid FPS) ---
+  const bulbLight = new THREE.PointLight(0xffbe6b, 5.2, 13, 1.55);
   bulbLight.position.set(bulbX, CEILING_Y - 0.75, bulbZ);
   group.add(bulbLight);
 
-  const bounceLight = new THREE.PointLight(0xffb469, 8.2, 13, 1.5);
+  const bounceLight = new THREE.PointLight(0xffa755, 2.4, 12, 1.6);
   bounceLight.position.set(1.4, 1.85, 2.55);
   group.add(bounceLight);
 
-  const brazierGlow = new THREE.PointLight(0xff7728, 2.4, 5.2, 1.8);
+  const brazierGlow = new THREE.PointLight(0xff7728, 1.1, 4.5, 1.8);
   brazierGlow.position.set(coffeeX - 0.1, FLOOR_Y + 0.85, coffeeZ - 0.1);
   group.add(brazierGlow);
 
@@ -1117,9 +1117,9 @@ export function createAddisKitchenStage(anisotropy: number): KitchenStage {
 
   function setLightingFactor(interiorWeight: number) {
     const w = Math.max(0, Math.min(1, interiorWeight));
-    bulbLight.intensity = 16.0 * w;
-    bounceLight.intensity = 8.2 * w;
-    brazierGlow.intensity = 2.4 * w;
+    bulbLight.intensity = 5.2 * w;
+    bounceLight.intensity = 2.4 * w;
+    brazierGlow.intensity = 1.1 * w;
   }
 
   function emitDoorBurst() {
@@ -1143,7 +1143,7 @@ export function createAddisKitchenStage(anisotropy: number): KitchenStage {
   function update(dt: number, time: number) {
     // Subtle alive warm flicker on the hanging bulb & charcoal brazier embers
     const emberFlicker = 0.88 + Math.sin(time * 9.5) * 0.08 + Math.sin(time * 16.3) * 0.04;
-    emberMat.emissiveIntensity = 1.65 * emberFlicker;
+    emberMat.emissiveIntensity = 1.2 * emberFlicker;
 
     for (const p of dustPuffs) {
       if (!p.mesh.visible) continue;

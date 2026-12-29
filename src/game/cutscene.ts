@@ -16,6 +16,7 @@ export const KITCHEN_DOOR_OPEN_ANGLE_RAD = (112 * Math.PI) / 180; // Swings swif
 export const GAMEPLAY_CAMERA_POS = { x: 0, y: 3.55, z: 7.15 } as const;
 export const GAMEPLAY_CAMERA_LOOK = { x: 0, y: 1.15, z: -14 } as const;
 export const GAMEPLAY_CAMERA_FOV = 60;
+export const KITCHEN_LOBBY_FOV = 68;
 
 export const LAUNCH_STEP_MARKS_SEC = [
   0.26, // Pivot foot plant (tile)
@@ -280,13 +281,10 @@ export function evaluateLaunchTimeline(
     runnerStrideSpeed = (Math.PI * 2) / 0.6;
   }
 
-  // 7. Single unbroken damped camera spline from kitchen framing -> open doorway -> chase rig
-  const startCam: LaunchVec3 = isNarrow
-    ? { x: 0.72, y: 1.76, z: 5.05 }
-    : { x: 0.92, y: 1.78, z: 4.35 };
-  const startLook: LaunchVec3 = isNarrow
-    ? { x: -0.05, y: 1.38, z: -0.35 }
-    : { x: 0.08, y: 1.38, z: -0.35 };
+  // 7. Single unbroken damped camera spline from wide kitchen framing -> open doorway -> chase rig
+  const lobbyCam = getKitchenLobbyCamera(isNarrow);
+  const startCam: LaunchVec3 = lobbyCam.pos;
+  const startLook: LaunchVec3 = lobbyCam.look;
 
   let cameraPos: LaunchVec3;
   let cameraLook: LaunchVec3;
@@ -307,7 +305,7 @@ export function evaluateLaunchTimeline(
   } else if (elapsed <= 1.45) {
     // Sweep cleanly through the center of the open left doorway (x = -1.75, z ≈ -0.05..0.15)
     const t = easeInOutCubic(remap(elapsed, 0.85, 1.45));
-    const p0: LaunchVec3 = { x: isNarrow ? 0.72 : 0.92, y: 1.78, z: isNarrow ? 4.8 : 4.1 };
+    const p0: LaunchVec3 = { x: startCam.x, y: startCam.y, z: startCam.z };
     const p1: LaunchVec3 = { x: isNarrow ? 0.36 : 0.42, y: 1.74, z: isNarrow ? 3.55 : 2.95 };
     const p2: LaunchVec3 = { x: -2.42, y: 2.08, z: 1.45 };
     const p3: LaunchVec3 = { x: -2.18, y: 2.68, z: 4.3 };
@@ -340,9 +338,12 @@ export function evaluateLaunchTimeline(
     }
   }
 
-  // Slight dynamic FOV punch through doorway returning cleanly to exact 60°
-  const fovPulse = Math.sin(remap(elapsed, 0.72, 1.95) * Math.PI) * 3.5;
-  const cameraFov = elapsed >= LAUNCH_DURATION_SEC ? GAMEPLAY_CAMERA_FOV : GAMEPLAY_CAMERA_FOV + fovPulse;
+  // Smoothly narrow from wide kitchen lobby FOV (68°) back to exact gameplay FOV (60°)
+  const fovBlend = easeInOutCubic(remap(elapsed, 0.25, 2.05));
+  const cameraFov =
+    elapsed >= LAUNCH_DURATION_SEC
+      ? GAMEPLAY_CAMERA_FOV
+      : lerp(KITCHEN_LOBBY_FOV, GAMEPLAY_CAMERA_FOV, fovBlend);
   const cameraRollRad = evaluateCameraRollRad(elapsed);
 
   return {
@@ -378,11 +379,11 @@ export function getKitchenLobbyCamera(isNarrow: boolean): {
 } {
   return isNarrow
     ? {
-        pos: { x: 0.72, y: 1.76, z: 5.05 },
-        look: { x: -0.05, y: 1.38, z: -0.35 },
+        pos: { x: 0.95, y: 2.08, z: 7.55 },
+        look: { x: 0.52, y: 1.35, z: -0.45 },
       }
     : {
-        pos: { x: 0.92, y: 1.78, z: 4.35 },
-        look: { x: 0.08, y: 1.38, z: -0.35 },
+        pos: { x: 0.98, y: 2.05, z: 6.45 },
+        look: { x: 0.52, y: 1.36, z: -0.45 },
       };
 }
