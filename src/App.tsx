@@ -31,6 +31,12 @@ import {
 } from './services/userStore';
 import { audioManager, type MusicSlotStatus } from './game/audio';
 import {
+  loadGraphicsQualityPreference,
+  saveGraphicsQualityPreference,
+  type DevicePerformanceTier,
+  type GraphicsQualityPreference,
+} from './game/performance';
+import {
   evaluateMissions,
   getActiveMissionSet,
   getMultiplierForCompletedMissions,
@@ -175,6 +181,7 @@ function BunaBoltApp() {
   const [gameState, setGameState] = useState<GameState>('title');
   const [launchProgress, setLaunchProgress] = useState<LaunchOverlayProgress | null>(null);
   const launchStartedAtRef = useRef(0);
+  const launchLockRef = useRef(false);
   const [runStats, setRunStats] = useState<RunStats>(INITIAL_STATS);
   const [finalStats, setFinalStats] = useState<RunStats>(INITIAL_STATS);
 
@@ -200,6 +207,10 @@ function BunaBoltApp() {
   const [musicStatus, setMusicStatus] = useState<MusicSlotStatus>(() =>
     audioManager.getMusicStatus(),
   );
+  const [graphicsQuality, setGraphicsQuality] = useState<GraphicsQualityPreference>(() =>
+    loadGraphicsQualityPreference(),
+  );
+  const [activeGraphicsTier, setActiveGraphicsTier] = useState<DevicePerformanceTier>('high');
 
   const [openModal, setOpenModal] = useState<'me' | 'missions' | 'leaderboard' | 'audio' | 'profile' | 'info' | null>(null);
   const [newlyCompletedMissions, setNewlyCompletedMissions] = useState<MissionDefinition[]>([]);
@@ -738,8 +749,10 @@ function BunaBoltApp() {
             setResumeCountdown(null);
           }
           if (next === 'launching') {
+            launchLockRef.current = true;
             launchStartedAtRef.current = performance.now();
           } else {
+            launchLockRef.current = false;
             setLaunchProgress(null);
           }
           setGameState(next);
@@ -754,6 +767,7 @@ function BunaBoltApp() {
     controller.setPowerUpLevels(profileRef.current.powerUpLevels);
     controller.setUpgrades(profileRef.current.upgrades ?? DEFAULT_PLAYER_UPGRADES);
     worldRef.current = controller;
+    setActiveGraphicsTier(controller.getGraphicsStatus().activeTier);
     setWorldReady(true);
 
     // Support ?autostart=1 for instant gameplay launch
@@ -792,8 +806,10 @@ function BunaBoltApp() {
   }, [clearMissionToastState, initMissionRunTrack]);
 
   const handleLaunchFromLobby = useCallback(() => {
-    // Ignore repeated RUN NOW clicks once transitioning into 'launching'
-    if (gameStateRef.current !== 'title') return;
+    // Ignore repeated RUN NOW clicks or stray inputs while transitioning or when a modal is open
+    if (gameStateRef.current !== 'title' || launchLockRef.current || openModalRef.current !== null) return;
+    if (!worldRef.current) return;
+    launchLockRef.current = true;
     lockPortraitOrientation();
     clearMissionToastState();
     initMissionRunTrack(profileRef.current);
@@ -2016,6 +2032,8 @@ function BunaBoltApp() {
             muted={muted}
             sfxVolume={sfxVolume}
             musicStatus={musicStatus}
+            graphicsQuality={graphicsQuality}
+            activeGraphicsTier={activeGraphicsTier}
             isSignedIn={Boolean(activeSession ?? getLocalSession())}
             accountLabel={
               (activeSession?.username ? `@${activeSession.username}` : activeSession?.name) ||
@@ -2027,6 +2045,16 @@ function BunaBoltApp() {
               setSfxVolume(v);
             }}
             onMusicVolumeChange={(v) => audioManager.setMusicVolume(v)}
+            onGraphicsQualityChange={(pref) => {
+              setGraphicsQuality(pref);
+              saveGraphicsQualityPreference(pref);
+              const nextProfile = worldRef.current?.setGraphicsQuality(pref);
+              if (nextProfile) {
+                setActiveGraphicsTier(nextProfile.tier);
+              } else if (pref !== 'auto') {
+                setActiveGraphicsTier(pref);
+              }
+            }}
             onLoadMusicFile={(file) => {
               const url = URL.createObjectURL(file);
               audioManager.registerSoundtrack(url, file.name);

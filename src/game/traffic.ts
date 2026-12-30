@@ -871,12 +871,21 @@ interface ArchetypeVisualParts {
   brakeMesh: THREE.Mesh;
 }
 
+export interface AddisTrafficQualitySettings {
+  densityRatio: number;
+  drawDistance: number;
+  headlightPoolsEnabled: boolean;
+  shadowOpacity?: number;
+}
+
 export interface AddisTrafficSystem {
   step: (dt: number, playerWorldMove: number) => void;
   reset: () => void;
   setNightStrength: (nightWeight: number) => void;
+  setQualitySettings: (settings: AddisTrafficQualitySettings) => void;
   dispose: () => void;
   getVehicleCount: () => number;
+  getVisibleVehicleCount: () => number;
   getDebugVehicles: () => readonly TrafficSimVehicle[];
 }
 
@@ -1889,11 +1898,58 @@ export function createAddisTrafficSystem(
   if (poolInstanced.instanceColor) poolInstanced.instanceColor.needsUpdate = true;
   fleetContainer.add(poolInstanced);
 
+  // Precompute deterministic round-robin rank per sub-lane so reduced density keeps all 4 sub-lanes balanced.
+  const vehiclePriorityRank = new Uint8Array(count);
+  const sublaneCursors: Record<OuterSublaneId, number> = {
+    left_fast: 0,
+    left_shoulder: 0,
+    right_fast: 0,
+    right_shoulder: 0,
+  };
+  for (let i = 0; i < count; i++) {
+    const laneId = simVehicles[i].sublane;
+    vehiclePriorityRank[i] = sublaneCursors[laneId]++;
+  }
+  const activeMask = new Uint8Array(count);
+  activeMask.fill(1);
+  let drawDistanceLimit = 220;
+  let headlightPoolsEnabled = true;
+  let visibleVehicleCount = count;
+
+  const rebuildDensityMask = (densityRatio: number) => {
+    const clamped = Math.max(0.35, Math.min(1, Number.isFinite(densityRatio) ? densityRatio : 1));
+    const maxPerSublane = clamped >= 0.99 ? 99 : clamped >= 0.7 ? 4 : 3;
+    for (let i = 0; i < count; i++) {
+      activeMask[i] = vehiclePriorityRank[i] < maxPerSublane ? 1 : 0;
+    }
+  };
+
   const syncVisualInstances = () => {
+    let visibleNow = 0;
     for (let i = 0; i < count; i++) {
       const v = simVehicles[i];
       const spec = ADDIS_VEHICLE_SPECS[v.kind];
       const vis = visualFleet[i];
+      const baseIdx = i * 4;
+      const inRange = activeMask[i] === 1 && v.z >= -drawDistanceLimit && v.z <= 28;
+
+      if (!inRange) {
+        if (vis.group.visible) vis.group.visible = false;
+        _scale.set(0, 0, 0);
+        _pos.set(0, -100, 0);
+        _quat.identity();
+        _mat4.compose(_pos, _quat, _scale);
+        shadowInstanced.setMatrixAt(i, _mat4);
+        poolInstanced.setMatrixAt(i, _mat4);
+        for (let w = 0; w < 4; w++) {
+          tireInstanced.setMatrixAt(baseIdx + w, _mat4);
+          rimInstanced.setMatrixAt(baseIdx + w, _mat4);
+        }
+        continue;
+      }
+
+      visibleNow += 1;
+      if (!vis.group.visible) vis.group.visible = true;
 
       // Body chassis grounded on road (y = 0.015 + subtle suspension heave)
       vis.group.position.set(v.laneX, 0.015 + v.bobY, v.z);
@@ -1908,8 +1964,13 @@ export function createAddisTrafficSystem(
       shadowInstanced.setMatrixAt(i, _mat4);
 
       // Subtle forward headlight road pool on outer asphalt
-      _pos.set(v.laneX, 0.023, v.z + v.direction * (spec.length * 0.5 + 2.3));
-      _scale.set(spec.width * 1.28, 1, 5.2);
+      if (headlightPoolsEnabled) {
+        _pos.set(v.laneX, 0.023, v.z + v.direction * (spec.length * 0.5 + 2.3));
+        _scale.set(spec.width * 1.28, 1, 5.2);
+      } else {
+        _pos.set(0, -100, 0);
+        _scale.set(0, 0, 0);
+      }
       _mat4.compose(_pos, _quat, _scale);
       poolInstanced.setMatrixAt(i, _mat4);
 
@@ -1924,7 +1985,6 @@ export function createAddisTrafficSystem(
       const frontZ = v.z + v.direction * spec.frontAxleZ;
       const rearZ = v.z + v.direction * spec.rearAxleZ;
       const wy = 0.015 + wScaleR;
-      const baseIdx = i * 4;
 
       const wheelCoords: [number, number][] = [
         [v.laneX - spec.trackHalfWidth, frontZ],
@@ -1940,6 +2000,7 @@ export function createAddisTrafficSystem(
       }
     }
 
+    visibleVehicleCount = visibleNow;
     tireInstanced.instanceMatrix.needsUpdate = true;
     rimInstanced.instanceMatrix.needsUpdate = true;
     shadowInstanced.instanceMatrix.needsUpdate = true;
@@ -1968,6 +2029,16 @@ export function createAddisTrafficSystem(
       ledHeadMat.emissiveIntensity = 1.15 + 0.65 * clamped;
       ledDestMat.emissiveIntensity = 0.7 + 0.35 * clamped;
     },
+    setQualitySettings: (settings: AddisTrafficQualitySettings) => {
+      rebuildDensityMask(settings.densityRatio);
+      drawDistanceLimit = Math.max(90, Math.min(260, settings.drawDistance));
+      headlightPoolsEnabled = settings.headlightPoolsEnabled;
+      poolInstanced.visible = headlightPoolsEnabled;
+      if (typeof settings.shadowOpacity === 'number') {
+        shadowMat.opacity = Math.max(0.2, Math.min(0.8, settings.shadowOpacity));
+      }
+      syncVisualInstances();
+    },
     dispose: () => {
       scene.remove(fleetContainer);
       tireInstanced.dispose();
@@ -1983,6 +2054,7 @@ export function createAddisTrafficSystem(
       atlases.cargoMap.dispose();
     },
     getVehicleCount: () => count,
+    getVisibleVehicleCount: () => visibleVehicleCount,
     getDebugVehicles: () => simVehicles,
   };
 }

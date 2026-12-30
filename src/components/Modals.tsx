@@ -35,6 +35,10 @@ import {
 } from '../game/missions';
 import { formatText, LANGUAGE_OPTIONS } from '../game/i18n';
 import { audioManager, type MusicSlotStatus } from '../game/audio';
+import type {
+  DevicePerformanceTier,
+  GraphicsQualityPreference,
+} from '../game/performance';
 import {
   clampUpgradeTier,
   getMultiplierSiniRule,
@@ -613,12 +617,24 @@ export function GameOverModal({
   const freeBoxesAvailable = profile.freeSurpriseBoxes ?? 0;
   const collectedBoxesThisRun = finalStats.surpriseBoxesCollected ?? 0;
 
+  const freeBoxTimerRef = useRef<number | null>(null);
+  useEffect(() => {
+    return () => {
+      if (freeBoxTimerRef.current !== null) {
+        window.clearTimeout(freeBoxTimerRef.current);
+        freeBoxTimerRef.current = null;
+      }
+    };
+  }, []);
+
   const handleOpenGameOverFreeBox = () => {
     if (!onOpenFreeSurpriseBox || freeBoxesAvailable <= 0 || freeBoxState === 'opening') return;
     audioManager.playMenuClick();
     setFreeBoxState('opening');
     setFreeBoxReward(null);
-    window.setTimeout(() => {
+    if (freeBoxTimerRef.current !== null) window.clearTimeout(freeBoxTimerRef.current);
+    freeBoxTimerRef.current = window.setTimeout(() => {
+      freeBoxTimerRef.current = null;
       const reward = onOpenFreeSurpriseBox();
       if (reward) {
         setFreeBoxReward(reward);
@@ -852,7 +868,13 @@ export function MissionsModal({ profile, onClose }: MissionsModalProps) {
   const completedGroups = getCompletedMissionsGrouped(profile.completedMissionIds);
 
   return (
-    <div className="absolute inset-0 z-30 flex items-center justify-center bg-black/60 p-3.5">
+    <div
+      data-testid="missions-modal-backdrop"
+      onClick={(e) => {
+        if (e.target === e.currentTarget) onClose();
+      }}
+      className="absolute inset-0 z-30 flex items-center justify-center bg-black/65 p-3.5"
+    >
       <div
         role="dialog"
         aria-modal="true"
@@ -1204,7 +1226,13 @@ export function LeaderboardModal({
     .slice(0, LEADERBOARD_TOP_LIMIT);
 
   return (
-    <div className="absolute inset-0 z-30 flex items-center justify-center bg-black/60 p-2.5 sm:p-3.5">
+    <div
+      data-testid="leaderboard-modal-backdrop"
+      onClick={(e) => {
+        if (e.target === e.currentTarget) onClose();
+      }}
+      className="absolute inset-0 z-30 flex items-center justify-center bg-black/65 p-2.5 sm:p-3.5"
+    >
       <div
         role="dialog"
         aria-modal="true"
@@ -1381,11 +1409,14 @@ interface SettingsModalProps {
   muted: boolean;
   sfxVolume: number;
   musicStatus: MusicSlotStatus;
+  graphicsQuality?: GraphicsQualityPreference;
+  activeGraphicsTier?: DevicePerformanceTier;
   isSignedIn?: boolean;
   accountLabel?: string | null;
   onToggleMute: () => void;
   onSfxVolumeChange: (v: number) => void;
   onMusicVolumeChange: (v: number) => void;
+  onGraphicsQualityChange?: (pref: GraphicsQualityPreference) => void;
   onLoadMusicFile: (file: File) => void;
   onLoadMusicUrl: (url: string) => void;
   onClearMusic: () => void;
@@ -1398,11 +1429,14 @@ export function SettingsModal({
   muted,
   sfxVolume,
   musicStatus,
+  graphicsQuality = 'auto',
+  activeGraphicsTier = 'high',
   isSignedIn = false,
   accountLabel = null,
   onToggleMute,
   onSfxVolumeChange,
   onMusicVolumeChange,
+  onGraphicsQualityChange,
   onResetProgress,
   onSignOut,
   onClose,
@@ -1486,7 +1520,21 @@ export function SettingsModal({
   };
 
   return (
-    <div className="absolute inset-0 z-30 flex items-center justify-center bg-black/60 p-3.5">
+    <div
+      data-testid="settings-modal-backdrop"
+      onClick={(e) => {
+        if (
+          e.target === e.currentTarget &&
+          !confirmReset &&
+          !confirmSignOut &&
+          !resetBusy &&
+          !signOutBusy
+        ) {
+          onClose();
+        }
+      }}
+      className="absolute inset-0 z-30 flex items-center justify-center bg-black/65 p-3.5"
+    >
       <div
         role="dialog"
         aria-modal="true"
@@ -1624,6 +1672,70 @@ export function SettingsModal({
             </div>
           </div>
 
+          {/* Adaptive Graphics Quality Selector */}
+          {onGraphicsQualityChange && (
+            <div
+              data-testid="settings-graphics-section"
+              className="bg-[#1a0d05] border border-[#78350f] rounded-2xl p-3 space-y-2.5"
+            >
+              <div className="flex items-center justify-between gap-2">
+                <span className="text-sm font-bold text-[#fef3c7] flex items-center gap-1.5">
+                  <Sparkles className="w-4 h-4 text-[#facc15] shrink-0" />
+                  <span>{t.graphicsQualityLabel}</span>
+                </span>
+                {graphicsQuality === 'auto' && (
+                  <span className="text-[11px] font-semibold text-[#fde68a]/80">
+                    {activeGraphicsTier === 'low'
+                      ? t.graphicsLow
+                      : activeGraphicsTier === 'mid'
+                        ? t.graphicsMid
+                        : t.graphicsHigh}
+                  </span>
+                )}
+              </div>
+              <div className="grid grid-cols-4 gap-1.5">
+                {(
+                  [
+                    { id: 'auto', label: t.graphicsAuto },
+                    { id: 'low', label: t.graphicsLow },
+                    { id: 'mid', label: t.graphicsMid },
+                    { id: 'high', label: t.graphicsHigh },
+                  ] as const
+                ).map((opt) => {
+                  const selected = graphicsQuality === opt.id;
+                  return (
+                    <button
+                      key={opt.id}
+                      type="button"
+                      data-testid={`graphics-option-${opt.id}`}
+                      aria-pressed={selected}
+                      onClick={() => {
+                        audioManager.playMenuClick();
+                        onGraphicsQualityChange(opt.id);
+                      }}
+                      className={`py-2 px-1.5 rounded-xl border text-[11px] font-bold transition-colors cursor-pointer truncate ${
+                        selected
+                          ? 'bg-[#3a1d0d] border-[#facc15] text-[#fde047] shadow-[0_0_0_1px_rgba(250,204,21,0.35)]'
+                          : 'bg-[#261409] hover:bg-[#331a0c] border-[#78350f] text-[#fef3c7]/90'
+                      }`}
+                    >
+                      {opt.label}
+                    </button>
+                  );
+                })}
+              </div>
+              <p className="text-[11px] text-[#fde68a]/75">
+                {graphicsQuality === 'auto'
+                  ? t.graphicsHintAuto
+                  : graphicsQuality === 'low'
+                    ? t.graphicsHintLow
+                    : graphicsQuality === 'mid'
+                      ? t.graphicsHintMid
+                      : t.graphicsHintHigh}
+              </p>
+            </div>
+          )}
+
           {/* Progress & Data Reset */}
           <div className="bg-[#1a0d05] border border-[#991b1b]/70 rounded-2xl p-3.5 space-y-2.5">
             <div className="text-xs font-bold text-[#fca5a5]">{t.progressAndData}</div>
@@ -1698,11 +1810,7 @@ export function SettingsModal({
               handleCloseResetDialog();
             }
           }}
-          style={{
-            backdropFilter: 'blur(4px)',
-            WebkitBackdropFilter: 'blur(4px)',
-          }}
-          className="animate-modal-backdrop-in absolute inset-0 z-40 flex items-center justify-center bg-black/70 p-4"
+          className="animate-modal-backdrop-in absolute inset-0 z-40 flex items-center justify-center bg-black/75 p-4"
         >
           <div
             role="alertdialog"
@@ -1780,11 +1888,7 @@ export function SettingsModal({
               handleCloseSignOutDialog();
             }
           }}
-          style={{
-            backdropFilter: 'blur(4px)',
-            WebkitBackdropFilter: 'blur(4px)',
-          }}
-          className="animate-modal-backdrop-in absolute inset-0 z-40 flex items-center justify-center bg-black/70 p-4"
+          className="animate-modal-backdrop-in absolute inset-0 z-40 flex items-center justify-center bg-black/75 p-4"
         >
           <div
             role="alertdialog"
@@ -2001,6 +2105,7 @@ export function MeModal({
   const [teaserIndex, setTeaserIndex] = useState(0);
   const visitedSurpriseBoxRef = useRef(false);
 
+  const boxOpenTimerRef = useRef<number | null>(null);
   const clearPromptTimer = () => {
     if (promptCloseTimerRef.current !== null) {
       window.clearTimeout(promptCloseTimerRef.current);
@@ -2008,7 +2113,15 @@ export function MeModal({
     }
   };
 
-  useEffect(() => clearPromptTimer, []);
+  useEffect(() => {
+    return () => {
+      clearPromptTimer();
+      if (boxOpenTimerRef.current !== null) {
+        window.clearTimeout(boxOpenTimerRef.current);
+        boxOpenTimerRef.current = null;
+      }
+    };
+  }, []);
 
   const openPrompt = (prompt: PurchasePromptState) => {
     clearPromptTimer();
@@ -2105,7 +2218,9 @@ export function MeModal({
     setBoxState('opening');
     setLastReward(null);
 
-    window.setTimeout(() => {
+    if (boxOpenTimerRef.current !== null) window.clearTimeout(boxOpenTimerRef.current);
+    boxOpenTimerRef.current = window.setTimeout(() => {
+      boxOpenTimerRef.current = null;
       const reward = isFreeOpen ? onOpenFreeSurpriseBox() : onPurchaseSurpriseBox();
       if (reward) {
         setLastReward(reward);
@@ -3622,12 +3737,61 @@ export function ProfileModal({
 
   const fileInputRef = useRef<HTMLInputElement | null>(null);
   const phoneInputRef = useRef<HTMLInputElement | null>(null);
+  const phoneFocusTimerRef = useRef<number | null>(null);
   const phoneReqIdRef = useRef(0);
   const phoneTemplate = getPhoneCountryTemplate(phoneCountryIso);
+  const initialPhoneHydrated = hydratePhoneFieldFromE164(initialPhoneE164);
+
+  const isProfileDirty =
+    nameInput !== initialName ||
+    usernameInput !== initialUsername ||
+    passwordInput.length > 0 ||
+    phoneCountryIso !== initialPhoneHydrated.iso ||
+    phoneDigitsDisplay !== initialPhoneHydrated.digitsDisplay ||
+    photoUrl !== initialPhoto ||
+    ageInput !== initialAge ||
+    gender !== initialGender ||
+    country !== initialCountry;
 
   useEffect(() => {
     setImgError(false);
   }, [photoUrl]);
+
+  useEffect(() => {
+    return () => {
+      if (phoneFocusTimerRef.current !== null) {
+        window.clearTimeout(phoneFocusTimerRef.current);
+        phoneFocusTimerRef.current = null;
+      }
+    };
+  }, []);
+
+  useEffect(() => {
+    if (!countryPickerOpen && deleteStage === 'idle') return;
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.code === 'Escape') {
+        e.preventDefault();
+        e.stopPropagation();
+        if (countryPickerOpen) {
+          setCountryPickerOpen(false);
+        } else if (deleteStage !== 'idle' && !deleteBusy) {
+          setDeleteStage('idle');
+          setCaptchaInput('');
+          setCaptchaError(null);
+        }
+      }
+    };
+    window.addEventListener('keydown', onKeyDown, true);
+    return () => window.removeEventListener('keydown', onKeyDown, true);
+  }, [countryPickerOpen, deleteStage, deleteBusy]);
+
+  const schedulePhoneFocus = () => {
+    if (phoneFocusTimerRef.current !== null) window.clearTimeout(phoneFocusTimerRef.current);
+    phoneFocusTimerRef.current = window.setTimeout(() => {
+      phoneFocusTimerRef.current = null;
+      phoneInputRef.current?.focus();
+    }, 30);
+  };
 
   const handleOpenPhoneCountryPicker = () => {
     if (saving || uploadingPhoto) return;
@@ -3636,7 +3800,7 @@ export function ProfileModal({
 
   const handleClosePhoneCountryPicker = () => {
     setCountryPickerOpen(false);
-    window.setTimeout(() => phoneInputRef.current?.focus(), 30);
+    schedulePhoneFocus();
   };
 
   const handleSelectPhoneCountryTemplate = (tpl: PhoneCountryTemplate) => {
@@ -3648,7 +3812,7 @@ export function ProfileModal({
     setErrorMsg(null);
     phoneReqIdRef.current += 1;
     setCountryPickerOpen(false);
-    window.setTimeout(() => phoneInputRef.current?.focus(), 30);
+    schedulePhoneFocus();
   };
 
   const handlePhoneBlur = async () => {
@@ -3874,7 +4038,20 @@ export function ProfileModal({
       aria-modal="true"
       aria-label="Profile"
       data-testid="profile-modal"
-      className="absolute inset-0 z-30 bg-black/75 backdrop-blur-sm flex items-center justify-center p-4"
+      onClick={(e) => {
+        if (
+          e.target === e.currentTarget &&
+          !isProfileDirty &&
+          !countryPickerOpen &&
+          deleteStage === 'idle' &&
+          !saving &&
+          !uploadingPhoto &&
+          !deleteBusy
+        ) {
+          onClose();
+        }
+      }}
+      className="absolute inset-0 z-30 bg-black/75 flex items-center justify-center p-4"
     >
       <div
         className={`w-full max-w-sm rounded-3xl bg-[#261409] border-2 border-[#f59e0b] p-5 text-[#fff8eb] shadow-2xl ${
@@ -4375,10 +4552,6 @@ export function ProfileModal({
           onClick={(e) => {
             if (e.target === e.currentTarget) handleCancelDelete();
           }}
-          style={{
-            backdropFilter: 'blur(4px)',
-            WebkitBackdropFilter: 'blur(4px)',
-          }}
           className="animate-modal-backdrop-in absolute inset-0 z-40 flex items-center justify-center bg-black/75 p-4"
         >
           <div
@@ -4438,10 +4611,6 @@ export function ProfileModal({
           data-testid="delete-account-captcha-backdrop"
           onClick={(e) => {
             if (e.target === e.currentTarget) handleCancelDelete();
-          }}
-          style={{
-            backdropFilter: 'blur(4px)',
-            WebkitBackdropFilter: 'blur(4px)',
           }}
           className="animate-modal-backdrop-in absolute inset-0 z-40 flex items-center justify-center bg-black/75 p-4"
         >

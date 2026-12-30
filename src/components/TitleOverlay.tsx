@@ -83,7 +83,7 @@ export function TitleOverlay({
               disabled={isExiting}
               aria-label="Game info"
               title="Info"
-              className="relative w-8 h-8 rounded-lg bg-[#241309]/92 hover:bg-[#381d0e] active:scale-95 transition-transform border border-[#92400e]/70 flex items-center justify-center text-[#fde68a] shadow cursor-pointer shrink-0 disabled:cursor-default focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#facc15] after:content-[''] after:absolute after:-inset-1.5"
+              className="relative w-8 h-8 rounded-lg bg-[#241309]/92 hover:bg-[#381d0e] active:scale-95 transition-transform border border-[#92400e]/70 flex items-center justify-center text-[#fde68a] shadow cursor-pointer shrink-0 disabled:cursor-default focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#facc15] after:content-[''] after:absolute after:-inset-y-1.5 after:-inset-x-0.5"
             >
               <InfoCircleSvgIcon className="w-4 h-4 shrink-0" />
             </button>

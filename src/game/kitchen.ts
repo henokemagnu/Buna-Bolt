@@ -739,7 +739,7 @@ export function createAddisKitchenStage(
   );
   const tileSheenMesh = new THREE.Mesh(trackGeo(new THREE.PlaneGeometry(1.75, 1.35)), tileSheenMat);
   tileSheenMesh.rotation.x = -Math.PI / 2;
-  tileSheenMesh.position.set(KITCHEN_RUNNER_START_X, FLOOR_Y + 0.003, KITCHEN_RUNNER_START_Z);
+  tileSheenMesh.position.set(KITCHEN_RUNNER_START_X, FLOOR_Y + 0.002, KITCHEN_RUNNER_START_Z);
   tileSheenMesh.visible = false;
   group.add(tileSheenMesh);
 
@@ -820,7 +820,7 @@ export function createAddisKitchenStage(
 
   // Dark speckled mosaic tile backsplash behind stove & microwave
   const backsplash = new THREE.Mesh(trackGeo(new THREE.PlaneGeometry(2.35, 0.92)), mosaicMat);
-  backsplash.position.set(1.42, FLOOR_Y + 1.38, ROOM_BACK_Z + 0.012);
+  backsplash.position.set(1.42, FLOOR_Y + 1.38, ROOM_BACK_Z + 0.015);
   group.add(backsplash);
 
   // Modern Counter Run (lower cabinets + stone countertop)
@@ -828,7 +828,7 @@ export function createAddisKitchenStage(
   lowerCab.position.set(2.04, FLOOR_Y + 0.44, ROOM_BACK_Z + 0.34);
   group.add(lowerCab);
 
-  const counterTop = new THREE.Mesh(trackGeo(new THREE.BoxGeometry(1.14, 0.06, 0.7)), counterMat);
+  const counterTop = new THREE.Mesh(trackGeo(new THREE.BoxGeometry(1.14, 0.06, 0.68)), counterMat);
   counterTop.position.set(2.04, FLOOR_Y + 0.91, ROOM_BACK_Z + 0.36);
   group.add(counterTop);
 
@@ -847,11 +847,11 @@ export function createAddisKitchenStage(
   stoveBody.position.set(0.98, FLOOR_Y + 0.445, ROOM_BACK_Z + 0.36);
   group.add(stoveBody);
 
-  const stoveTop = new THREE.Mesh(trackGeo(new THREE.BoxGeometry(0.86, 0.05, 0.7)), darkIronMat);
+  const stoveTop = new THREE.Mesh(trackGeo(new THREE.BoxGeometry(0.86, 0.05, 0.68)), darkIronMat);
   stoveTop.position.set(0.98, FLOOR_Y + 0.91, ROOM_BACK_Z + 0.36);
   group.add(stoveTop);
 
-  // Raised tempered-glass stove lid mounted upright at rear edge
+  // Raised tempered-glass stove lid mounted upright at rear edge (clears backsplash cleanly)
   const stoveLid = new THREE.Mesh(
     trackGeo(new THREE.BoxGeometry(0.84, 0.58, 0.025)),
     glassMullionMat,
@@ -863,7 +863,7 @@ export function createAddisKitchenStage(
     trackGeo(new THREE.BoxGeometry(0.86, 0.03, 0.035)),
     darkIronMat,
   );
-  stoveLidFrame.position.set(0.98, FLOOR_Y + 1.5, ROOM_BACK_Z + 0.08);
+  stoveLidFrame.position.set(0.98, FLOOR_Y + 1.508, ROOM_BACK_Z + 0.037);
   group.add(stoveLidFrame);
 
   for (const [bx, bz] of [
@@ -1010,23 +1010,27 @@ export function createAddisKitchenStage(
   );
   group.add(rightWallHeader);
 
-  // Warm wooden archway jambs & curved header trim
+  // Warm wooden archway jambs & curved header trim (non-coplanar depths eliminate Z-fighting)
+  const archJambH = KITCHEN_ARCHWAY_HEIGHT - 0.03 - FLOOR_Y;
   const archJambBack = new THREE.Mesh(
-    trackGeo(new THREE.BoxGeometry(rightWallThick + 0.08, KITCHEN_ARCHWAY_HEIGHT, 0.09)),
+    trackGeo(new THREE.BoxGeometry(rightWallThick + 0.08, archJambH, 0.09)),
     woodMat,
   );
-  archJambBack.position.set(ROOM_RIGHT_X + rightWallThick / 2, FLOOR_Y + KITCHEN_ARCHWAY_HEIGHT / 2 - 0.02, archBackEdge - 0.03);
+  archJambBack.name = 'arch_jamb_back';
+  archJambBack.position.set(ROOM_RIGHT_X + rightWallThick / 2, FLOOR_Y + archJambH / 2, archBackEdge - 0.035);
   group.add(archJambBack);
   const archJambFront = new THREE.Mesh(
-    trackGeo(new THREE.BoxGeometry(rightWallThick + 0.08, KITCHEN_ARCHWAY_HEIGHT, 0.09)),
+    trackGeo(new THREE.BoxGeometry(rightWallThick + 0.08, archJambH, 0.09)),
     woodMat,
   );
-  archJambFront.position.set(ROOM_RIGHT_X + rightWallThick / 2, FLOOR_Y + KITCHEN_ARCHWAY_HEIGHT / 2 - 0.02, archFrontEdge + 0.03);
+  archJambFront.name = 'arch_jamb_front';
+  archJambFront.position.set(ROOM_RIGHT_X + rightWallThick / 2, FLOOR_Y + archJambH / 2, archFrontEdge + 0.035);
   group.add(archJambFront);
   const archTopTrim = new THREE.Mesh(
-    trackGeo(new THREE.BoxGeometry(rightWallThick + 0.08, 0.1, KITCHEN_ARCHWAY_WIDTH + 0.16)),
+    trackGeo(new THREE.BoxGeometry(rightWallThick + 0.096, 0.1, KITCHEN_ARCHWAY_WIDTH + 0.18)),
     woodMat,
   );
+  archTopTrim.name = 'arch_top_trim';
   archTopTrim.position.set(ROOM_RIGHT_X + rightWallThick / 2, KITCHEN_ARCHWAY_HEIGHT + 0.02, KITCHEN_ARCHWAY_CENTER_Z);
   group.add(archTopTrim);
 
@@ -1132,13 +1136,24 @@ export function createAddisKitchenStage(
   // Coffee-Ceremony Corner beside the back-right archway (clear of Auntie's entrance path!)
   const coffeeX = ROOM_RIGHT_X - 0.58;
   const coffeeZ = 1.24;
+  const lowTableShadow = new THREE.Mesh(
+    trackGeo(new THREE.PlaneGeometry(0.92, 1.56)),
+    contactShadowMat,
+  );
+  lowTableShadow.rotation.x = -Math.PI / 2;
+  lowTableShadow.position.set(coffeeX, FLOOR_Y + 0.0025, coffeeZ);
+  group.add(lowTableShadow);
   const lowTable = new THREE.Mesh(trackGeo(new THREE.BoxGeometry(0.8, 0.44, 1.42)), woodMat);
+  lowTable.name = 'coffee_low_table';
   lowTable.position.set(coffeeX, FLOOR_Y + 0.22, coffeeZ);
+  lowTable.castShadow = true;
+  lowTable.receiveShadow = true;
   group.add(lowTable);
 
   // High-Detail Traditional Ethiopian Coffee Ceremony & Culinary Setup
-  const addBrazierJebena = (bx: number, bz: number, scale: number) => {
+  const addBrazierJebena = (name: string, bx: number, bz: number, scale: number) => {
     const jebenaGroup = new THREE.Group();
+    jebenaGroup.name = name;
     jebenaGroup.position.set(bx, FLOOR_Y + 0.44, bz);
 
     // 1. Traditional Clay Charcoal Stove (Midija / ማንጃ / ምድጃ)
@@ -1243,30 +1258,32 @@ export function createAddisKitchenStage(
 
     group.add(jebenaGroup);
   };
-  addBrazierJebena(coffeeX - 0.04, coffeeZ - 0.34, 1.05);
-  addBrazierJebena(coffeeX + 0.14, coffeeZ + 0.42, 0.76);
+  addBrazierJebena('coffee_brazier_1', coffeeX - 0.1, coffeeZ - 0.45, 0.96);
+  addBrazierJebena('coffee_brazier_2', coffeeX + 0.04, coffeeZ + 0.49, 0.74);
 
-  // Traditional Rekebot (wooden coffee service tray)
-  const rekebot = new THREE.Mesh(trackGeo(new THREE.BoxGeometry(0.38, 0.05, 0.48)), woodMat);
-  rekebot.position.set(coffeeX - 0.08, FLOOR_Y + 0.465, coffeeZ + 0.08);
+  // Traditional Rekebot (wooden coffee service tray — cleanly spaced from braziers & sini rack)
+  const rekebot = new THREE.Mesh(trackGeo(new THREE.BoxGeometry(0.34, 0.05, 0.4)), woodMat);
+  rekebot.name = 'coffee_rekebot_tray';
+  rekebot.position.set(coffeeX - 0.16, FLOOR_Y + 0.465, coffeeZ + 0.03);
   rekebot.castShadow = true;
   group.add(rekebot);
 
   // Tiered Wooden Sini Display Rack (የሲኒ መደርደሪያ) beside Rekebot
   const siniRackGroup = new THREE.Group();
-  siniRackGroup.position.set(coffeeX + 0.18, FLOOR_Y + 0.44, coffeeZ - 0.06);
+  siniRackGroup.name = 'coffee_sini_rack';
+  siniRackGroup.position.set(coffeeX + 0.21, FLOOR_Y + 0.44, coffeeZ - 0.04);
 
   // Stepped dark wood frame
-  const lowerStep = new THREE.Mesh(trackGeo(new THREE.BoxGeometry(0.18, 0.04, 0.44)), woodMat);
+  const lowerStep = new THREE.Mesh(trackGeo(new THREE.BoxGeometry(0.18, 0.04, 0.4)), woodMat);
   lowerStep.position.y = 0.02;
   siniRackGroup.add(lowerStep);
 
-  const upperStep = new THREE.Mesh(trackGeo(new THREE.BoxGeometry(0.14, 0.09, 0.44)), woodMat);
+  const upperStep = new THREE.Mesh(trackGeo(new THREE.BoxGeometry(0.14, 0.09, 0.4)), woodMat);
   upperStep.position.set(0.08, 0.065, 0);
   siniRackGroup.add(upperStep);
 
   // Wooden back slats & side brackets
-  const backBoard = new THREE.Mesh(trackGeo(new THREE.BoxGeometry(0.024, 0.22, 0.46)), woodMat);
+  const backBoard = new THREE.Mesh(trackGeo(new THREE.BoxGeometry(0.024, 0.22, 0.42)), woodMat);
   backBoard.position.set(0.16, 0.11, 0);
   siniRackGroup.add(backBoard);
 
@@ -1274,12 +1291,12 @@ export function createAddisKitchenStage(
   for (let c = 0; c < 3; c++) {
     // Lower tier cups
     const cupLow = new THREE.Mesh(trackGeo(new THREE.CylinderGeometry(0.042, 0.03, 0.062, 10)), siniMat);
-    cupLow.position.set(-0.02, 0.071, -0.14 + c * 0.14);
+    cupLow.position.set(-0.02, 0.071, -0.13 + c * 0.13);
     siniRackGroup.add(cupLow);
 
     // Upper tier cups
     const cupHigh = new THREE.Mesh(trackGeo(new THREE.CylinderGeometry(0.042, 0.03, 0.062, 10)), siniMat);
-    cupHigh.position.set(0.08, 0.141, -0.14 + c * 0.14);
+    cupHigh.position.set(0.08, 0.141, -0.13 + c * 0.13);
     siniRackGroup.add(cupHigh);
   }
   group.add(siniRackGroup);
@@ -1342,6 +1359,7 @@ export function createAddisKitchenStage(
 
   // Large Traditional Woven Mesob (መሶብ - Ethiopian Dining Basket with Peaked Kubet Lid)
   const mesobGroup = new THREE.Group();
+  mesobGroup.name = 'kitchen_mesob_1';
   const mesobX = ROOM_RIGHT_X - 0.56;
   const mesobZ = 2.38;
   mesobGroup.position.set(mesobX, FLOOR_Y, mesobZ);
@@ -1388,13 +1406,23 @@ export function createAddisKitchenStage(
 
   group.add(mesobGroup);
 
-  // Secondary smaller sweet-bread Mesob beside the main table
+  // Secondary smaller sweet-bread Mesob beside the main table with grounded contact shadow
+  const mesob2Group = new THREE.Group();
+  mesob2Group.name = 'kitchen_mesob_2';
+  mesob2Group.position.set(ROOM_RIGHT_X - 1.08, FLOOR_Y, 2.86);
+  const mesob2Shadow = new THREE.Mesh(trackGeo(new THREE.CircleGeometry(0.26, 16)), contactShadowMat);
+  mesob2Shadow.rotation.x = -Math.PI / 2;
+  mesob2Shadow.position.y = 0.003;
+  mesob2Group.add(mesob2Shadow);
   const mesob2 = new THREE.Mesh(trackGeo(new THREE.CylinderGeometry(0.24, 0.18, 0.34, 16)), mesobMat);
-  mesob2.position.set(ROOM_RIGHT_X - 1.08, FLOOR_Y + 0.17, 2.86);
-  group.add(mesob2);
+  mesob2.position.y = 0.17;
+  mesob2.castShadow = true;
+  mesob2Group.add(mesob2);
   const mesob2Lid = new THREE.Mesh(trackGeo(new THREE.ConeGeometry(0.25, 0.24, 16)), mesobMat);
-  mesob2Lid.position.set(ROOM_RIGHT_X - 1.08, FLOOR_Y + 0.46, 2.86);
-  group.add(mesob2Lid);
+  mesob2Lid.position.y = 0.46;
+  mesob2Lid.castShadow = true;
+  mesob2Group.add(mesob2Lid);
+  group.add(mesob2Group);
 
   // --- 5. Three Distinct Jonya (Burlap Coffee Sacks) Near the Runner ---
   const jonyaGroup = new THREE.Group();
@@ -1525,27 +1553,32 @@ export function createAddisKitchenStage(
   );
   group.add(leftWallHeader);
 
+  // Non-coplanar wooden door casing jambs butt cleanly beneath proud frameTop header
+  const doorFrameJambH = KITCHEN_DOOR_HEIGHT - 0.005 - FLOOR_Y;
   const frameFar = new THREE.Mesh(
-    trackGeo(new THREE.BoxGeometry(wallThick + 0.08, KITCHEN_DOOR_HEIGHT + 0.1, 0.11)),
+    trackGeo(new THREE.BoxGeometry(wallThick + 0.08, doorFrameJambH, 0.11)),
     woodMat,
   );
-  frameFar.position.set(ROOM_LEFT_X - wallThick / 2, KITCHEN_DOOR_HEIGHT / 2 + 0.05, doorFarEdge - 0.04);
+  frameFar.name = 'door_frame_far';
+  frameFar.position.set(ROOM_LEFT_X - wallThick / 2, FLOOR_Y + doorFrameJambH / 2, doorFarEdge - 0.045);
   group.add(frameFar);
   const frameNear = new THREE.Mesh(
-    trackGeo(new THREE.BoxGeometry(wallThick + 0.08, KITCHEN_DOOR_HEIGHT + 0.1, 0.11)),
+    trackGeo(new THREE.BoxGeometry(wallThick + 0.08, doorFrameJambH, 0.11)),
     woodMat,
   );
-  frameNear.position.set(ROOM_LEFT_X - wallThick / 2, KITCHEN_DOOR_HEIGHT / 2 + 0.05, doorNearEdge + 0.04);
+  frameNear.name = 'door_frame_near';
+  frameNear.position.set(ROOM_LEFT_X - wallThick / 2, FLOOR_Y + doorFrameJambH / 2, doorNearEdge + 0.045);
   group.add(frameNear);
   const frameTop = new THREE.Mesh(
-    trackGeo(new THREE.BoxGeometry(wallThick + 0.08, 0.11, KITCHEN_DOOR_WIDTH + 0.18)),
+    trackGeo(new THREE.BoxGeometry(wallThick + 0.096, 0.11, KITCHEN_DOOR_WIDTH + 0.2)),
     woodMat,
   );
+  frameTop.name = 'door_frame_top';
   frameTop.position.set(ROOM_LEFT_X - wallThick / 2, KITCHEN_DOOR_HEIGHT + 0.05, KITCHEN_DOOR_CENTER_Z);
   group.add(frameTop);
 
   const threshold = new THREE.Mesh(
-    trackGeo(new THREE.BoxGeometry(wallThick + 0.16, 0.04, KITCHEN_DOOR_WIDTH + 0.06)),
+    trackGeo(new THREE.BoxGeometry(wallThick + 0.16, 0.04, KITCHEN_DOOR_WIDTH)),
     darkIronMat,
   );
   threshold.position.set(ROOM_LEFT_X - wallThick / 2, FLOOR_Y, KITCHEN_DOOR_CENTER_Z);
@@ -1563,11 +1596,13 @@ export function createAddisKitchenStage(
       roughness: 0.44,
     }),
   );
+  // Symmetric reveal clearance (~10mm from both far hinge jamb and near latch jamb at rest)
   const doorLeaf = new THREE.Mesh(
-    trackGeo(new THREE.BoxGeometry(0.085, KITCHEN_DOOR_HEIGHT - 0.07, KITCHEN_DOOR_WIDTH - 0.04)),
+    trackGeo(new THREE.BoxGeometry(0.085, KITCHEN_DOOR_HEIGHT - 0.075, KITCHEN_DOOR_WIDTH - 0.05)),
     leafMat,
   );
-  doorLeaf.position.set(0, (KITCHEN_DOOR_HEIGHT - 0.07) / 2, KITCHEN_DOOR_WIDTH / 2 - 0.01);
+  doorLeaf.name = 'kitchen_door_leaf';
+  doorLeaf.position.set(0, (KITCHEN_DOOR_HEIGHT - 0.075) / 2, KITCHEN_DOOR_WIDTH / 2);
   doorPivot.add(doorLeaf);
 
   const panelMat = trackMat(new THREE.MeshStandardMaterial({ color: 0x452614, roughness: 0.56 }));
@@ -1579,7 +1614,7 @@ export function createAddisKitchenStage(
       trackGeo(new THREE.BoxGeometry(0.02, ph, KITCHEN_DOOR_WIDTH - 0.42)),
       panelMat,
     );
-    pMesh.position.set(0.048, py, KITCHEN_DOOR_WIDTH / 2 - 0.01);
+    pMesh.position.set(0.048, py, KITCHEN_DOOR_WIDTH / 2);
     doorPivot.add(pMesh);
   }
 
@@ -2116,7 +2151,7 @@ export function createAddisKitchenStage(
     group.position.set(0, 0, 0);
     group.visible = true;
     resetDoorPhysicsState(doorPhysics);
-    doorPivot.rotation.y = 0;
+    doorPivot.rotation.set(0, 0, 0);
     currentOpenFactor = 0;
     leakMat.opacity = 0.72;
     vertLeak.visible = true;

@@ -409,3 +409,170 @@ test('lobbyHeistIk clamps extreme frame delta spikes and enforces 5-cycle 2.0s e
   assert.equal(smirkEntries, 2, 'expected exactly 2 smirk triggers at cycle 5 and cycle 10');
   assert.ok(maxSmirkFrames * dt >= LOBBY_SMIRK_DURATION - 0.1, 'each smirk must last ~2.0s');
 });
+
+test('lobbyHeistIk resets head roll and keeps smooth continuity across pocket_seat, smirking, and approach_tear', () => {
+  const textures = makeStubWorldTextures();
+  const abebeChar = RUNNER_CHARACTERS.find((c) => c.id === 'abebe')!;
+  const rig = createRunnerRig(abebeChar, textures);
+  rig.root.position.set(KITCHEN_RUNNER_START_X, KITCHEN_RUNNER_START_Y, KITCHEN_RUNNER_START_Z);
+  const stage = createAddisKitchenStage(2, textures);
+  const tearPos = stage.getTearAnchorWorldPos(new THREE.Vector3());
+  const state = createLobbyHeistState();
+
+  const makeEv = (phase: 'approach_tear' | 'pocket_seat' | 'smirking', phaseTime: number) => ({
+    phase,
+    phaseTime,
+    tearFlapOpen: 0,
+    tugFired: false,
+    depositFired: false,
+    palmBeansVisible: false,
+    palmBeansScale: 0,
+    pocketBulgeValue: 0.5,
+    smirkAmount: phase === 'smirking' ? Math.sin(phaseTime * Math.PI) : 0,
+    cycleCompleted: false,
+  });
+
+  // Residual head roll from an emote/idle frame must be zeroed in both branches
+  rig.head.rotation.z = 0.24;
+  applyLobbyHeistPose(rig, state, makeEv('pocket_seat', 1.0), tearPos, 0);
+  const seatEnd = {
+    hipsX: rig.hips.position.x,
+    hipsY: rig.hips.position.y,
+    torsoX: rig.torso.rotation.x,
+    torsoY: rig.torso.rotation.y,
+    headX: rig.head.rotation.x,
+    headY: rig.head.rotation.y,
+    headZ: rig.head.rotation.z,
+  };
+  assert.equal(seatEnd.headZ, 0);
+
+  rig.head.rotation.z = -0.18;
+  applyLobbyHeistPose(rig, state, makeEv('smirking', 0.0), tearPos, 0);
+  assert.equal(rig.head.rotation.z, 0);
+  assert.ok(Math.abs(rig.hips.position.x - seatEnd.hipsX) < 0.005);
+  assert.ok(Math.abs(rig.hips.position.y - seatEnd.hipsY) < 0.005);
+  assert.ok(Math.abs(rig.torso.rotation.x - seatEnd.torsoX) < 0.005);
+  assert.ok(Math.abs(rig.torso.rotation.y - seatEnd.torsoY) < 0.005);
+  assert.ok(Math.abs(rig.head.rotation.x - seatEnd.headX) < 0.005);
+  assert.ok(Math.abs(rig.head.rotation.y - seatEnd.headY) < 0.005);
+
+  applyLobbyHeistPose(rig, state, makeEv('approach_tear', 0.0), tearPos, 0);
+  assert.equal(rig.head.rotation.z, 0);
+  assert.ok(Math.abs(rig.head.rotation.x - seatEnd.headX) < 0.005);
+  assert.ok(Math.abs(rig.head.rotation.y - seatEnd.headY) < 0.005);
+  stage.dispose();
+});
+
+test('lobby loop runs IK every frame without stride flicker and info button does not overlap Settings', async () => {
+  const { readFileSync } = await import('node:fs');
+  const worldSrc = readFileSync('src/game/world.ts', 'utf8');
+  assert.ok(!worldSrc.includes('lobbyIkFrameAccum'), 'lobbyIkFrameAccum skip caused 30 Hz pose flicker and must stay removed');
+  assert.ok(worldSrc.includes('startupProbeWarmup < 24'), 'startupProbe must skip initial shader warmup frames');
+  assert.ok(worldSrc.includes('renderer.shadowMap.type !== nextShadowType'), 'shadowMap.type must only update when changed');
+
+  const titleSrc = readFileSync('src/components/TitleOverlay.tsx', 'utf8');
+  const infoBtnBlock = titleSrc.slice(titleSrc.indexOf('lobby-info-btn'), titleSrc.indexOf('aria-label={t.settings}'));
+  assert.ok(!infoBtnBlock.includes('after:-inset-1.5'), 'info button must not expand 6px horizontally across the Settings gap');
+  assert.ok(infoBtnBlock.includes('after:-inset-x-0.5'), 'info button should keep non-overlapping horizontal inset');
+});
+
+test('kitchen tabletop props sit flush with zero pairwise overlap, trim is non-coplanar, and closed door clears jambs', () => {
+  const textures = makeStubWorldTextures();
+  const stage = createAddisKitchenStage(2, textures);
+  stage.group.updateMatrixWorld(true);
+
+  const byName = (n: string) => {
+    const obj = stage.group.getObjectByName(n);
+    assert.ok(obj, `expected kitchen object named ${n}`);
+    return obj!;
+  };
+  const worldBox = (n: string) => new THREE.Box3().setFromObject(byName(n));
+
+  // 1. All 3 jonya sacks sit flush on FLOOR_Y=0.03
+  for (const name of ['jonya_sack_1_hero', 'jonya_sack_2_mid', 'jonya_sack_3_ground']) {
+    const box = worldBox(name);
+    assert.ok(
+      Math.abs(box.min.y - 0.03) < 0.005,
+      `${name} bottom (${box.min.y.toFixed(4)}) must sit flush on FLOOR_Y=0.03`,
+    );
+  }
+
+  // 2. Coffee ceremony table props sit flush on table top and never overlap each other
+  const tableBox = worldBox('coffee_low_table');
+  assert.ok(Math.abs(tableBox.min.y - 0.03) < 0.005, 'low table must sit flush on floor');
+  const propNames = ['coffee_brazier_1', 'coffee_brazier_2', 'coffee_rekebot_tray', 'coffee_sini_rack'];
+  const propBoxes = propNames.map((n) => ({ name: n, box: worldBox(n) }));
+  for (const { name, box } of propBoxes) {
+    assert.ok(
+      Math.abs(box.min.y - tableBox.max.y) < 0.015,
+      `${name} bottom (${box.min.y.toFixed(4)}) must rest on table top (${tableBox.max.y.toFixed(4)})`,
+    );
+    assert.ok(
+      box.min.x >= tableBox.min.x - 0.02 && box.max.x <= tableBox.max.x + 0.02 &&
+      box.min.z >= tableBox.min.z - 0.02 && box.max.z <= tableBox.max.z + 0.02,
+      `${name} must stay within table footprint`,
+    );
+  }
+  for (let i = 0; i < propBoxes.length; i++) {
+    for (let j = i + 1; j < propBoxes.length; j++) {
+      const a = propBoxes[i];
+      const b = propBoxes[j];
+      const overlapX = Math.min(a.box.max.x, b.box.max.x) - Math.max(a.box.min.x, b.box.min.x);
+      const overlapZ = Math.min(a.box.max.z, b.box.max.z) - Math.max(a.box.min.z, b.box.min.z);
+      assert.ok(
+        !(overlapX > 0.002 && overlapZ > 0.002),
+        `${a.name} and ${b.name} must not intersect on tabletop (overlapX=${overlapX.toFixed(3)}, overlapZ=${overlapZ.toFixed(3)})`,
+      );
+    }
+  }
+
+  // 3. Closed door rests latched with positive reveal clearance from both jambs
+  assert.equal(stage.doorPhysics.latched, true);
+  assert.equal(byName('kitchen_door_pivot').rotation.y, 0);
+  const doorLeafBox = worldBox('kitchen_door_leaf');
+  const frameFarBox = worldBox('door_frame_far');
+  const frameNearBox = worldBox('door_frame_near');
+  const frameTopBox = worldBox('door_frame_top');
+  assert.ok(doorLeafBox.min.z > frameFarBox.max.z, 'closed door leaf must clear far hinge jamb');
+  assert.ok(doorLeafBox.max.z < frameNearBox.min.z, 'closed door leaf must clear near latch jamb');
+  assert.ok(
+    Math.abs(frameTopBox.max.x - frameFarBox.max.x) >= 0.005,
+    'door frame top header must be non-coplanar with side jambs',
+  );
+
+  // 4. Right archway top trim is non-coplanar with archway jambs
+  const archTopBox = worldBox('arch_top_trim');
+  const archBackBox = worldBox('arch_jamb_back');
+  assert.ok(
+    Math.abs(archTopBox.max.x - archBackBox.max.x) >= 0.005,
+    'archway top trim must be non-coplanar with side jambs',
+  );
+
+  stage.dispose();
+});
+
+test('lobby lifecycle parks Auntie off-frustum, disposes swapped runner rigs, removes lobby modal blur, and guards RUN NOW', async () => {
+  const { readFileSync } = await import('node:fs');
+  const worldSrc = readFileSync('src/game/world.ts', 'utf8');
+  assert.ok(worldSrc.includes('parkAuntieHidden()'), 'Auntie must be parked off-frustum when hidden');
+  assert.ok(worldSrc.includes('AUNTIE_HIDDEN_POS_Y = -20'), 'Auntie hidden position must be below kitchen bounds');
+  assert.ok(worldSrc.includes('stolenPouch.visible = false;'), 'stolenPouch must start hidden on cold load');
+  assert.ok(worldSrc.includes('disposeRigSubtree(prevRig.root)'), 'setRunnerCharacter must dispose superseded rig GPU assets');
+  assert.ok(worldSrc.includes('for (const p of particlePool)'), 'clearDynamicEntities must clear leftover particles');
+
+  const modalsSrc = readFileSync('src/components/Modals.tsx', 'utf8');
+  assert.ok(!modalsSrc.includes('backdrop-blur-sm'), 'Profile modal must use solid dark scrim without backdrop blur');
+  const settingsAndProfileSlice = modalsSrc.slice(modalsSrc.indexOf('export function SettingsModal'));
+  assert.ok(!settingsAndProfileSlice.includes("backdropFilter: 'blur("), 'lobby Settings/Profile nested dialogs must not blur WebGL');
+  assert.ok(modalsSrc.includes('data-testid="missions-modal-backdrop"'), 'MissionsModal must support outside-tap dismiss');
+  assert.ok(modalsSrc.includes('data-testid="leaderboard-modal-backdrop"'), 'LeaderboardModal must support outside-tap dismiss');
+  assert.ok(modalsSrc.includes('data-testid="settings-modal-backdrop"'), 'SettingsModal must support guarded outside-tap dismiss');
+  assert.ok(modalsSrc.includes('!isProfileDirty'), 'ProfileModal outside-tap dismiss must guard dirty edits');
+  assert.ok(modalsSrc.includes('freeBoxTimerRef') && modalsSrc.includes('boxOpenTimerRef') && modalsSrc.includes('phoneFocusTimerRef'), 'modal timeouts must be tracked for unmount cleanup');
+
+  const appSrc = readFileSync('src/App.tsx', 'utf8');
+  assert.ok(appSrc.includes('launchLockRef.current'), 'RUN NOW handler must enforce synchronous single-flight launch lock');
+  assert.ok(appSrc.includes('openModalRef.current !== null'), 'RUN NOW handler must ignore triggers while a lobby modal is open');
+});
+
+

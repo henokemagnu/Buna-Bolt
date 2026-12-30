@@ -130,7 +130,13 @@ import {
 } from './rules';
 import {
   AdaptiveFpsWatchdog,
+  classifyDevicePerformance,
   detectDevicePerformanceProfile,
+  loadGraphicsQualityPreference,
+  resolveEffectiveProfile,
+  saveGraphicsQualityPreference,
+  type DevicePerformanceProfile,
+  type GraphicsQualityPreference,
 } from './performance';
 import { createWorldTextures, disposeWorldTextures, type WorldTextures } from './textures';
 import {
@@ -272,6 +278,17 @@ export interface BunaWorldController {
   inputDoubleTap: () => void;
   getState: () => GameState;
   getSnapshot: () => RunStats;
+  setGraphicsQuality: (pref: GraphicsQualityPreference) => DevicePerformanceProfile;
+  getGraphicsStatus: () => {
+    preference: GraphicsQualityPreference;
+    autoTier: DevicePerformanceProfile['tier'];
+    activeTier: DevicePerformanceProfile['tier'];
+    pixelRatio: number;
+    shadowsEnabled: boolean;
+    trafficDrawDistance: number;
+    particleScale: number;
+    estimatedFps: number;
+  };
   dispose: () => void;
 }
 
@@ -295,12 +312,27 @@ export function mountBunaWorld(
 ): BunaWorldController {
   const initW = container.clientWidth || window.innerWidth;
   const initH = container.clientHeight || window.innerHeight;
-  const { profile: perfProfile } = detectDevicePerformanceProfile(initW, initH);
-  const isSoftwareGl = perfProfile.isSoftwareGl;
+  const { profile: autoPerfProfile, rendererString: detectedRendererStr, maxTextureSize } =
+    detectDevicePerformanceProfile(initW, initH);
+  let graphicsPreference: GraphicsQualityPreference = loadGraphicsQualityPreference();
+  let perfProfile: DevicePerformanceProfile = resolveEffectiveProfile(
+    autoPerfProfile,
+    graphicsPreference,
+  );
+  const isSoftwareGl = autoPerfProfile.isSoftwareGl;
   const fpsWatchdog = new AdaptiveFpsWatchdog(
     perfProfile,
     typeof window !== 'undefined' ? window.devicePixelRatio || 1 : 1,
   );
+  let liveParticleScale = fpsWatchdog.getParticleScale();
+  let liveMaxActiveParticles = perfProfile.maxActiveParticles;
+  let liveTrafficDrawDist = fpsWatchdog.getTrafficDrawDistance();
+  let startupProbeDone = isSoftwareGl || graphicsPreference !== 'auto';
+  let startupProbeWarmup = 0;
+  let startupProbeFrames = 0;
+  let startupProbeMsSum = 0;
+  let lobbyBgFrameAccum = 0;
+  let lobbyBgDtAccum = 0;
 
   const renderer = new THREE.WebGLRenderer({
     antialias: perfProfile.antialias,
@@ -322,11 +354,13 @@ export function mountBunaWorld(
   const scene = new THREE.Scene();
   const horizonSkyColor = new THREE.Color(0x0d172e); // Clear midnight Addis horizon
   scene.background = horizonSkyColor;
-  scene.fog = new THREE.Fog(0x101c38, 108, 305);
+  const sceneFog = new THREE.Fog(0x101c38, perfProfile.fogNear, perfProfile.fogFar);
+  scene.fog = sceneFog;
 
   // Studio environment reflection via RoomEnvironment + PMREMGenerator
   const pmremGenerator = new THREE.PMREMGenerator(renderer);
   scene.environment = pmremGenerator.fromScene(new RoomEnvironment(), 0.04).texture;
+  scene.environmentIntensity = perfProfile.environmentIntensity;
   pmremGenerator.dispose();
 
   const initAspect = initW / initH;
@@ -445,8 +479,11 @@ export function mountBunaWorld(
     });
     return new THREE.Points(geo, mat);
   };
-  scene.add(makeStarLayer(520, 2.35, 0.92, 0.08));
-  scene.add(makeStarLayer(72, 4.4, 0.96, 0.14));
+  const primaryStarLayer = makeStarLayer(520, 2.35, 0.92, 0.08);
+  const secondaryStarLayer = makeStarLayer(72, 4.4, 0.96, 0.14);
+  secondaryStarLayer.visible = perfProfile.secondaryStarLayerVisible;
+  scene.add(primaryStarLayer);
+  scene.add(secondaryStarLayer);
 
   // Glowing full moon with delicate crater shading framed cleanly left of the skyline spires
   const moonCanvas = document.createElement('canvas');
@@ -551,7 +588,8 @@ export function mountBunaWorld(
     hemiLight.groundColor.copy(_kitchenHemiGround).lerp(_nightHemiGround, b);
     hemiLight.intensity = 0.38 + (0.56 - 0.38) * b;
     sunLight.intensity = 0.18 + (1.12 - 0.18) * b;
-    streetWarmFill.intensity = 0.22 + (0.36 - 0.22) * b;
+    streetWarmFill.intensity =
+      (0.22 + (0.36 - 0.22) * b) * perfProfile.streetFillIntensityScale;
     renderer.toneMappingExposure = 0.84 + (0.94 - 0.84) * b;
   }
   applyLightingBlend(initialLoadingPreview ? 1 : 0);
@@ -727,6 +765,55 @@ export function mountBunaWorld(
     perfProfile.textureScale,
   );
   trafficSystem.setNightStrength(initialLoadingPreview ? 1 : 0);
+  trafficSystem.setQualitySettings({
+    densityRatio: perfProfile.trafficDensityRatio,
+    drawDistance: liveTrafficDrawDist,
+    headlightPoolsEnabled: perfProfile.trafficHeadlightPoolEnabled,
+    shadowOpacity: perfProfile.contactShadowOpacity,
+  });
+
+  function applyQualityProfile(nextProfile: DevicePerformanceProfile) {
+    perfProfile = nextProfile;
+    const wd = fpsWatchdog.applyProfile(nextProfile);
+    liveParticleScale = wd.particleScale;
+    liveMaxActiveParticles = nextProfile.maxActiveParticles;
+    liveTrafficDrawDist = wd.trafficDrawDistance;
+    renderer.setPixelRatio(wd.pixelRatio);
+    const nextShadowType =
+      nextProfile.shadowType === 'pcf_soft' ? THREE.PCFSoftShadowMap : THREE.PCFShadowMap;
+    if (renderer.shadowMap.enabled !== wd.shadowsEnabled) {
+      renderer.shadowMap.enabled = wd.shadowsEnabled;
+      renderer.shadowMap.needsUpdate = true;
+    }
+    if (renderer.shadowMap.type !== nextShadowType) {
+      renderer.shadowMap.type = nextShadowType;
+      renderer.shadowMap.needsUpdate = true;
+    }
+    sunLight.castShadow = wd.shadowsEnabled;
+    if (
+      sunLight.shadow.mapSize.width !== nextProfile.shadowMapSize ||
+      sunLight.shadow.mapSize.height !== nextProfile.shadowMapSize
+    ) {
+      sunLight.shadow.mapSize.set(nextProfile.shadowMapSize, nextProfile.shadowMapSize);
+      if (sunLight.shadow.map) {
+        sunLight.shadow.map.dispose();
+        sunLight.shadow.map = null;
+      }
+      renderer.shadowMap.needsUpdate = true;
+    }
+    sceneFog.near = nextProfile.fogNear;
+    sceneFog.far = nextProfile.fogFar;
+    scene.environmentIntensity = nextProfile.environmentIntensity;
+    secondaryStarLayer.visible = nextProfile.secondaryStarLayerVisible;
+    trafficSystem?.setQualitySettings({
+      densityRatio: nextProfile.trafficDensityRatio,
+      drawDistance: liveTrafficDrawDist,
+      headlightPoolsEnabled: nextProfile.trafficHeadlightPoolEnabled,
+      shadowOpacity: nextProfile.contactShadowOpacity,
+    });
+    const isStreetLit = gameState === 'playing' || gameState === 'paused' || gameState === 'resuming' || loadingPreview;
+    applyLightingBlend(isStreetLit ? 1 : 0);
+  }
 
   // Runner rig
   let currentRunnerId: RunnerId = initialRunnerId;
@@ -738,8 +825,15 @@ export function mountBunaWorld(
   scene.add(runnerRig.root);
 
   // Chasing Ethiopian Auntie in Netela + Tibeb headscarf brandishing wooden buna spoon
+  const AUNTIE_HIDDEN_POS_X = 0;
+  const AUNTIE_HIDDEN_POS_Y = -20;
+  const AUNTIE_HIDDEN_POS_Z = 60;
   const auntieRig: ChasingAuntieRig = createChasingAuntieRig(textures);
-  auntieRig.root.visible = false;
+  const parkAuntieHidden = () => {
+    auntieRig.root.visible = false;
+    auntieRig.root.position.set(AUNTIE_HIDDEN_POS_X, AUNTIE_HIDDEN_POS_Y, AUNTIE_HIDDEN_POS_Z);
+  };
+  parkAuntieHidden();
   scene.add(auntieRig.root);
 
   // Small stolen-coffee cloth pouch attached to the runner's hip during lobby heist & launch chase
@@ -768,8 +862,27 @@ export function mountBunaWorld(
       rig.hips.add(stolenPouch);
     }
   };
+  const disposeRigSubtree = (root: THREE.Object3D) => {
+    const seenGeos = new Set<THREE.BufferGeometry>();
+    const seenMats = new Set<THREE.Material>();
+    root.traverse((obj) => {
+      if (obj instanceof THREE.Mesh) {
+        if (obj.geometry && !seenGeos.has(obj.geometry)) {
+          seenGeos.add(obj.geometry);
+          obj.geometry.dispose();
+        }
+        const mats = Array.isArray(obj.material) ? obj.material : [obj.material];
+        for (const m of mats) {
+          if (m && !seenMats.has(m)) {
+            seenMats.add(m);
+            m.dispose();
+          }
+        }
+      }
+    });
+  };
   attachStolenPouch(runnerRig);
-  stolenPouch.visible = !initialLoadingPreview;
+  stolenPouch.visible = false;
   const _pouchWorldPos = new THREE.Vector3();
 
   // Pooled particle ring buffer (Zero GC inside rAF)
@@ -786,9 +899,12 @@ export function mountBunaWorld(
   let particleCursor = 0;
 
   function emitParticles(x: number, y: number, z: number, colorHex: number, count: number) {
-    for (let i = 0; i < count; i++) {
+    const scaledCount =
+      liveParticleScale >= 0.99 ? count : Math.max(1, Math.round(count * liveParticleScale));
+    const poolCap = Math.min(PARTICLE_POOL_SIZE, Math.max(10, liveMaxActiveParticles));
+    for (let i = 0; i < scaledCount; i++) {
       const p = particlePool[particleCursor];
-      particleCursor = (particleCursor + 1) % PARTICLE_POOL_SIZE;
+      particleCursor = (particleCursor + 1) % poolCap;
       p.mesh.position.set(x, y, z);
       (p.mesh.material as THREE.MeshBasicMaterial).color.setHex(colorHex);
       p.mesh.scale.setScalar(1);
@@ -803,10 +919,14 @@ export function mountBunaWorld(
   }
 
   function emitFootDust(x: number, z: number, side: -1 | 1, intensity = 1) {
-    const count = intensity > 0.9 ? 3 : 2;
+    const baseCount = intensity > 0.9 ? 3 : 2;
+    const count =
+      liveParticleScale >= 0.85 ? baseCount : liveParticleScale >= 0.5 ? 1 : Math.random() < 0.55 ? 1 : 0;
+    if (count <= 0) return;
+    const poolCap = Math.min(PARTICLE_POOL_SIZE, Math.max(10, liveMaxActiveParticles));
     for (let i = 0; i < count; i++) {
       const p = particlePool[particleCursor];
-      particleCursor = (particleCursor + 1) % PARTICLE_POOL_SIZE;
+      particleCursor = (particleCursor + 1) % poolCap;
       p.mesh.position.set(
         x + side * 0.13 + (Math.random() - 0.5) * 0.08,
         0.045,
@@ -1394,6 +1514,14 @@ export function mountBunaWorld(
     activeObstacles.length = 0;
     for (const c of activeCollectibles) releaseCollectibleMesh(c);
     activeCollectibles.length = 0;
+    for (const p of particlePool) {
+      p.life = 0;
+      p.mesh.visible = false;
+    }
+    for (const ring of glowRingPool) {
+      ring.life = 0;
+      ring.mesh.visible = false;
+    }
   }
 
   function resetSegmentPositions() {
@@ -1912,8 +2040,7 @@ export function mountBunaWorld(
 
     // Reset Auntie back to a safe outpaced distance behind the camera
     resetAuntieAfterRevive(auntiePursuit, physics.x);
-    auntieRig.root.position.set(auntiePursuit.x, 0, auntiePursuit.z);
-    auntieRig.root.visible = false;
+    parkAuntieHidden();
 
     // Hold gameplay frozen during the 3-2-1 countdown; start the 1.8s grace period AFTER countdown ends
     invulnerabilityTimer = 0;
@@ -1966,7 +2093,11 @@ export function mountBunaWorld(
     runnerRig.root.visible = true;
     runnerRig.root.position.set(KITCHEN_RUNNER_START_X, KITCHEN_RUNNER_START_Y, KITCHEN_RUNNER_START_Z);
     runnerRig.root.rotation.set(0, KITCHEN_RUNNER_IDLE_YAW, 0);
-    auntieRig.root.visible = false;
+    parkAuntieHidden();
+    lobbyBgFrameAccum = 0;
+    lobbyBgDtAccum = 0;
+    pointerDownPos = null;
+    setCanvasCursor('');
     activeCrashScenario = null;
     activeCrashSide = 1;
     activeCrashStartY = 0;
@@ -2041,12 +2172,21 @@ export function mountBunaWorld(
     if (currentRunnerId === id) return;
     currentRunnerId = id;
     blushTimer = 0;
-    const prevPos = runnerRig.root.position.clone();
-    scene.remove(runnerRig.root);
+    const prevRig = runnerRig;
+    const prevPos = prevRig.root.position.clone();
+    const prevPouchVisible = stolenPouch.visible;
+    // Detach shared stolenPouch BEFORE disposing the superseded runner rig
+    if (stolenPouch.parent) {
+      stolenPouch.parent.remove(stolenPouch);
+    }
+    scene.remove(prevRig.root);
+    disposeRigSubtree(prevRig.root);
     const char = RUNNER_CHARACTERS.find((c) => c.id === id) ?? RUNNER_CHARACTERS[0];
     runnerRig = createRunnerRig(char, textures);
     runnerRig.root.position.copy(prevPos);
+    runnerRig.root.rotation.set(0, KITCHEN_RUNNER_IDLE_YAW, 0);
     attachStolenPouch(runnerRig);
+    stolenPouch.visible = prevPouchVisible;
     scene.add(runnerRig.root);
     if (celebrate && !wardrobeMode) {
       introTimer = 0.48; // Celebrate when switching character on lobby!
@@ -2058,7 +2198,7 @@ export function mountBunaWorld(
 
   function setWardrobePreview(active: boolean, id?: RunnerId) {
     wardrobeMode = active;
-    auntieRig.root.visible = false;
+    parkAuntieHidden();
     blushTimer = 0;
     resetLobbyHeistVisuals(true);
     if (active) {
@@ -2221,14 +2361,57 @@ export function mountBunaWorld(
     const dt = Math.min(Math.max(rawDt, 0.001), 0.05);
     elapsedTime += dt;
 
-    const wd = fpsWatchdog.recordFrame(
-      rawDt,
-      gameState === 'playing' &&
-        !loadingPreview &&
-        (typeof document === 'undefined' || document.visibilityState === 'visible'),
-    );
+    const isVisibleTab = typeof document === 'undefined' || document.visibilityState === 'visible';
+    const isGovernorActive = (gameState === 'playing' || gameState === 'launching') && !loadingPreview && isVisibleTab;
+
+    // One-time post-warmup frame-time calibration for Auto mode (ignores shader-compile spikes & pauses)
+    if (!startupProbeDone && isVisibleTab && rawDt > 0.002 && rawDt < 0.18) {
+      if (startupProbeWarmup < 24) {
+        startupProbeWarmup += 1;
+      } else {
+        startupProbeFrames += 1;
+        startupProbeMsSum += rawDt * 1000;
+        if (startupProbeFrames >= 24) {
+          startupProbeDone = true;
+          const avgInitMs = startupProbeMsSum / startupProbeFrames;
+          if (avgInitMs >= 26 && graphicsPreference === 'auto') {
+            const calibrated = classifyDevicePerformance({
+              isSoftwareGl,
+              rendererString: detectedRendererStr,
+              maxTextureSize,
+              hardwareConcurrency: typeof navigator !== 'undefined' ? navigator.hardwareConcurrency : undefined,
+              deviceMemoryGb:
+                typeof navigator !== 'undefined'
+                  ? (navigator as Navigator & { deviceMemory?: number }).deviceMemory
+                  : undefined,
+              viewportWidth: viewportW,
+              viewportHeight: viewportH,
+              initialFrameTimeMs: avgInitMs,
+            });
+            if (calibrated.tier !== perfProfile.tier) {
+              const tierOrder = { software: 0, low: 1, mid: 2, high: 3 } as const;
+              if (tierOrder[calibrated.tier] < tierOrder[perfProfile.tier]) {
+                applyQualityProfile(calibrated);
+              }
+            }
+          }
+        }
+      }
+    }
+
+    const wd = fpsWatchdog.recordFrame(rawDt, isGovernorActive);
     if (wd.changed) {
       renderer.setPixelRatio(wd.pixelRatio);
+      liveParticleScale = wd.particleScale;
+      if (wd.trafficDrawDistance !== liveTrafficDrawDist) {
+        liveTrafficDrawDist = wd.trafficDrawDistance;
+        trafficSystem?.setQualitySettings({
+          densityRatio: perfProfile.trafficDensityRatio,
+          drawDistance: liveTrafficDrawDist,
+          headlightPoolsEnabled: perfProfile.trafficHeadlightPoolEnabled && wd.qualityStep < 2,
+          shadowOpacity: perfProfile.contactShadowOpacity,
+        });
+      }
       if (renderer.shadowMap.enabled !== wd.shadowsEnabled) {
         renderer.shadowMap.enabled = wd.shadowsEnabled;
         sunLight.castShadow = wd.shadowsEnabled;
@@ -2352,7 +2535,7 @@ export function mountBunaWorld(
     }
 
     if (gameState === 'title') {
-      auntieRig.root.visible = false;
+      parkAuntieHidden();
 
       if (loadingPreview) {
         // Loading Screen Boulevard Glide: open center street, slow forward motion, moving outer traffic
@@ -2457,7 +2640,8 @@ export function mountBunaWorld(
               kitchenStage.setJonyaTearProgress(heistTearLevel);
             }
 
-            // Contact-locked 2-bone IK stealing pose with planted feet & palm-attached bean cluster
+            // Contact-locked 2-bone IK stealing pose with planted feet & palm-attached bean cluster.
+            // Always run every frame after animateRunnerRig so low-tier devices never flicker back to upright idle.
             kitchenStage.getTearAnchorWorldPos(_pouchWorldPos);
             applyLobbyHeistPose(runnerRig, lobbyHeist, heistEvents, _pouchWorldPos, elapsedTime);
           } else if (!currentEmote) {
@@ -2478,8 +2662,19 @@ export function mountBunaWorld(
           }
         }
 
-        // Keep outer Addis traffic moving smoothly so the distant street stays alive
-        stepOuterTraffic(dt, 0);
+        // Keep outer Addis traffic moving smoothly so the distant street stays alive (throttled on low tier)
+        lobbyBgFrameAccum += 1;
+        lobbyBgDtAccum += dt;
+        if (lobbyBgFrameAccum >= perfProfile.backgroundUpdateInterval) {
+          let remDt = Math.min(0.1, lobbyBgDtAccum);
+          while (remDt > 0.0001) {
+            const stepDt = Math.min(0.05, remDt);
+            stepOuterTraffic(stepDt, 0);
+            remDt -= stepDt;
+          }
+          lobbyBgFrameAccum = 0;
+          lobbyBgDtAccum = 0;
+        }
 
         runnerRig.root.position.set(
           KITCHEN_RUNNER_START_X,
@@ -3900,6 +4095,27 @@ export function mountBunaWorld(
     inputDoubleTap,
     getState: () => gameState,
     getSnapshot: buildSnapshot,
+    setGraphicsQuality: (pref: GraphicsQualityPreference) => {
+      graphicsPreference = pref;
+      saveGraphicsQualityPreference(pref);
+      startupProbeDone = true;
+      const next = resolveEffectiveProfile(autoPerfProfile, pref);
+      applyQualityProfile(next);
+      return next;
+    },
+    getGraphicsStatus: () => {
+      const snap = fpsWatchdog.getSnapshot();
+      return {
+        preference: graphicsPreference,
+        autoTier: autoPerfProfile.tier,
+        activeTier: perfProfile.tier,
+        pixelRatio: snap.pixelRatio,
+        shadowsEnabled: snap.shadowsEnabled,
+        trafficDrawDistance: snap.trafficDrawDistance,
+        particleScale: snap.particleScale,
+        estimatedFps: snap.estimatedFps,
+      };
+    },
     dispose: () => {
       disposed = true;
       cancelAnimationFrame(frameId);
@@ -3918,10 +4134,40 @@ export function mountBunaWorld(
       obstaclePools.clear();
       trafficSystem?.dispose();
       kitchenStage.dispose();
+      if (stolenPouch.parent) {
+        stolenPouch.parent.remove(stolenPouch);
+      }
+      disposeRigSubtree(runnerRig.root);
+      disposeRigSubtree(auntieRig.root);
       pouchGeo.dispose();
       pouchKnotGeo.dispose();
       pouchMat.dispose();
       pouchTieMat.dispose();
+      skyDome.geometry.dispose();
+      (skyDome.material as THREE.Material).dispose();
+      skyDomeTex.dispose();
+      primaryStarLayer.geometry.dispose();
+      (primaryStarLayer.material as THREE.Material).dispose();
+      secondaryStarLayer.geometry.dispose();
+      (secondaryStarLayer.material as THREE.Material).dispose();
+      starDotTex.dispose();
+      moonDisc.geometry.dispose();
+      (moonDisc.material as THREE.Material).dispose();
+      moonTex.dispose();
+      (moonHalo.material as THREE.Material).dispose();
+      particleGeo.dispose();
+      particleMat.dispose();
+      for (const p of particlePool) {
+        (p.mesh.material as THREE.Material).dispose();
+      }
+      glowRingGeo.dispose();
+      for (const ring of glowRingPool) {
+        ring.material.dispose();
+      }
+      if (sunLight.shadow.map) {
+        sunLight.shadow.map.dispose();
+        sunLight.shadow.map = null;
+      }
       disposeAgelgelCache(textures);
       disposeStackedBurlapCache(textures);
       disposeWorldTextures(textures);

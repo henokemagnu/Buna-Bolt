@@ -4,7 +4,12 @@ import {
   AdaptiveFpsWatchdog,
   classifyDevicePerformance,
   getProfileForTier,
+  loadGraphicsQualityPreference,
+  normalizeGraphicsQualityPreference,
+  resolveEffectiveProfile,
+  saveGraphicsQualityPreference,
 } from './performance';
+import { LANGUAGE_OPTIONS, TRANSLATIONS } from './i18n';
 import { fetchWithTimeout } from '../services/network';
 import {
   createDefaultProfile,
@@ -136,6 +141,79 @@ test('AdaptiveFpsWatchdog steps down DPR and shadows on sustained frame drops an
   feedWindow(60, 5);
   assert.equal(watchdog.areShadowsEnabled(), true);
   assert.ok(watchdog.getCurrentPixelRatio() > 1.0);
+
+  // applyProfile resets governor dials cleanly when switching preset live
+  const lowUpdate = watchdog.applyProfile(getProfileForTier('low'));
+  assert.equal(lowUpdate.changed, true);
+  assert.equal(lowUpdate.pixelRatio, 1.0);
+  assert.equal(lowUpdate.trafficDrawDistance, 120);
+  assert.equal(lowUpdate.particleScale, 0.45);
+});
+
+test('classifyDevicePerformance respects maxTextureSize and initialFrameTimeMs calibration', () => {
+  const smallTex = classifyDevicePerformance({
+    rendererString: 'Apple GPU',
+    hardwareConcurrency: 8,
+    deviceMemoryGb: 8,
+    maxTextureSize: 2048,
+    viewportWidth: 1280,
+    viewportHeight: 720,
+  });
+  assert.equal(smallTex.tier, 'low');
+
+  const slowInit = classifyDevicePerformance({
+    rendererString: 'NVIDIA GeForce RTX 3060',
+    hardwareConcurrency: 12,
+    deviceMemoryGb: 16,
+    maxTextureSize: 8192,
+    viewportWidth: 1440,
+    viewportHeight: 900,
+    initialFrameTimeMs: 26,
+  });
+  assert.equal(slowInit.tier, 'mid');
+
+  const verySlowInit = classifyDevicePerformance({
+    rendererString: 'NVIDIA GeForce RTX 3060',
+    hardwareConcurrency: 12,
+    deviceMemoryGb: 16,
+    maxTextureSize: 8192,
+    viewportWidth: 1440,
+    viewportHeight: 900,
+    initialFrameTimeMs: 36,
+  });
+  assert.equal(verySlowInit.tier, 'low');
+});
+
+test('Graphics quality preference persists safely, keeps software-GL pacing safe, and is localized across all 8 locales', () => {
+  installMemoryStorage();
+  assert.equal(loadGraphicsQualityPreference(), 'auto');
+
+  saveGraphicsQualityPreference('low');
+  assert.equal(loadGraphicsQualityPreference(), 'low');
+  assert.equal(normalizeGraphicsQualityPreference('balanced'), 'mid');
+  assert.equal(normalizeGraphicsQualityPreference('invalid'), 'auto');
+
+  const swAuto = getProfileForTier('software');
+  const swOverridden = resolveEffectiveProfile(swAuto, 'high');
+  assert.equal(swOverridden.isSoftwareGl, true);
+  assert.equal(swOverridden.pixelRatioCap, 1);
+  assert.equal(swOverridden.antialias, false);
+
+  const midAuto = getProfileForTier('mid');
+  const lowOverride = resolveEffectiveProfile(midAuto, 'low');
+  assert.equal(lowOverride.tier, 'low');
+  assert.equal(lowOverride.trafficDensityRatio, 0.5);
+  assert.equal(lowOverride.trafficHeadlightPoolEnabled, false);
+  assert.equal(lowOverride.backgroundUpdateInterval, 2);
+
+  for (const lang of LANGUAGE_OPTIONS) {
+    const t = TRANSLATIONS[lang.code];
+    assert.ok(t.graphicsQualityLabel.trim().length > 0, `${lang.code} missing graphicsQualityLabel`);
+    assert.ok(t.graphicsAuto.trim().length > 0, `${lang.code} missing graphicsAuto`);
+    assert.ok(t.graphicsLow.trim().length > 0, `${lang.code} missing graphicsLow`);
+    assert.ok(t.graphicsMid.trim().length > 0, `${lang.code} missing graphicsMid`);
+    assert.ok(t.graphicsHigh.trim().length > 0, `${lang.code} missing graphicsHigh`);
+  }
 });
 
 test('fetchWithTimeout resolves quick requests and rejects timed-out requests', async () => {

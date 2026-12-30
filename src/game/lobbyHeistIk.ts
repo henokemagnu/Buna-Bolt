@@ -489,20 +489,20 @@ export function applyLobbyHeistPose(
     const smEase = Math.sin(events.phaseTime * Math.PI);
     rig.root.rotation.y = THREE.MathUtils.lerp(KITCHEN_RUNNER_IDLE_YAW, 0.16, smEase);
 
-    // Grounded, planted feet with subtle confident weight shift
+    // Grounded, planted feet with subtle confident weight shift matching pocket_seat end
     solvePlantedLegCrouch(
       rig,
-      0.032,
-      HIPS_REST_Y + breath * 0.006,
+      THREE.MathUtils.lerp(0.02, 0.032, smEase),
+      THREE.MathUtils.lerp(HIPS_REST_Y - 0.02, HIPS_REST_Y, smEase) + breath * 0.005,
       0.0,
       0.0,
-      0.022,
+      THREE.MathUtils.lerp(0.028, 0.022, smEase),
       -0.04,
-      0.05,
+      THREE.MathUtils.lerp(0.06, 0.05, smEase),
     );
 
-    rig.torso.rotation.x = THREE.MathUtils.lerp(0.18, 0.05, smEase);
-    rig.torso.rotation.y = THREE.MathUtils.lerp(-0.14, 0.04, smEase);
+    rig.torso.rotation.x = THREE.MathUtils.lerp(0.12, 0.05, smEase) + breath * 0.012;
+    rig.torso.rotation.y = THREE.MathUtils.lerp(-0.04, 0.04, smEase);
     rig.torso.rotation.z = 0;
     rig.leftClavicle.position.y = 0.29;
     rig.rightClavicle.position.y = 0.29;
@@ -523,8 +523,9 @@ export function applyLobbyHeistPose(
     animateArticulatedHand(rig.leftHand, 0.35, 1.0);
 
     // Turn head straight to camera lens with conspiratorial smirk
-    rig.head.rotation.y = THREE.MathUtils.lerp(0.12, -0.16, smEase);
-    rig.head.rotation.x = THREE.MathUtils.lerp(-0.04, -0.1, smEase);
+    rig.head.rotation.y = THREE.MathUtils.lerp(0.18, -0.16, smEase);
+    rig.head.rotation.x = THREE.MathUtils.lerp(0.12, -0.1, smEase);
+    rig.head.rotation.z = 0;
     return;
   }
 
@@ -544,8 +545,8 @@ export function applyLobbyHeistPose(
     // Fingers part slightly to tug & widen the burlap tear lip
     handCurl = 0.14 + Math.sin(p * Math.PI) * 0.18;
     fingerSpread = 1.24 - e * 0.08;
-    headYaw = THREE.MathUtils.lerp(0.12, 0.36, e);
-    headPitch = THREE.MathUtils.lerp(0.02, 0.22, e);
+    headYaw = THREE.MathUtils.lerp(0.18, 0.36, e);
+    headPitch = THREE.MathUtils.lerp(0.12, 0.22, e);
   } else if (events.phase === 'scoop_capture') {
     reachWeight = 1;
     pocketWeight = 0;
@@ -677,4 +678,5 @@ export function applyLobbyHeistPose(
 
   rig.head.rotation.y = headYaw;
   rig.head.rotation.x = headPitch;
+  rig.head.rotation.z = 0;
 }
