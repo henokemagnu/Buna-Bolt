@@ -3,7 +3,7 @@ import { Award, Play, Settings, Trophy, User, Volume2, VolumeX } from 'lucide-re
 import { getMultiplierForCompletedMissions } from '../game/missions';
 import type { PlayerProfile } from '../game/types';
 import { DEFAULT_PROFILE_ICON_URL } from '../services/profileHelpers';
-import { BunaBoltAppIcon, RekebotSvgIcon, SiniSvgIcon, TelegramSvgIcon } from './BunaIcons';
+import { BunaBoltAppIcon, InfoCircleSvgIcon, RekebotSvgIcon, SiniSvgIcon, TelegramSvgIcon } from './BunaIcons';
 import { useLanguage } from './LanguageContext';
 
 interface TitleOverlayProps {
@@ -17,6 +17,7 @@ interface TitleOverlayProps {
   onOpenMe: () => void;
   onOpenMissions: () => void;
   onOpenLeaderboard: () => void;
+  onOpenInfo: () => void;
   onOpenAudio: () => void;
   onToggleMute: () => void;
   onSignIn: () => void;
@@ -37,6 +38,7 @@ export function TitleOverlay({
   onOpenMe,
   onOpenMissions,
   onOpenLeaderboard,
+  onOpenInfo,
   onOpenAudio,
   onToggleMute,
   onSignIn,
@@ -74,6 +76,18 @@ export function TitleOverlay({
           <BunaBoltAppIcon className="w-[54px] h-[54px] rounded-2xl border-[2.5px] border-[#f59e0b] shadow-[0_6px_16px_rgba(0,0,0,0.5)] shrink-0" />
 
           <div className="flex items-center gap-1.5 min-w-0">
+            <button
+              type="button"
+              data-testid="lobby-info-btn"
+              onClick={onOpenInfo}
+              disabled={isExiting}
+              aria-label="Game info"
+              title="Info"
+              className="relative w-8 h-8 rounded-lg bg-[#241309]/92 hover:bg-[#381d0e] active:scale-95 transition-transform border border-[#92400e]/70 flex items-center justify-center text-[#fde68a] shadow cursor-pointer shrink-0 disabled:cursor-default focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#facc15] after:content-[''] after:absolute after:-inset-1.5"
+            >
+              <InfoCircleSvgIcon className="w-4 h-4 shrink-0" />
+            </button>
+
             <button
               type="button"
               onClick={onOpenAudio}

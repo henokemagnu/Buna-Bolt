@@ -556,4 +556,21 @@ export function PowerUpAbundanceSvgIcon({ className = 'w-8 h-8' }: { className?:
   );
 }
 
+export function InfoCircleSvgIcon({ className = 'w-4 h-4' }: { className?: string }) {
+  return (
+    <svg viewBox="0 0 24 24" className={className} aria-hidden="true">
+      <circle
+        cx="12"
+        cy="12"
+        r="9.75"
+        fill="none"
+        stroke="currentColor"
+        strokeWidth="2.1"
+      />
+      <circle cx="12" cy="7.4" r="1.45" fill="currentColor" />
+      <rect x="10.75" y="10.6" width="2.5" height="6.4" rx="1.25" fill="currentColor" />
+    </svg>
+  );
+}
+
 

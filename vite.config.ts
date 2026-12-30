@@ -4,8 +4,25 @@ import fs from 'fs';
 import path from 'path';
 import {defineConfig} from 'vite';
 
+const pkgPath = path.resolve(__dirname, 'package.json');
+const pkgVersion = (() => {
+  try {
+    const raw = JSON.parse(fs.readFileSync(pkgPath, 'utf8')) as { version?: string };
+    return typeof raw.version === 'string' && raw.version.trim() && raw.version.trim() !== '0.0.0'
+      ? raw.version.trim()
+      : '1.0.0';
+  } catch {
+    return '1.0.0';
+  }
+})();
+const buildStamp = new Date().toISOString().slice(0, 10).replace(/-/g, '');
+
 export default defineConfig(() => {
   return {
+    define: {
+      __APP_VERSION__: JSON.stringify(pkgVersion),
+      __APP_BUILD__: JSON.stringify(`BB-${buildStamp}`),
+    },
     plugins: [
       react(),
       tailwindcss(),

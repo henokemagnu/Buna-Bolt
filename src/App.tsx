@@ -29,6 +29,7 @@ import {
   updateLocalUserProfileAndSession,
   type BunaBoltSessionRecord,
 } from './services/userStore';
+import { resolveServerStatus } from './game/gameInfo';
 import { audioManager, type MusicSlotStatus } from './game/audio';
 import {
   evaluateMissions,
@@ -132,6 +133,9 @@ const TelegramAuthNoticeModal = React.lazy(() =>
 const OnboardingAuthModal = React.lazy(() =>
   import('./components/OnboardingAuthModal').then((m) => ({ default: m.OnboardingAuthModal })),
 );
+const InfoModal = React.lazy(() =>
+  import('./components/InfoModal').then((m) => ({ default: m.InfoModal })),
+);
 
 const INITIAL_STATS: RunStats = {
   distance: 0,
@@ -198,7 +202,10 @@ function BunaBoltApp() {
     audioManager.getMusicStatus(),
   );
 
-  const [openModal, setOpenModal] = useState<'me' | 'missions' | 'leaderboard' | 'audio' | 'profile' | null>(null);
+  const [openModal, setOpenModal] = useState<'me' | 'missions' | 'leaderboard' | 'audio' | 'profile' | 'info' | null>(null);
+  const [isOnline, setIsOnline] = useState<boolean>(() =>
+    typeof navigator !== 'undefined' ? navigator.onLine !== false : true,
+  );
   const [newlyCompletedMissions, setNewlyCompletedMissions] = useState<MissionDefinition[]>([]);
   const [lastSetBonusRekebots, setLastSetBonusRekebots] = useState(0);
   const [activeMissionToast, setActiveMissionToast] = useState<MissionToastItem | null>(null);
@@ -303,6 +310,7 @@ function BunaBoltApp() {
     const preload = () => {
       void import('./components/Modals');
       void import('./components/OnboardingAuthModal');
+      void import('./components/InfoModal');
     };
     if (typeof win.requestIdleCallback === 'function') {
       const id = win.requestIdleCallback(preload, { timeout: 2500 });
@@ -364,9 +372,14 @@ function BunaBoltApp() {
     void reconcileAndRefreshLeaderboard();
 
     const onOnline = () => {
+      setIsOnline(true);
       void reconcileAndRefreshLeaderboard();
     };
+    const onOffline = () => {
+      setIsOnline(false);
+    };
     const onFocus = () => {
+      setIsOnline(typeof navigator !== 'undefined' ? navigator.onLine !== false : true);
       void reconcileAndRefreshLeaderboard();
     };
     const onVisibilityChange = () => {
@@ -381,11 +394,13 @@ function BunaBoltApp() {
     };
 
     window.addEventListener('online', onOnline);
+    window.addEventListener('offline', onOffline);
     window.addEventListener('focus', onFocus);
     window.addEventListener('pagehide', onPageHide);
     document.addEventListener('visibilitychange', onVisibilityChange);
     return () => {
       window.removeEventListener('online', onOnline);
+      window.removeEventListener('offline', onOffline);
       window.removeEventListener('focus', onFocus);
       window.removeEventListener('pagehide', onPageHide);
       document.removeEventListener('visibilitychange', onVisibilityChange);
@@ -1841,6 +1856,10 @@ function BunaBoltApp() {
             setOpenModal('leaderboard');
             void reconcileAndRefreshLeaderboard();
           }}
+          onOpenInfo={() => {
+            audioManager.playMenuClick();
+            setOpenModal('info');
+          }}
           onOpenAudio={() => {
             audioManager.playMenuClick();
             setOpenModal('audio');
@@ -2038,6 +2057,31 @@ function BunaBoltApp() {
             telegramUser={telegramUser}
             onSaveProfile={handleSaveProfile}
             onDeleteAccount={handleDeleteAccount}
+            onClose={() => setOpenModal(null)}
+          />
+        )}
+
+        {openModal === 'info' && (
+          <InfoModal
+            supportId={
+              telegramUser?.telegramId
+                ? `tg-${telegramUser.telegramId}`
+                : activeSession?.telegramId
+                  ? `tg-${activeSession.telegramId}`
+                  : activeSession?.uid || profile.uid || 'guest-session'
+            }
+            accountTypeLabel={
+              telegramUser?.telegramId || activeSession?.telegramId
+                ? 'Telegram Mini App ID'
+                : activeSession?.uid
+                  ? 'Session Account ID'
+                  : 'Local Guest ID'
+            }
+            serverStatus={resolveServerStatus({
+              isOnline,
+              hasSyncError: Boolean(leaderboardError),
+              isSyncing: leaderboardLoading,
+            })}
             onClose={() => setOpenModal(null)}
           />
         )}
