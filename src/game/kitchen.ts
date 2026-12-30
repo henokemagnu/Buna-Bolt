@@ -33,12 +33,15 @@ export interface KitchenStage {
   setLightingFactor: (interiorWeight: number) => void;
   setGardenLightFactor: (gardenWeight: number) => void;
   setJonyaTearProgress: (progress: number) => void;
+  setTearFlapOpen: (open: number) => void;
+  getTearAnchorWorldPos: (out: THREE.Vector3) => THREE.Vector3;
   tugHeroJonya: (impulse?: number) => void;
   setMotionSheen: (x: number, z: number, speed: number) => void;
   emitDoorBurst: () => void;
   emitGardenFootDust: (x: number, z: number) => void;
   emitBeanSpill: (originX?: number, originY?: number, originZ?: number) => void;
   emitHeistScoopBean: (destX: number, destY: number, destZ: number) => void;
+  clearLobbyBeans: () => void;
   resetHeistProps: () => void;
   update: (dt: number, time: number) => void;
   reset: () => void;
@@ -1407,6 +1410,7 @@ export function createAddisKitchenStage(
 
   // Hero Jonya #1: Upright stuffed red/blue Ethiopian Arabica export sack right next to runner!
   const heroJonya = new THREE.Group();
+  heroJonya.name = 'jonya_sack_1_hero';
   heroJonya.position.set(KITCHEN_HERO_JONYA_POS.x, KITCHEN_HERO_JONYA_POS.y, KITCHEN_HERO_JONYA_POS.z);
   heroJonya.rotation.y = -0.35;
   jonyaGroup.add(heroJonya);
@@ -1426,67 +1430,65 @@ export function createAddisKitchenStage(
 
   // Visible torn rip / dark cavity & peeking roasted beans on the runner-facing upper shoulder
   const tearGroup = new THREE.Group();
-  tearGroup.position.set(-0.24, 0.6, 0.14);
-  tearGroup.rotation.set(0.12, -1.05, 0.08);
+  tearGroup.name = 'jonya_tear_group';
+  tearGroup.position.set(-0.23, 0.68, 0.125);
+  tearGroup.rotation.set(0.1, -1.08, 0.06);
   heroJonya.add(tearGroup);
 
-  const tearHole = new THREE.Mesh(trackGeo(new THREE.CircleGeometry(0.105, 10)), tearCavityMat);
-  tearHole.scale.set(1.25, 0.82, 1);
+  // Exact IK target anchor slightly inside the dark cavity so the hand plunges cleanly inside
+  const tearAnchor = new THREE.Object3D();
+  tearAnchor.name = 'jonya_tear_anchor';
+  tearAnchor.position.set(0, 0, -0.025);
+  tearGroup.add(tearAnchor);
+
+  const tearHole = new THREE.Mesh(trackGeo(new THREE.CircleGeometry(0.112, 12)), tearCavityMat);
+  tearHole.scale.set(1.26, 0.86, 1);
   tearGroup.add(tearHole);
 
-  // Peeking roasted bean cluster inside the tear
+  // Peeking roasted bean cluster inside the tear cavity (zero floor spillage)
   const peekBeanGeo = trackGeo(new THREE.SphereGeometry(0.022, 6, 5));
-  for (let b = 0; b < 8; b++) {
+  for (let b = 0; b < 9; b++) {
     const bm = new THREE.Mesh(peekBeanGeo, beanMat);
     bm.scale.set(1.25, 0.75, 0.88);
-    const ang = (b / 8) * Math.PI * 2;
-    bm.position.set(Math.cos(ang) * 0.05, Math.sin(ang) * 0.032 - 0.01, 0.01);
+    const ang = (b / 9) * Math.PI * 2;
+    bm.position.set(Math.cos(ang) * 0.048, Math.sin(ang) * 0.032 - 0.008, 0.006);
     bm.rotation.set(b * 0.5, b * 0.9, 0.3);
     tearGroup.add(bm);
   }
-  // Frayed burlap tear flaps curling outward slightly
-  const flapGeo = trackGeo(new THREE.BoxGeometry(0.08, 0.045, 0.012));
+  // Frayed burlap tear flaps that part open when tugged by the hand
+  const flapGeo = trackGeo(new THREE.BoxGeometry(0.095, 0.05, 0.012));
   const topFlap = new THREE.Mesh(flapGeo, jonyaMats[1]);
-  topFlap.position.set(0, 0.085, 0.018);
-  topFlap.rotation.x = -0.65;
+  topFlap.name = 'jonya_tear_top_flap';
+  topFlap.position.set(0, 0.088, 0.018);
+  topFlap.rotation.x = -0.62;
   tearGroup.add(topFlap);
   const botFlap = new THREE.Mesh(flapGeo, jonyaMats[1]);
-  botFlap.position.set(0, -0.075, 0.022);
-  botFlap.rotation.x = 0.75;
+  botFlap.name = 'jonya_tear_bot_flap';
+  botFlap.position.set(0, -0.078, 0.022);
+  botFlap.rotation.x = 0.72;
   tearGroup.add(botFlap);
 
-  // Resting small spilled bean mound right at the base of the hero jonya
-  const moundGroup = new THREE.Group();
-  moundGroup.position.set(KITCHEN_HERO_JONYA_POS.x - 0.28, FLOOR_Y + 0.012, KITCHEN_HERO_JONYA_POS.z + 0.26);
-  jonyaGroup.add(moundGroup);
-  for (let m = 0; m < 10; m++) {
-    const bm = new THREE.Mesh(peekBeanGeo, beanMat);
-    bm.scale.set(1.25, 0.7, 0.85);
-    const r = 0.03 + (m % 4) * 0.045;
-    const a = m * 1.15;
-    bm.position.set(Math.cos(a) * r, 0, Math.sin(a) * r);
-    bm.rotation.y = a;
-    moundGroup.add(bm);
-  }
-
-  // Jonya #2: Green-banded "WASHED BUNA" horizontal pillow sack resting beside hero sack
+  // Jonya #2: Green-banded "WASHED BUNA" horizontal pillow sack resting flush on floor
   const sack2Geo = trackGeo(buildJonyaGeometry(0.96, 0.42, 0.58, 31, 0.34, false));
   const sack2 = new THREE.Mesh(sack2Geo, jonyaMats[2]);
+  sack2.name = 'jonya_sack_2_mid';
   sack2.position.set(1.98, FLOOR_Y, 1.16);
-  sack2.rotation.y = 0.42;
+  sack2.rotation.set(0, 0.42, 0);
   sack2.castShadow = true;
   sack2.receiveShadow = true;
   jonyaGroup.add(sack2);
   addGroundShadow(1.98, 1.16, 0.62);
 
-  // Jonya #3: Natural golden-tan "ADDIS · LOT 04" sack stacked slightly atop Jonya #2
+  // Jonya #3: Natural golden-tan "ADDIS · LOT 04" sack grounded directly on the kitchen floor cluster
   const sack3Geo = trackGeo(buildJonyaGeometry(0.84, 0.38, 0.52, 53, 0.62, false));
   const sack3 = new THREE.Mesh(sack3Geo, jonyaMats[0]);
-  sack3.position.set(1.92, FLOOR_Y + 0.32, 1.12);
-  sack3.rotation.set(0.06, -0.22, -0.14);
+  sack3.name = 'jonya_sack_3_ground';
+  sack3.position.set(1.88, FLOOR_Y, 1.86);
+  sack3.rotation.set(0, -0.22, 0);
   sack3.castShadow = true;
   sack3.receiveShadow = true;
   jonyaGroup.add(sack3);
+  addGroundShadow(1.88, 1.86, 0.56);
 
   // --- 6. Left Wall + Physics-Driven Hinged Exterior Door + Light Leaks ---
   const doorFarEdge = KITCHEN_DOOR_HINGE_Z; // -1.26
@@ -1890,15 +1892,27 @@ export function createAddisKitchenStage(
     gardenMoonLight.intensity = 3.4 * w;
   }
 
+  let tearFlapTarget = 0;
+  const tearFlapSpring = createScalarSpring(0);
+
   function setJonyaTearProgress(progress: number) {
     const p = Math.max(0, Math.min(1, progress));
-    const s = 0.52 + p * 0.58;
+    const s = 0.72 + p * 0.36;
     tearGroup.scale.set(s, s, 1);
-    moundGroup.scale.setScalar(0.4 + p * 0.75);
+  }
+
+  function setTearFlapOpen(open: number) {
+    tearFlapTarget = Math.max(0, Math.min(1, Number.isFinite(open) ? open : 0));
+  }
+
+  function getTearAnchorWorldPos(out: THREE.Vector3): THREE.Vector3 {
+    heroJonya.updateWorldMatrix(true, true);
+    return tearAnchor.getWorldPosition(out);
   }
 
   function tugHeroJonya(impulse = 3.2) {
     jonyaSpring.velocity += impulse;
+    tearFlapSpring.velocity += Math.max(0, impulse) * 0.85;
   }
 
   function setMotionSheen(x: number, z: number, speed: number) {
@@ -1992,16 +2006,29 @@ export function createAddisKitchenStage(
     }
   }
 
+  function clearLobbyBeans() {
+    for (const b of beans) {
+      b.mode = 'none';
+      b.life = 0;
+      b.vx = 0;
+      b.vy = 0;
+      b.vz = 0;
+      b.mesh.visible = false;
+    }
+    tearFlapTarget = 0;
+    resetScalarSpring(tearFlapSpring, 0);
+    topFlap.position.y = 0.088;
+    topFlap.rotation.x = -0.62;
+    botFlap.position.y = -0.078;
+    botFlap.rotation.x = 0.72;
+  }
+
   function resetHeistProps() {
     setJonyaTearProgress(0.35);
     resetScalarSpring(jonyaSpring, 0);
     heroJonya.rotation.set(0, -0.35, 0);
     heroJonya.scale.set(1, 1, 1);
-    for (const b of beans) {
-      b.mode = 'none';
-      b.life = 0;
-      b.mesh.visible = false;
-    }
+    clearLobbyBeans();
   }
 
   function update(dt: number, time: number) {
@@ -2015,6 +2042,13 @@ export function createAddisKitchenStage(
     heroJonya.rotation.z = jRecoil * 0.075;
     const jSq = Math.max(-0.08, Math.min(0.08, jRecoil * 0.028));
     heroJonya.scale.set(1 + jSq, 1 - jSq * 0.85, 1 + jSq);
+
+    // Burlap tear flaps part smoothly with spring recoil when the hand tugs the rim
+    const flapOpen = Math.max(-0.15, Math.min(1.35, stepScalarSpring(tearFlapSpring, tearFlapTarget, 22.0, 0.58, clampedDt)));
+    topFlap.position.y = 0.088 + flapOpen * 0.036;
+    topFlap.rotation.x = -0.62 - flapOpen * 0.58;
+    botFlap.position.y = -0.078 - flapOpen * 0.03;
+    botFlap.rotation.x = 0.72 + flapOpen * 0.54;
 
     // Advance real angular spring/hinge physics when unlatched
     if (!doorPhysics.latched) {
@@ -2117,12 +2151,15 @@ export function createAddisKitchenStage(
     setLightingFactor,
     setGardenLightFactor,
     setJonyaTearProgress,
+    setTearFlapOpen,
+    getTearAnchorWorldPos,
     tugHeroJonya,
     setMotionSheen,
     emitDoorBurst,
     emitGardenFootDust,
     emitBeanSpill,
     emitHeistScoopBean,
+    clearLobbyBeans,
     resetHeistProps,
     update,
     reset,

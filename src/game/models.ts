@@ -1120,6 +1120,9 @@ export interface RunnerRig {
   root: THREE.Group;
   hips: THREE.Group;
   pocketBulge: THREE.Group;
+  pocketAnchor: THREE.Object3D;
+  pocketSlitMesh: THREE.Mesh;
+  palmBeanCluster: THREE.Group;
   torso: THREE.Group;
   thorax: THREE.Group;
   head: THREE.Group;
@@ -1356,14 +1359,35 @@ export function createRunnerRig(
   pocketBulge.name = 'pocket_bulge';
   pocketBulge.position.set(0.224, -0.045, 0.04);
   const pocketBulgeMesh = new THREE.Mesh(
-    new THREE.SphereGeometry(0.065, 12, 10),
+    new THREE.SphereGeometry(0.068, 12, 10),
     pantsMat,
   );
-  pocketBulgeMesh.scale.set(0.68, 1.15, 0.88);
+  pocketBulgeMesh.scale.set(0.72, 1.18, 0.92);
   pocketBulgeMesh.castShadow = true;
   pocketBulge.add(pocketBulgeMesh);
   pocketBulge.scale.set(0.01, 0.01, 0.01);
   hips.add(pocketBulge);
+
+  // Subtle dark recessed trouser pocket slit lip at the right hip entrance
+  const pocketSlitMesh = new THREE.Mesh(
+    new THREE.BoxGeometry(0.016, 0.022, 0.135),
+    new THREE.MeshStandardMaterial({
+      color: 0x292524,
+      roughness: 0.95,
+      metalness: 0.0,
+    }),
+  );
+  pocketSlitMesh.name = 'pocket_slit_lip';
+  pocketSlitMesh.position.set(0.224, 0.044, 0.048);
+  pocketSlitMesh.rotation.x = 0.24;
+  pocketSlitMesh.visible = false;
+  hips.add(pocketSlitMesh);
+
+  // Exact IK target anchor for right hip trouser pocket opening
+  const pocketAnchor = new THREE.Object3D();
+  pocketAnchor.name = 'pocket_anchor';
+  pocketAnchor.position.set(0.232, 0.036, 0.052);
+  hips.add(pocketAnchor);
 
   let tunicSkirtPivot: THREE.Group | null = null;
   if (isAbebe) {
@@ -2021,6 +2045,42 @@ export function createRunnerRig(
   const leftArmRig = makeArm(-1);
   const rightArmRig = makeArm(1);
 
+  // Compact cohesive cupped coffee-bean cluster parented strictly to the right hand palm
+  // Slightly exaggerated for clear readability during the lobby transfer arc (zero floor scatter)
+  const palmBeanCluster = new THREE.Group();
+  palmBeanCluster.name = 'palm_bean_cluster';
+  palmBeanCluster.position.set(-0.042, -0.056, 0.006);
+  const palmBeanMat = new THREE.MeshStandardMaterial({
+    color: 0x3b1f10,
+    roughness: 0.34,
+    metalness: 0.08,
+  });
+  const palmBeanGeo = new THREE.SphereGeometry(0.022, 8, 6);
+  const beanOffsets: readonly [number, number, number, number, number][] = [
+    [0.0, 0.0, 0.0, 0.2, 0.4],
+    [-0.018, 0.016, 0.012, 0.7, 0.1],
+    [-0.015, -0.016, 0.015, 0.4, 1.1],
+    [-0.012, 0.005, -0.022, 1.2, 0.5],
+    [0.012, 0.018, -0.008, 0.3, 0.9],
+    [0.012, -0.016, -0.01, 0.9, 0.2],
+    [-0.026, -0.002, 0.002, 0.5, 1.4],
+    [0.004, 0.024, 0.018, 1.0, 0.3],
+    [0.002, -0.024, 0.02, 0.2, 0.8],
+    [-0.018, 0.02, -0.016, 0.6, 1.2],
+    [-0.016, -0.018, -0.018, 1.1, 0.4],
+  ];
+  for (let bi = 0; bi < beanOffsets.length; bi++) {
+    const [bx, by, bz, rx, ry] = beanOffsets[bi];
+    const bm = new THREE.Mesh(palmBeanGeo, palmBeanMat);
+    bm.position.set(bx, by, bz);
+    bm.rotation.set(rx, ry, bi * 0.35);
+    bm.scale.set(1.28, 0.76, 0.88);
+    bm.castShadow = true;
+    palmBeanCluster.add(bm);
+  }
+  palmBeanCluster.visible = false;
+  rightArmRig.wrist.add(palmBeanCluster);
+
   // Articulated Legs + Signature Multi-Zone Flexing Footwear (Ethiopian Court Sneakers for Abebe)
   const makeRunnerLeg = (side: -1 | 1) =>
     createArticulatedLeg({
@@ -2083,11 +2143,11 @@ export function createRunnerRig(
 
   hips.traverse((obj) => {
     if (!(obj instanceof THREE.Mesh)) return;
-    if (obj === leftBlush || obj === rightBlush) return;
-    // Skip nitroFlames subtree
+    if (obj === leftBlush || obj === rightBlush || obj === pocketSlitMesh) return;
+    // Skip nitroFlames and palmBeanCluster subtrees
     let p: THREE.Object3D | null = obj;
     while (p && p !== hips) {
-      if (p === nitroFlames) return;
+      if (p === nitroFlames || p === palmBeanCluster) return;
       p = p.parent;
     }
     bodyMeshes.push(obj);
@@ -2145,6 +2205,9 @@ export function createRunnerRig(
     root,
     hips,
     pocketBulge,
+    pocketAnchor,
+    pocketSlitMesh,
+    palmBeanCluster,
     torso,
     thorax,
     head,

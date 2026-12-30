@@ -123,7 +123,7 @@ export const KITCHEN_STATIC_OBSTACLES: readonly KitchenObstacle[] = [
   // Three distinct jonya burlap coffee sacks
   { kind: 'circle', id: 'jonya_1_hero', scope: 'kitchen', x: KITCHEN_HERO_JONYA_POS.x, z: KITCHEN_HERO_JONYA_POS.z, radius: 0.39 },
   { kind: 'circle', id: 'jonya_2_mid', scope: 'kitchen', x: 1.98, z: 1.16, radius: 0.52 },
-  { kind: 'circle', id: 'jonya_3_top', scope: 'kitchen', x: 1.92, z: 1.12, radius: 0.47 },
+  { kind: 'circle', id: 'jonya_3_top', scope: 'kitchen', x: 1.88, z: 1.86, radius: 0.45 },
   // Exterior moonlit garden props & bushes
   { kind: 'aabb', id: 'garden_wall', scope: 'garden', minX: -6.37, maxX: -6.13, minZ: -5.5, maxZ: 4.1 },
   { kind: 'circle', id: 'garden_lantern', scope: 'garden', x: -2.36, z: 0.68, radius: 0.14 },

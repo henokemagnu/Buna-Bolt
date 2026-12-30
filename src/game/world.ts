@@ -30,8 +30,13 @@ import {
 } from './cutscene';
 import { createAddisKitchenStage } from './kitchen';
 import {
+  advanceLobbyHeistState,
+  applyLobbyHeistPose,
+  createLobbyHeistState,
+  resetLobbyHeistState,
+} from './lobbyHeistIk';
+import {
   animateAgelgelOpen,
-  animateArticulatedHand,
   animateChasingAuntieRig,
   animateRunnerRig,
   applySiniMeshMultiplier,
@@ -1259,16 +1264,8 @@ export function mountBunaWorld(
   let prevLaunchAuntieX = KITCHEN_AUNTIE_START_X;
   let prevLaunchAuntieZ = KITCHEN_AUNTIE_START_Z;
   let lastLaunchNotifyMs = 0;
-  let heistScoopClock = 0;
   let heistTearLevel = 0.35;
-  const pocketBulgeSpring = createScalarSpring(0);
-  let lobbyHeistState: 'stealing' | 'smirking' = 'stealing';
-  let lobbyHeistCycle = 0;
-  let lobbyCycleElapsed = 0;
-  let lobbySmirkElapsed = 0;
-  let heistTotalBeansStolen = 0;
-  let scoopBeanTugFired = false;
-  let scoopPocketDepositFired = false;
+  const lobbyHeist = createLobbyHeistState();
 
   // Pre-allocated Zero-GC secondary motion & critically-damped camera springs
   const camPosSpring = createVec3Spring(camera.position.x, camera.position.y, camera.position.z);
@@ -1291,7 +1288,7 @@ export function mountBunaWorld(
     resetScalarSpring(pouchSwayXSpring, 0);
     resetScalarSpring(pouchSwayZSpring, 0);
     resetScalarSpring(pouchBounceSpring, 0);
-    resetScalarSpring(pocketBulgeSpring, 0);
+    resetScalarSpring(lobbyHeist.pocketBulgeSpring, 0);
     resetScalarSpring(clothLagXSpring, 0);
     resetScalarSpring(clothLagZSpring, 0);
     resetScalarSpring(hairLagXSpring, 0);
@@ -1299,6 +1296,20 @@ export function mountBunaWorld(
     resetScalarSpring(mamaseyaRollSpring, 0);
     stolenPouch.rotation.set(0, 0, 0);
     stolenPouch.position.set(-0.2, -0.02, 0.06);
+  }
+
+  function resetLobbyHeistVisuals(resetCycleState = true) {
+    if (resetCycleState) {
+      resetLobbyHeistState(lobbyHeist);
+      heistTearLevel = 0.35;
+    } else {
+      resetScalarSpring(lobbyHeist.pocketBulgeSpring, 0);
+    }
+    runnerRig.palmBeanCluster.visible = false;
+    runnerRig.palmBeanCluster.scale.set(1, 1, 1);
+    runnerRig.pocketBulge.scale.set(0.01, 0.01, 0.01);
+    runnerRig.pocketSlitMesh.visible = false;
+    kitchenStage.clearLobbyBeans();
   }
 
   let baseMultiplier = Math.max(1, initialMultiplier);
@@ -1675,7 +1686,7 @@ export function mountBunaWorld(
     prepareFreshRunState();
     kitchenStage.group.visible = false;
     stolenPouch.visible = false;
-    runnerRig.pocketBulge.scale.set(0.01, 0.01, 0.01);
+    resetLobbyHeistVisuals(true);
     applyLightingBlend(1);
     introTimer = 0.42; // Quick intro celebration animation
     runnerRig.root.position.set(0, 0, 0);
@@ -1712,6 +1723,7 @@ export function mountBunaWorld(
     kitchenStage.reset();
     kitchenStage.group.visible = true;
     kitchenStage.setJonyaTearProgress(0.85);
+    resetLobbyHeistVisuals(true);
     applyLightingBlend(0);
     introTimer = 0;
     stolenPouch.visible = true;
@@ -1975,17 +1987,7 @@ export function mountBunaWorld(
     kitchenStage.reset();
     kitchenStage.group.visible = true;
     stolenPouch.visible = false;
-    runnerRig.pocketBulge.scale.set(0.01, 0.01, 0.01);
-    heistScoopClock = 0;
-    heistTearLevel = 0.35;
-    resetScalarSpring(pocketBulgeSpring, 0);
-    lobbyHeistState = 'stealing';
-    lobbyHeistCycle = 0;
-    lobbyCycleElapsed = 0;
-    lobbySmirkElapsed = 0;
-    heistTotalBeansStolen = 0;
-    scoopBeanTugFired = false;
-    scoopPocketDepositFired = false;
+    resetLobbyHeistVisuals(true);
     applyLightingBlend(0);
     launchElapsed = 0;
     launchShoutFired = false;
@@ -2058,6 +2060,7 @@ export function mountBunaWorld(
     wardrobeMode = active;
     auntieRig.root.visible = false;
     blushTimer = 0;
+    resetLobbyHeistVisuals(true);
     if (active) {
       introTimer = 0;
       if (id && id !== currentRunnerId) {
@@ -2420,9 +2423,8 @@ export function mountBunaWorld(
             }
           }
 
-          const isLobbySmirking = !currentEmote && !wardrobeMode && lobbyHeistState === 'smirking';
-          const smirkP = isLobbySmirking ? Math.min(1, lobbySmirkElapsed / 2.0) : 0;
-          const smirkCurve = isLobbySmirking ? Math.sin(smirkP * Math.PI) : 0;
+          const activeLobbySteal = !currentEmote && !wardrobeMode;
+          const heistEvents = activeLobbySteal ? advanceLobbyHeistState(lobbyHeist, dt) : null;
 
           animateRunnerRig(runnerRig, {
             mode: currentEmote ? 'emote' : 'idle',
@@ -2435,184 +2437,44 @@ export function mountBunaWorld(
             introProgress: 0,
             blushAmount,
             fearAmount: !wardrobeMode && blushTimer > 3.1 ? (blushTimer - 3.1) / 0.7 : 0,
-            smirkAmount: isLobbySmirking ? Math.min(1, smirkCurve * 1.35) : 0,
+            smirkAmount: heistEvents ? heistEvents.smirkAmount : 0,
             hasShield: false,
             hasNitro: false,
           });
 
-          if (!currentEmote && !wardrobeMode) {
-            // Elastic pants pocket bulge on right hip (spring-damped bounce on bean deposit)
-            const pocketBounce = Math.max(0, stepScalarSpring(pocketBulgeSpring, 0, 18, 0.58, dt));
-            const baseBulge = Math.min(1.0, 0.38 + Math.min(8, heistTotalBeansStolen) * 0.08);
-            const totalBulge = baseBulge + pocketBounce * 0.65;
-            runnerRig.pocketBulge.scale.set(totalBulge * 1.0, totalBulge * 1.25, totalBulge * 1.08);
+          if (activeLobbySteal && heistEvents) {
+            runnerRig.root.position.set(
+              KITCHEN_RUNNER_START_X,
+              KITCHEN_RUNNER_START_Y,
+              KITCHEN_RUNNER_START_Z,
+            );
 
-            const breath = Math.sin(elapsedTime * 3.1);
-
-            if (lobbyHeistState === 'smirking') {
-              lobbySmirkElapsed += dt;
-              const p = Math.min(1, lobbySmirkElapsed / 2.0);
-              const smEase = Math.sin(p * Math.PI);
-
-              // Character turns body toward camera (+Z)
-              runnerRig.root.rotation.y = THREE.MathUtils.lerp(KITCHEN_RUNNER_IDLE_YAW, 0.16, smEase);
-              runnerRig.hips.position.y = 0.938 + breath * 0.008;
-              runnerRig.hips.position.x = 0.038;
-              runnerRig.hips.rotation.z = 0;
-              runnerRig.torso.rotation.x = THREE.MathUtils.lerp(0.24, 0.06, smEase);
-              runnerRig.torso.rotation.y = THREE.MathUtils.lerp(-0.18, 0.04, smEase);
-              runnerRig.leftClavicle.position.y = 0.29;
-              runnerRig.rightClavicle.position.y = 0.29;
-
-              // Right hand parked casually over bulging pants pocket
-              runnerRig.rightArm.rotation.x = THREE.MathUtils.lerp(-0.35, -0.24, smEase);
-              runnerRig.rightArm.rotation.z = THREE.MathUtils.lerp(0.38, 0.28, smEase);
-              runnerRig.rightElbow.rotation.x = THREE.MathUtils.lerp(-1.12, -0.68, smEase);
-              runnerRig.rightWrist.rotation.x = THREE.MathUtils.lerp(0.12, 0.02, smEase);
-              runnerRig.rightWrist.rotation.z = 0.08;
-              animateArticulatedHand(runnerRig.rightHand, 0.42, 0.95);
-
-              // Left arm resting naturally at side
-              runnerRig.leftArm.rotation.x = -0.16;
-              runnerRig.leftArm.rotation.z = -0.15;
-              runnerRig.leftElbow.rotation.x = -0.32;
-              runnerRig.leftWrist.rotation.x = 0.06;
-              animateArticulatedHand(runnerRig.leftHand, 0.35, 1.0);
-
-              // Head turns dead-center to face the camera lens with conspiratorial smirk
-              runnerRig.head.rotation.y = THREE.MathUtils.lerp(0.12, -0.16, smEase);
-              runnerRig.head.rotation.x = THREE.MathUtils.lerp(-0.06, -0.12, smEase);
-
-              if (lobbySmirkElapsed >= 2.0) {
-                lobbyHeistState = 'stealing';
-                lobbyCycleElapsed = 0;
-                scoopBeanTugFired = false;
-                scoopPocketDepositFired = false;
-              }
-            } else {
-              // Active Coffee Stealing Scoop Cycle (T = 2.4s)
-              lobbyCycleElapsed += dt;
-              runnerRig.root.rotation.y = KITCHEN_RUNNER_IDLE_YAW;
-
-              const CYCLE_DUR = 2.4;
-              const u = Math.min(1, lobbyCycleElapsed / CYCLE_DUR);
-
-              if (u < 0.42) {
-                // Phase 1: Reaching into hero jonya tear
-                const t = u / 0.42;
-                const ease = t * t * (3 - 2 * t);
-                const crouch = ease * 0.082;
-                runnerRig.hips.position.y = 0.938 - crouch + breath * 0.008;
-                runnerRig.hips.position.x = 0.038 + ease * 0.02;
-                runnerRig.hips.rotation.z = -ease * 0.06;
-                runnerRig.torso.rotation.x = 0.14 + ease * 0.24 + breath * 0.02;
-                runnerRig.torso.rotation.y = -0.06 - ease * 0.22;
-                runnerRig.rightClavicle.position.y = 0.29 + ease * 0.016;
-
-                // Right arm reaches into torn burlap sack hole
-                runnerRig.rightArm.rotation.x = -0.42 - ease * 0.84;
-                runnerRig.rightArm.rotation.z = 0.18 + ease * 0.16;
-                runnerRig.rightElbow.rotation.x = -0.45 - ease * 0.25;
-                runnerRig.rightWrist.rotation.x = 0.08 + ease * 0.28;
-                runnerRig.rightWrist.rotation.z = -ease * 0.14;
-                animateArticulatedHand(runnerRig.rightHand, 0.2 + ease * 0.2, 1.15);
-
-                // Left arm provides balancing counterweight
-                runnerRig.leftArm.rotation.x = -0.35 - ease * 0.12;
-                runnerRig.leftArm.rotation.z = -0.18 - ease * 0.08;
-                runnerRig.leftElbow.rotation.x = -0.65;
-                animateArticulatedHand(runnerRig.leftHand, 0.65, 0.95);
-
-                // Head looks intently down into the torn hole
-                runnerRig.head.rotation.y = 0.18 + ease * 0.22;
-                runnerRig.head.rotation.x = 0.04 + ease * 0.14;
-              } else if (u < 0.58) {
-                // Phase 2: Grab beans & tug burlap inside sack
-                const t = (u - 0.42) / 0.16;
-                if (!scoopBeanTugFired) {
-                  scoopBeanTugFired = true;
-                  kitchenStage.tugHeroJonya(2.4);
-                  heistTearLevel = Math.min(1, heistTearLevel + 0.035);
-                  kitchenStage.setJonyaTearProgress(heistTearLevel);
-                  kitchenStage.emitBeanSpill(1.14, 0.62, 0.82);
-                }
-                runnerRig.hips.position.y = 0.856 + breath * 0.008;
-                runnerRig.torso.rotation.x = 0.38;
-                runnerRig.torso.rotation.y = -0.28;
-                runnerRig.rightArm.rotation.x = -1.26 + t * 0.12;
-                runnerRig.rightArm.rotation.z = 0.34;
-                runnerRig.rightElbow.rotation.x = -0.70;
-                runnerRig.rightWrist.rotation.x = 0.36;
-                // Fingers curl tightly into a fist grabbing beans
-                animateArticulatedHand(runnerRig.rightHand, 0.4 + t * 0.78, 0.75);
-
-                runnerRig.head.rotation.y = 0.40;
-                runnerRig.head.rotation.x = 0.18;
-              } else if (u < 0.82) {
-                // Phase 3: Extract from sack & swing hand toward right pants pocket
-                const t = (u - 0.58) / 0.24;
-                const ease = t * t * (3 - 2 * t);
-                runnerRig.hips.position.y = 0.856 + ease * 0.075;
-                runnerRig.torso.rotation.x = 0.38 - ease * 0.24;
-                runnerRig.torso.rotation.y = -0.28 + ease * 0.32;
-
-                // Right arm drives fist down and back toward right trouser pocket
-                runnerRig.rightArm.rotation.x = -1.14 + ease * 0.85;
-                runnerRig.rightArm.rotation.z = 0.34 + ease * 0.14;
-                runnerRig.rightElbow.rotation.x = -0.70 - ease * 0.48;
-                runnerRig.rightWrist.rotation.x = 0.36 - ease * 0.28;
-                runnerRig.rightWrist.rotation.z = ease * 0.22;
-                // Tight fist holding beans until reaching pocket
-                animateArticulatedHand(runnerRig.rightHand, 1.15, 0.72);
-
-                // Nervous glance toward back archway
-                runnerRig.head.rotation.y = 0.40 - ease * 0.46;
-                runnerRig.head.rotation.x = 0.18 - ease * 0.22;
-              } else {
-                // Phase 4: Plunge into pants pocket, release beans, trigger bulge bounce!
-                const t = (u - 0.82) / 0.18;
-                if (!scoopPocketDepositFired) {
-                  scoopPocketDepositFired = true;
-                  pocketBulgeSpring.velocity += 3.4;
-                  heistTotalBeansStolen += 1;
-                  runnerRig.pocketBulge.getWorldPosition(_pouchWorldPos);
-                  kitchenStage.emitHeistScoopBean(_pouchWorldPos.x, _pouchWorldPos.y + 0.04, _pouchWorldPos.z);
-                }
-                runnerRig.hips.position.y = 0.931;
-                runnerRig.torso.rotation.x = 0.14;
-                runnerRig.torso.rotation.y = 0.04;
-
-                runnerRig.rightArm.rotation.x = -0.29;
-                runnerRig.rightArm.rotation.z = 0.46 - t * 0.12;
-                runnerRig.rightElbow.rotation.x = -1.18 + t * 0.35;
-                runnerRig.rightWrist.rotation.x = 0.08;
-                // Hand opens inside pocket depositing beans
-                animateArticulatedHand(runnerRig.rightHand, 0.38, 0.92);
-
-                runnerRig.head.rotation.y = -0.06;
-                runnerRig.head.rotation.x = -0.04;
-              }
-
-              if (lobbyCycleElapsed >= CYCLE_DUR) {
-                lobbyCycleElapsed = 0;
-                scoopBeanTugFired = false;
-                scoopPocketDepositFired = false;
-                lobbyHeistCycle += 1;
-
-                // Check 5th cycle evil smirk condition
-                if (lobbyHeistCycle % 5 === 0) {
-                  lobbyHeistState = 'smirking';
-                  lobbySmirkElapsed = 0;
-                }
-              }
+            // Drive burlap tear flap parting & elastic sack recoil (ZERO floor spillage)
+            kitchenStage.setTearFlapOpen(heistEvents.tearFlapOpen);
+            if (heistEvents.tugFired) {
+              kitchenStage.tugHeroJonya(2.4);
+              heistTearLevel = Math.min(1, heistTearLevel + 0.035);
+              kitchenStage.setJonyaTearProgress(heistTearLevel);
             }
+
+            // Contact-locked 2-bone IK stealing pose with planted feet & palm-attached bean cluster
+            kitchenStage.getTearAnchorWorldPos(_pouchWorldPos);
+            applyLobbyHeistPose(runnerRig, lobbyHeist, heistEvents, _pouchWorldPos, elapsedTime);
           } else if (!currentEmote) {
+            runnerRig.palmBeanCluster.visible = false;
             runnerRig.pocketBulge.scale.set(0.01, 0.01, 0.01);
+            runnerRig.pocketSlitMesh.visible = false;
+            kitchenStage.setTearFlapOpen(0);
             runnerRig.root.rotation.y = KITCHEN_RUNNER_IDLE_YAW;
             runnerRig.hips.position.x = 0;
+            runnerRig.hips.position.z = 0;
           } else {
+            runnerRig.palmBeanCluster.visible = false;
             runnerRig.pocketBulge.scale.set(0.01, 0.01, 0.01);
+            runnerRig.pocketSlitMesh.visible = false;
+            kitchenStage.setTearFlapOpen(0);
             runnerRig.hips.position.x = 0;
+            runnerRig.hips.position.z = 0;
           }
         }
 
