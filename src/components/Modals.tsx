@@ -269,16 +269,7 @@ export function PauseExitConfirmModal({
           </p>
         </div>
 
-        <div className="flex gap-2.5">
-          <button
-            type="button"
-            data-testid="pause-confirm-cancel"
-            disabled={isProcessing}
-            onClick={onCancel}
-            className="flex-1 py-2.5 px-3 rounded-xl bg-[#2b170b] hover:bg-[#3d2110] disabled:opacity-60 border border-[#78350f] text-sm font-bold text-[#fde68a] cursor-pointer"
-          >
-            {t.cancel}
-          </button>
+        <div dir="ltr" className="flex gap-2.5">
           <button
             type="button"
             data-testid="pause-confirm-proceed"
@@ -287,6 +278,15 @@ export function PauseExitConfirmModal({
             className="flex-1 py-2.5 px-3 rounded-xl bg-[#dc2626] hover:bg-[#ef4444] disabled:opacity-60 border border-[#fbbf24]/80 text-sm font-extrabold text-[#fffbeb] cursor-pointer shadow-md"
           >
             {t.pauseConfirmProceed}
+          </button>
+          <button
+            type="button"
+            data-testid="pause-confirm-cancel"
+            disabled={isProcessing}
+            onClick={onCancel}
+            className="flex-1 py-2.5 px-3 rounded-xl bg-[#2b170b] hover:bg-[#3d2110] disabled:opacity-60 border border-[#78350f] text-sm font-bold text-[#fde68a] cursor-pointer"
+          >
+            {t.cancel}
           </button>
         </div>
       </div>
