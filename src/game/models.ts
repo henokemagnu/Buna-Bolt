@@ -4,8 +4,10 @@ import type {
   ObstacleKind,
   PowerUpType,
   RunnerCharacter,
+  RunnerOutfitId,
   SiniMultiplierValue,
 } from './types';
+import { getOutfitDefinition } from './outfits';
 import { computeSefedAuraScale, type AuntieMood, type BajajCrashScenario } from './rules';
 import type { WorldTextures } from './textures';
 import {
@@ -1161,14 +1163,18 @@ export interface RunnerRig {
   nitroOutlineMat: THREE.MeshBasicMaterial;
   nitroGlowMat: THREE.MeshBasicMaterial;
   nitroActive: boolean;
+  outfitId: RunnerOutfitId;
 }
 
 export function createRunnerRig(
   char: RunnerCharacter,
   textures: WorldTextures,
+  outfitId: RunnerOutfitId = 'default',
 ): RunnerRig {
   const root = new THREE.Group();
   const isAbebe = char.id === 'abebe';
+  const outfit = getOutfitDefinition(char.id, outfitId);
+  const isAltOutfit = outfit.id !== 'default';
 
   const skinMat = new THREE.MeshStandardMaterial({
     color: char.skinColor,
@@ -1180,13 +1186,15 @@ export function createRunnerRig(
     roughness: 0.65,
   });
   const shirtMat = new THREE.MeshStandardMaterial({
-    color: isAbebe ? 0xffffff : char.shirtColor,
+    color: isAbebe ? (isAltOutfit ? outfit.shirtColor : 0xffffff) : outfit.shirtColor,
     map: isAbebe ? textures.abebeLinenMap : null,
     roughness: isAbebe ? 0.85 : 0.72,
     metalness: 0.02,
   });
   const tibebSashMat = new THREE.MeshStandardMaterial({
-    color: isAbebe ? 0xf6ebd2 : 0xffffff,
+    color: isAbebe
+      ? (isAltOutfit ? outfit.accentColor : 0xf6ebd2)
+      : (isAltOutfit ? outfit.accentColor : 0xffffff),
     map: isAbebe ? textures.abebeCuffMap : textures.tibebMap,
     bumpMap: isAbebe ? textures.abebeCuffBump : null,
     bumpScale: isAbebe ? 0.024 : 0,
@@ -1196,7 +1204,7 @@ export function createRunnerRig(
   });
   const abebeChestBibMat = isAbebe
     ? new THREE.MeshStandardMaterial({
-        color: 0xf4e8ce,
+        color: isAltOutfit ? outfit.accentColor : 0xf4e8ce,
         map: textures.abebeChestBibMap,
         bumpMap: textures.abebeChestBibBump,
         bumpScale: 0.032,
@@ -1211,20 +1219,26 @@ export function createRunnerRig(
       })
     : null;
   const goldTrimMat = new THREE.MeshStandardMaterial({
-    color: isAbebe ? 0xe0b248 : 0xf59e0b,
+    color: isAltOutfit ? outfit.accessoryColor : isAbebe ? 0xe0b248 : 0xf59e0b,
     emissive: 0x78350f,
     emissiveIntensity: isAbebe ? 0.08 : 0.18,
     roughness: isAbebe ? 0.22 : 0.26,
     metalness: isAbebe ? 0.88 : 0.78,
   });
   const pantsMat = new THREE.MeshStandardMaterial({
-    color: isAbebe ? 0xffffff : char.pantsColor,
+    color: isAbebe ? (isAltOutfit ? outfit.pantsColor : 0xffffff) : outfit.pantsColor,
     map: isAbebe ? textures.abebeLinenMap : null,
     roughness: isAbebe ? 0.86 : 0.86,
     metalness: 0.02,
   });
   const shoeMat = new THREE.MeshStandardMaterial({
-    color: isAbebe ? 0xffffff : 0xf8fafc,
+    color: isAbebe
+      ? outfit.id === 'outfit_3'
+        ? 0x26211f
+        : isAltOutfit
+          ? 0xf5eee0
+          : 0xffffff
+      : 0xf8fafc,
     map: isAbebe ? (textures.abebeShoeLeatherMap ?? null) : null,
     bumpMap: isAbebe ? (textures.abebeShoeLeatherBump ?? null) : null,
     bumpScale: isAbebe ? 0.008 : 0,
@@ -1232,7 +1246,7 @@ export function createRunnerRig(
     metalness: 0.04,
   });
   const soleMat = new THREE.MeshStandardMaterial({
-    color: isAbebe ? 0xffffff : char.accentColor,
+    color: isAbebe ? (isAltOutfit ? outfit.accentColor : 0xffffff) : outfit.accentColor,
     map: isAbebe ? (textures.abebeShoeSoleMap ?? null) : null,
     bumpMap: isAbebe ? (textures.abebeShoeSoleBump ?? null) : null,
     bumpScale: isAbebe ? 0.012 : 0,
@@ -1248,13 +1262,13 @@ export function createRunnerRig(
   const abebeSneakerMaterials: EthiopianCourtSneakerMaterials | undefined = isAbebe
     ? {
         suedeMat: new THREE.MeshStandardMaterial({
-          color: 0xffffff,
+          color: outfit.id === 'outfit_3' ? 0x3b2f2a : 0xffffff,
           map: textures.abebeShoeSuedeMap ?? null,
           roughness: 0.92,
           metalness: 0.02,
         }),
         toePerfMat: new THREE.MeshStandardMaterial({
-          color: 0xffffff,
+          color: outfit.id === 'outfit_3' ? 0x2e2825 : 0xffffff,
           map: textures.abebeShoeToePerfMap ?? null,
           bumpMap: textures.abebeShoeLeatherBump ?? null,
           bumpScale: 0.006,
@@ -1262,19 +1276,19 @@ export function createRunnerRig(
           metalness: 0.04,
         }),
         tibebMat: new THREE.MeshStandardMaterial({
-          color: 0xffffff,
+          color: isAltOutfit ? outfit.accentColor : 0xffffff,
           map: textures.abebeShoeTibebMap ?? null,
           roughness: 0.78,
           metalness: 0.12,
         }),
         eyestayTrimMat: new THREE.MeshStandardMaterial({
-          color: 0xffffff,
+          color: isAltOutfit ? outfit.accessoryColor : 0xffffff,
           map: textures.abebeShoeEyestayMap ?? null,
           roughness: 0.55,
           metalness: 0.34,
         }),
         tongueMat: new THREE.MeshStandardMaterial({
-          color: 0xffffff,
+          color: outfit.id === 'outfit_3' ? 0x342d29 : 0xffffff,
           map: textures.abebeShoeTongueMap ?? null,
           bumpMap: textures.abebeShoeLeatherBump ?? null,
           bumpScale: 0.005,
@@ -1282,7 +1296,7 @@ export function createRunnerRig(
           metalness: 0.14,
         }),
         laceMat: new THREE.MeshStandardMaterial({
-          color: 0xf1ece0,
+          color: outfit.id === 'outfit_3' ? 0xfacc15 : 0xf1ece0,
           roughness: 0.84,
           metalness: 0.02,
         }),
@@ -1293,12 +1307,12 @@ export function createRunnerRig(
           metalness: 0.04,
         }),
         sockLinerMat: new THREE.MeshStandardMaterial({
-          color: 0xf1ede3,
+          color: outfit.id === 'outfit_3' ? 0x2b2523 : 0xf1ede3,
           roughness: 0.9,
           metalness: 0.01,
         }),
         eyeletMetalMat: new THREE.MeshStandardMaterial({
-          color: 0xd9b35b,
+          color: isAltOutfit ? outfit.accessoryColor : 0xd9b35b,
           roughness: 0.28,
           metalness: 0.82,
         }),
@@ -1309,7 +1323,7 @@ export function createRunnerRig(
     roughness: 0.96,
   });
   const hatMat = new THREE.MeshStandardMaterial({
-    color: char.hatColor,
+    color: outfit.hatColor,
     roughness: 0.5,
   });
 
@@ -2102,6 +2116,162 @@ export function createRunnerRig(
   const leftLegRig = makeRunnerLeg(-1);
   const rightLegRig = makeRunnerLeg(1);
 
+  // Lightweight outfit accessories attached cleanly to skeleton pivots (zero sole/IK drift)
+  if (outfit.accessories.length > 0) {
+    const accMetalMat = new THREE.MeshStandardMaterial({
+      color: outfit.accessoryColor,
+      roughness: 0.24,
+      metalness: 0.82,
+    });
+    const accClothMat = new THREE.MeshStandardMaterial({
+      color: outfit.accentColor,
+      map: textures.tibebMap,
+      roughness: 0.72,
+      metalness: 0.08,
+    });
+    const visorLensMat = new THREE.MeshStandardMaterial({
+      color:
+        outfit.id === 'outfit_3' && char.id === 'dawit'
+          ? 0x0ea5e9
+          : outfit.id === 'outfit_3'
+            ? 0xf59e0b
+            : 0x3b1f10,
+      roughness: 0.16,
+      metalness: 0.45,
+      transparent: true,
+      opacity: 0.78,
+    });
+
+    for (const acc of outfit.accessories) {
+      if (acc === 'shawl_collar') {
+        const shawlGroup = new THREE.Group();
+        shawlGroup.name = 'outfit_acc_shawl_collar';
+        const wrap = new THREE.Mesh(
+          new THREE.TorusGeometry(0.185, 0.036, 8, 22),
+          accClothMat,
+        );
+        wrap.rotation.x = Math.PI / 2 - 0.16;
+        wrap.scale.set(1.22, 0.9, 0.85);
+        wrap.position.set(0, 0.382, 0.0);
+        wrap.castShadow = true;
+        shawlGroup.add(wrap);
+
+        ([-1, 1] as const).forEach((s) => {
+          const tail = new THREE.Mesh(
+            new THREE.BoxGeometry(0.072, 0.2, 0.02),
+            accClothMat,
+          );
+          tail.position.set(s * 0.138, 0.278, 0.168);
+          tail.rotation.z = s * -0.06;
+          tail.castShadow = true;
+          shawlGroup.add(tail);
+        });
+        thorax.add(shawlGroup);
+      } else if (acc === 'tinted_shades' || acc === 'gold_aviators' || acc === 'sport_visor') {
+        const eyewear = new THREE.Group();
+        eyewear.name = `outfit_acc_${acc}`;
+        const eyeY = isAbebe ? 0.252 : 0.244;
+        const eyeZ = isAbebe ? 0.228 : 0.238;
+        eyewear.position.set(0, eyeY, eyeZ);
+
+        if (acc === 'sport_visor') {
+          const shield = new THREE.Mesh(new THREE.BoxGeometry(0.24, 0.05, 0.018), visorLensMat);
+          eyewear.add(shield);
+          const topBar = new THREE.Mesh(new THREE.BoxGeometry(0.248, 0.012, 0.022), accMetalMat);
+          topBar.position.y = 0.026;
+          eyewear.add(topBar);
+        } else {
+          const bridge = new THREE.Mesh(new THREE.BoxGeometry(0.044, 0.01, 0.012), accMetalMat);
+          bridge.position.y = 0.008;
+          eyewear.add(bridge);
+          ([-1, 1] as const).forEach((s) => {
+            const lens = new THREE.Mesh(new THREE.BoxGeometry(0.086, 0.046, 0.012), visorLensMat);
+            lens.position.set(s * 0.068, 0, 0);
+            eyewear.add(lens);
+            const rim = new THREE.Mesh(new THREE.BoxGeometry(0.094, 0.054, 0.009), accMetalMat);
+            rim.position.set(s * 0.068, 0, -0.003);
+            eyewear.add(rim);
+          });
+        }
+        ([-1, 1] as const).forEach((s) => {
+          const temple = new THREE.Mesh(new THREE.BoxGeometry(0.012, 0.012, 0.16), accMetalMat);
+          temple.position.set(s * 0.122, 0.012, -0.085);
+          eyewear.add(temple);
+        });
+        head.add(eyewear);
+      } else if (acc === 'braided_crown' || acc === 'gala_tiara') {
+        const crownGroup = new THREE.Group();
+        crownGroup.name = `outfit_acc_${acc}`;
+        const band = new THREE.Mesh(
+          new THREE.TorusGeometry(0.214, 0.024, 8, 22),
+          accMetalMat,
+        );
+        band.rotation.x = Math.PI / 2;
+        band.position.y = 0.342;
+        crownGroup.add(band);
+
+        if (acc === 'gala_tiara') {
+          const crest = new THREE.Mesh(new THREE.OctahedronGeometry(0.036, 0), accMetalMat);
+          crest.scale.set(1.1, 1.35, 0.55);
+          crest.position.set(0, 0.388, 0.195);
+          crownGroup.add(crest);
+        }
+        head.add(crownGroup);
+      } else if (acc === 'backwards_cap') {
+        const capGroup = new THREE.Group();
+        capGroup.name = 'outfit_acc_backwards_cap';
+        const dome = new THREE.Mesh(
+          new THREE.SphereGeometry(0.236, 16, 12, 0, Math.PI * 2, 0, Math.PI * 0.48),
+          hatMat,
+        );
+        dome.position.y = 0.255;
+        dome.castShadow = true;
+        capGroup.add(dome);
+
+        const brim = new THREE.Mesh(
+          new THREE.CylinderGeometry(0.165, 0.178, 0.018, 14, 1, false, -0.9, 1.8),
+          accMetalMat,
+        );
+        brim.position.set(0, 0.285, -0.155);
+        brim.rotation.y = Math.PI;
+        brim.rotation.x = 0.18;
+        capGroup.add(brim);
+        head.add(capGroup);
+      } else if (acc === 'wristguards') {
+        for (const elbowPivot of [leftArmRig.elbow, rightArmRig.elbow]) {
+          const guard = new THREE.Mesh(
+            new THREE.CylinderGeometry(0.057, 0.054, 0.065, 12),
+            accClothMat,
+          );
+          guard.name = 'outfit_acc_wristguard';
+          guard.position.y = -0.185;
+          elbowPivot.add(guard);
+
+          const trim = new THREE.Mesh(
+            new THREE.TorusGeometry(0.056, 0.008, 6, 16),
+            accMetalMat,
+          );
+          trim.rotation.x = Math.PI / 2;
+          trim.position.y = -0.16;
+          elbowPivot.add(trim);
+        }
+      } else if (acc === 'anklet_bangles') {
+        for (const kneePivot of [leftLegRig.knee, rightLegRig.knee]) {
+          for (const dy of [-0.308, -0.33]) {
+            const bangle = new THREE.Mesh(
+              new THREE.TorusGeometry(0.072, 0.009, 8, 18),
+              accMetalMat,
+            );
+            bangle.name = 'outfit_acc_anklet_bangle';
+            bangle.rotation.x = Math.PI / 2;
+            bangle.position.y = dy;
+            kneePivot.add(bangle);
+          }
+        }
+      }
+    }
+  }
+
   // Sefed (ሰፌድ) Orbiting Shield Aura (only visible when teff_shield active)
   const shieldAura = createSefedPlayerOrbitGroup(textures);
   shieldAura.position.y = 1.05;
@@ -2246,6 +2416,7 @@ export function createRunnerRig(
     nitroOutlineMat,
     nitroGlowMat,
     nitroActive: false,
+    outfitId: outfit.id,
   };
 }
 

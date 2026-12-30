@@ -7,6 +7,12 @@ import {
   clampUpgradeTier,
   DEFAULT_PLAYER_UPGRADES,
 } from '../src/game/rules.ts';
+import {
+  createDefaultEquippedOutfits,
+  createDefaultUnlockedOutfits,
+  sanitizeEquippedOutfits,
+  sanitizeUnlockedOutfits,
+} from '../src/game/outfits.ts';
 import type { LeaderboardEntry, PlayerProfile, RunnerId } from '../src/game/types.ts';
 import {
   getNameChangeCooldownStatus,
@@ -246,6 +252,8 @@ export function createServerDefaultProfile(uid: string, displayName: string): Pl
     runsCompleted: 0,
     selectedRunner: 'abebe',
     unlockedRunners: ['abebe'],
+    unlockedOutfits: createDefaultUnlockedOutfits(),
+    equippedOutfits: createDefaultEquippedOutfits(),
     completedMissionIds: [],
     powerUpLevels: {
       buna_magnet: 0,
@@ -290,6 +298,8 @@ export function sanitizeServerProfile(
   ).slice(0, 5000);
 
   const ms = input.missionStats && typeof input.missionStats === 'object' ? input.missionStats : base.missionStats;
+  const unlockedOutfits = sanitizeUnlockedOutfits(input.unlockedOutfits);
+  const equippedOutfits = sanitizeEquippedOutfits(input.equippedOutfits, unlockedOutfits);
 
   return {
     uid,
@@ -301,6 +311,8 @@ export function sanitizeServerProfile(
     runsCompleted: toInt(input.runsCompleted, 0),
     selectedRunner,
     unlockedRunners: unlockedRunners.slice(0, 10),
+    unlockedOutfits,
+    equippedOutfits,
     completedMissionIds,
     powerUpLevels: {
       buna_magnet: Math.max(0, Math.min(5, toInt(input.powerUpLevels?.buna_magnet, 0))),

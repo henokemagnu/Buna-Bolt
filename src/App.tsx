@@ -57,6 +57,7 @@ import {
   SAVE_ME_COUNTDOWN_SECONDS,
 } from './game/rules';
 import { mountBunaWorld, type BunaWorldController, type LaunchOverlayProgress } from './game/world';
+import { getEquippedOutfitId } from './game/outfits';
 import {
   RUNNER_CHARACTERS,
   type GameState,
@@ -66,6 +67,7 @@ import {
   type PlayerProfile,
   type PowerUpType,
   type RunnerId,
+  type RunnerOutfitId,
   type RunStats,
   type SurpriseBoxReward,
 } from './game/types';
@@ -74,6 +76,7 @@ import {
   clearAllLocalProgressAndCaches,
   clearSubmittedRunIdsCache,
   deductBankedRekebots,
+  equipRunnerOutfit,
   fetchGlobalLeaderboard,
   flushPendingCloudSync,
   generateRunId,
@@ -88,6 +91,7 @@ import {
   saveCloudProfileWithQueue,
   saveLocalProfile,
   syncBestScoreToLeaderboard,
+  unlockRunnerOutfit,
   syncRunScore,
   upgradePowerUp,
   type UpgradeTrackKey,
@@ -459,7 +463,11 @@ function BunaBoltApp() {
       worldRef.current?.setPowerUpLevels(merged.powerUpLevels);
       worldRef.current?.setUpgrades(merged.upgrades ?? DEFAULT_PLAYER_UPGRADES);
       if (gameStateRef.current === 'title') {
-        worldRef.current?.setRunnerCharacter(merged.selectedRunner);
+        worldRef.current?.setRunnerCharacter(
+          merged.selectedRunner,
+          true,
+          getEquippedOutfitId(merged, merged.selectedRunner),
+        );
         worldRef.current?.setBaseMultiplier(
           getMultiplierForCompletedMissions(merged.completedMissionIds),
         );
@@ -801,6 +809,7 @@ function BunaBoltApp() {
         onRunEnded: handleRunEnded,
       },
       !isAutostart,
+      getEquippedOutfitId(profileRef.current, profileRef.current.selectedRunner),
     );
     controller.setPowerUpLevels(profileRef.current.powerUpLevels);
     controller.setUpgrades(profileRef.current.upgrades ?? DEFAULT_PLAYER_UPGRADES);
@@ -1059,6 +1068,8 @@ function BunaBoltApp() {
     setMuted(next);
   }, []);
 
+  const outfitUnlockLockRef = useRef(false);
+
   const handleSelectRunner = useCallback(
     async (id: RunnerId) => {
       const char = RUNNER_CHARACTERS.find((c) => c.id === id);
@@ -1079,14 +1090,52 @@ function BunaBoltApp() {
       }
 
       const saved = saveLocalProfile(nextProfile);
+      profileRef.current = saved;
       setProfile(saved);
-      worldRef.current?.setRunnerCharacter(id);
+      worldRef.current?.setRunnerCharacter(id, true, getEquippedOutfitId(saved, id));
       if (telegramUserRef.current) {
         void saveCloudProfileWithQueue(saved);
       }
     },
     [],
   );
+
+  const handleUnlockOutfit = useCallback((runnerId: RunnerId, outfitId: RunnerOutfitId): boolean => {
+    if (outfitUnlockLockRef.current) return false;
+    outfitUnlockLockRef.current = true;
+    try {
+      const res = unlockRunnerOutfit(profileRef.current, runnerId, outfitId);
+      if (!res.success) {
+        return false;
+      }
+      profileRef.current = res.updatedProfile;
+      setProfile(res.updatedProfile);
+      worldRef.current?.setWardrobePreview(true, runnerId, outfitId);
+      audioManager.playIntroCelebrate();
+      if (telegramUserRef.current) {
+        void saveCloudProfileWithQueue(res.updatedProfile);
+      }
+      return true;
+    } finally {
+      window.setTimeout(() => {
+        outfitUnlockLockRef.current = false;
+      }, 200);
+    }
+  }, []);
+
+  const handleEquipOutfit = useCallback((runnerId: RunnerId, outfitId: RunnerOutfitId): boolean => {
+    const res = equipRunnerOutfit(profileRef.current, runnerId, outfitId);
+    if (!res.success) {
+      return false;
+    }
+    profileRef.current = res.updatedProfile;
+    setProfile(res.updatedProfile);
+    worldRef.current?.setWardrobePreview(true, runnerId, outfitId);
+    if (telegramUserRef.current) {
+      void saveCloudProfileWithQueue(res.updatedProfile);
+    }
+    return true;
+  }, []);
 
   const handleUpgradePowerUp = useCallback((type: PowerUpType) => {
     const res = upgradePowerUp(profileRef.current, type);
@@ -1201,7 +1250,11 @@ function BunaBoltApp() {
     setLeaderboardEntries([]);
     worldRef.current?.setPowerUpLevels(freshProfile.powerUpLevels);
     worldRef.current?.setUpgrades(freshProfile.upgrades ?? DEFAULT_PLAYER_UPGRADES);
-    worldRef.current?.setRunnerCharacter(freshProfile.selectedRunner);
+    worldRef.current?.setRunnerCharacter(
+      freshProfile.selectedRunner,
+      true,
+      getEquippedOutfitId(freshProfile, freshProfile.selectedRunner),
+    );
     worldRef.current?.setBaseMultiplier(1);
     try {
       await signOutTelegram();
@@ -1229,7 +1282,11 @@ function BunaBoltApp() {
     setLeaderboardEntries([]);
     worldRef.current?.setPowerUpLevels(freshProfile.powerUpLevels);
     worldRef.current?.setUpgrades(freshProfile.upgrades ?? DEFAULT_PLAYER_UPGRADES);
-    worldRef.current?.setRunnerCharacter(freshProfile.selectedRunner);
+    worldRef.current?.setRunnerCharacter(
+      freshProfile.selectedRunner,
+      true,
+      getEquippedOutfitId(freshProfile, freshProfile.selectedRunner),
+    );
     worldRef.current?.setBaseMultiplier(1);
     try {
       await signOutTelegram();
@@ -1262,7 +1319,11 @@ function BunaBoltApp() {
         setProfile(synced);
         worldRef.current?.setPowerUpLevels(synced.powerUpLevels);
         worldRef.current?.setUpgrades(synced.upgrades ?? DEFAULT_PLAYER_UPGRADES);
-        worldRef.current?.setRunnerCharacter(synced.selectedRunner);
+        worldRef.current?.setRunnerCharacter(
+          synced.selectedRunner,
+          true,
+          getEquippedOutfitId(synced, synced.selectedRunner),
+        );
         worldRef.current?.setBaseMultiplier(
           getMultiplierForCompletedMissions(synced.completedMissionIds),
         );
@@ -1395,7 +1456,7 @@ function BunaBoltApp() {
     setFinalStats(INITIAL_STATS);
     setLeaderboardSyncStatus('idle');
     setOpenModal(null);
-    worldRef.current?.setRunnerCharacter('abebe');
+    worldRef.current?.setRunnerCharacter('abebe', false, 'default');
     worldRef.current?.setBaseMultiplier(1);
     worldRef.current?.setPowerUpLevels(freshProfile.powerUpLevels);
     worldRef.current?.setUpgrades(freshProfile.upgrades ?? DEFAULT_PLAYER_UPGRADES);
@@ -1604,7 +1665,7 @@ function BunaBoltApp() {
     setLeaderboardEntries([]);
     setLeaderboardError(null);
     setLeaderboardSyncStatus('idle');
-    worldRef.current?.setRunnerCharacter('abebe');
+    worldRef.current?.setRunnerCharacter('abebe', false, 'default');
     worldRef.current?.setBaseMultiplier(1);
     worldRef.current?.setPowerUpLevels(fresh.powerUpLevels);
     worldRef.current?.setUpgrades(fresh.upgrades ?? DEFAULT_PLAYER_UPGRADES);
@@ -1653,7 +1714,11 @@ function BunaBoltApp() {
       if (e.code === 'Escape' || e.code === 'KeyP') {
         if (modal) {
           if (modal === 'me') {
-            worldRef.current?.setWardrobePreview(false, profileRef.current.selectedRunner);
+            worldRef.current?.setWardrobePreview(
+              false,
+              profileRef.current.selectedRunner,
+              getEquippedOutfitId(profileRef.current, profileRef.current.selectedRunner),
+            );
           }
           setOpenModal(null);
           return;
@@ -1893,7 +1958,11 @@ function BunaBoltApp() {
           onStart={handleLaunchFromLobby}
           onOpenMe={() => {
             audioManager.playMenuClick();
-            worldRef.current?.setWardrobePreview(true, profileRef.current.selectedRunner);
+            worldRef.current?.setWardrobePreview(
+              true,
+              profileRef.current.selectedRunner,
+              getEquippedOutfitId(profileRef.current, profileRef.current.selectedRunner),
+            );
             setOpenModal('me');
           }}
           onOpenMissions={() => {
@@ -2037,15 +2106,25 @@ function BunaBoltApp() {
               audioManager.playMenuClick();
               handleSelectRunner(id);
             }}
-            onPreviewRunner={(id) => {
-              worldRef.current?.setWardrobePreview(true, id);
+            onPreviewRunner={(id, outfitId) => {
+              worldRef.current?.setWardrobePreview(
+                true,
+                id,
+                outfitId ?? getEquippedOutfitId(profileRef.current, id),
+              );
             }}
+            onUnlockOutfit={handleUnlockOutfit}
+            onEquipOutfit={handleEquipOutfit}
             onUpgradePowerUp={handleUpgradePowerUp}
             onPurchaseUpgrade={handlePurchaseUpgrade}
             onPurchaseSurpriseBox={handlePurchaseSurpriseBox}
             onOpenFreeSurpriseBox={handleOpenFreeSurpriseBox}
             onClose={() => {
-              worldRef.current?.setWardrobePreview(false, profileRef.current.selectedRunner);
+              worldRef.current?.setWardrobePreview(
+                false,
+                profileRef.current.selectedRunner,
+                getEquippedOutfitId(profileRef.current, profileRef.current.selectedRunner),
+              );
               setOpenModal(null);
             }}
           />

@@ -54,12 +54,19 @@ import {
 } from '../game/rules';
 import { ResetProgressError, type UpgradeTrackKey } from '../services/progression';
 import {
+  getEquippedOutfitId,
+  getOutfitDefinition,
+  getRunnerOutfits,
+  isOutfitUnlocked,
+} from '../game/outfits';
+import {
   RUNNER_CHARACTERS,
   type LeaderboardEntry,
   type MissionDefinition,
   type PlayerProfile,
   type PowerUpType,
   type RunnerId,
+  type RunnerOutfitId,
   type RunStats,
   type SurpriseBoxRarity,
   type SurpriseBoxReward,
@@ -1948,7 +1955,9 @@ export function SettingsModal({
 interface MeModalProps {
   profile: PlayerProfile;
   onSelectRunner: (id: RunnerId) => void;
-  onPreviewRunner: (id: RunnerId) => void;
+  onPreviewRunner: (id: RunnerId, outfitId?: RunnerOutfitId) => void;
+  onUnlockOutfit: (runnerId: RunnerId, outfitId: RunnerOutfitId) => boolean;
+  onEquipOutfit: (runnerId: RunnerId, outfitId: RunnerOutfitId) => boolean;
   onUpgradePowerUp: (type: PowerUpType) => void;
   onPurchaseUpgrade: (key: UpgradeTrackKey) => void;
   onPurchaseSurpriseBox: () => SurpriseBoxReward | null;
@@ -2079,6 +2088,8 @@ export function MeModal({
   profile,
   onSelectRunner,
   onPreviewRunner,
+  onUnlockOutfit,
+  onEquipOutfit,
   onUpgradePowerUp,
   onPurchaseUpgrade,
   onPurchaseSurpriseBox,
@@ -2093,6 +2104,10 @@ export function MeModal({
     RUNNER_CHARACTERS.findIndex((c) => c.id === profile.selectedRunner),
   );
   const [previewIndex, setPreviewIndex] = useState(initialIndex);
+  const initialChar = RUNNER_CHARACTERS[initialIndex] ?? RUNNER_CHARACTERS[0];
+  const [previewOutfitId, setPreviewOutfitId] = useState<RunnerOutfitId>(() =>
+    getEquippedOutfitId(profile, initialChar.id),
+  );
   const [purchasePrompt, setPurchasePrompt] = useState<PurchasePromptState | null>(null);
   const [promptClosing, setPromptClosing] = useState(false);
   const promptCloseTimerRef = useRef<number | null>(null);
@@ -2157,19 +2172,28 @@ export function MeModal({
   const selected = profile.selectedRunner === char.id;
   const canAffordRunner = profile.totalSini >= char.costSini;
   const missingSini = Math.max(0, char.costSini - profile.totalSini);
+  const charOutfits = getRunnerOutfits(char.id);
+  const equippedOutfitId = getEquippedOutfitId(profile, char.id);
+  const previewOutfit = getOutfitDefinition(char.id, previewOutfitId);
+  const previewOutfitOwned = isOutfitUnlocked(profile, char.id, previewOutfit.id);
+  const canAffordOutfit = profile.totalRekebots >= previewOutfit.costRekebots;
+  const missingRekebots = Math.max(0, previewOutfit.costRekebots - profile.totalRekebots);
 
   const stepCharacter = (delta: -1 | 1) => {
     clearPromptTimer();
     setPurchasePrompt(null);
     setPromptClosing(false);
-    setPreviewIndex((prev) => (prev + delta + RUNNER_CHARACTERS.length) % RUNNER_CHARACTERS.length);
+    const nextIdx = (previewIndex + delta + RUNNER_CHARACTERS.length) % RUNNER_CHARACTERS.length;
+    const nextChar = RUNNER_CHARACTERS[nextIdx] ?? RUNNER_CHARACTERS[0];
+    setPreviewIndex(nextIdx);
+    setPreviewOutfitId(getEquippedOutfitId(profile, nextChar.id));
   };
 
   useEffect(() => {
     if (activeTab === 'characters') {
-      onPreviewRunner(char.id);
+      onPreviewRunner(char.id, previewOutfit.id);
     }
-  }, [activeTab, char.id, onPreviewRunner]);
+  }, [activeTab, char.id, previewOutfit.id, onPreviewRunner]);
 
   useEffect(() => {
     const onKeyDown = (e: KeyboardEvent) => {
@@ -2417,6 +2441,7 @@ export function MeModal({
                       setPurchasePrompt(null);
                       setPromptClosing(false);
                       setPreviewIndex(idx);
+                      setPreviewOutfitId(getEquippedOutfitId(profile, c.id));
                     }}
                     className={`h-2 rounded-full transition-all cursor-pointer ${
                       idx === previewIndex ? 'w-6 bg-[#facc15]' : 'w-2 bg-[#78350f] hover:bg-[#b45309]'
@@ -2442,9 +2467,9 @@ export function MeModal({
                   aria-hidden="true"
                   className="w-10 h-10 rounded-xl shrink-0 border border-[#78350f]"
                 >
-                  <rect width="28" height="28" rx="6" fill={toHexColor(char.shirtColor)} />
-                  <rect x="0" y="18" width="28" height="10" fill={toHexColor(char.pantsColor)} />
-                  <rect x="0" y="13" width="28" height="5" fill={toHexColor(char.accentColor)} />
+                  <rect width="28" height="28" rx="6" fill={toHexColor(previewOutfit.shirtColor)} />
+                  <rect x="0" y="18" width="28" height="10" fill={toHexColor(previewOutfit.pantsColor)} />
+                  <rect x="0" y="13" width="28" height="5" fill={toHexColor(previewOutfit.accentColor)} />
                 </svg>
 
                 <div className="min-w-0">
@@ -2517,6 +2542,156 @@ export function MeModal({
                   <span>{char.costSini} {t.sini}</span>
                 </button>
               )}
+            </div>
+
+            {/* Outfits Row */}
+            <div
+              data-testid={`outfit-selector-${char.id}`}
+              className="pt-2 border-t border-[#78350f]/60 space-y-2"
+            >
+              <div className="flex items-center justify-between gap-2 text-[11px]">
+                <span className="font-bold text-[#fde68a]/75">{t.outfitsLabel}</span>
+                <span
+                  data-testid={`outfit-active-label-${char.id}`}
+                  className="font-extrabold text-[#fde047] truncate"
+                >
+                  {previewOutfit.name}
+                </span>
+              </div>
+
+              <div className="grid grid-cols-3 gap-1.5">
+                {charOutfits.map((outfit) => {
+                  const isPreview = outfit.id === previewOutfit.id;
+                  const isOwned = isOutfitUnlocked(profile, char.id, outfit.id);
+                  const isEquipped = unlocked && outfit.id === equippedOutfitId;
+
+                  return (
+                    <button
+                      key={outfit.id}
+                      type="button"
+                      data-testid={`outfit-pill-${char.id}-${outfit.id}`}
+                      aria-pressed={isPreview}
+                      onClick={() => {
+                        audioManager.playMenuClick();
+                        setPreviewOutfitId(outfit.id);
+                      }}
+                      className={`px-2 py-1.5 rounded-xl border text-left transition-all flex items-center gap-1.5 min-w-0 cursor-pointer active:scale-95 ${
+                        isPreview
+                          ? 'bg-[#3a1d0e] border-[#facc15] ring-1 ring-[#facc15]/50 shadow-sm'
+                          : 'bg-[#1a0d05]/95 border-[#78350f]/75 hover:border-[#d97706]'
+                      }`}
+                    >
+                      <svg
+                        viewBox="0 0 20 20"
+                        aria-hidden="true"
+                        className="w-5 h-5 rounded-md shrink-0 border border-[#78350f]/80"
+                      >
+                        <rect width="20" height="20" rx="4" fill={toHexColor(outfit.shirtColor)} />
+                        <rect x="0" y="13" width="20" height="7" fill={toHexColor(outfit.pantsColor)} />
+                        <polygon points="0,12 20,7 20,11 0,16" fill={toHexColor(outfit.accentColor)} />
+                        {outfit.accessories.length > 0 && (
+                          <circle cx="15" cy="5" r="2.2" fill={toHexColor(outfit.accessoryColor)} />
+                        )}
+                      </svg>
+
+                      <div className="min-w-0 flex-1">
+                        <div className="text-[10px] font-bold text-[#fff8eb] truncate leading-tight">
+                          {outfit.name}
+                        </div>
+                        <div className="flex items-center gap-1 text-[9px] font-extrabold tabular-nums leading-none mt-0.5">
+                          {isEquipped ? (
+                            <span className="text-[#facc15] inline-flex items-center gap-0.5">
+                              <CheckCircle2 className="w-2.5 h-2.5 shrink-0" />
+                              <span>{t.equipped}</span>
+                            </span>
+                          ) : isOwned ? (
+                            <span className="text-[#4ade80] truncate">{t.equip}</span>
+                          ) : (
+                            <span className="text-[#fbbf24] inline-flex items-center gap-0.5">
+                              <RekebotSvgIcon className="w-2.5 h-2.5 shrink-0" />
+                              <span>{outfit.costRekebots}</span>
+                            </span>
+                          )}
+                        </div>
+                      </div>
+                    </button>
+                  );
+                })}
+              </div>
+
+              {/* Outfit Action Bar */}
+              <div className="flex items-center justify-between gap-2 min-h-[32px]">
+                {!unlocked ? (
+                  <div
+                    data-testid={`outfit-locked-char-${char.id}`}
+                    className="w-full flex items-center justify-center gap-1.5 px-3 py-1.5 rounded-xl bg-[#1a0d05]/90 border border-[#78350f]/70 text-[11px] font-bold text-[#fde68a]/85"
+                  >
+                    <Lock className="w-3.5 h-3.5 text-[#fbbf24] shrink-0" />
+                    <span>{formatText(t.unlockCharacterFirst, { name: char.name })}</span>
+                  </div>
+                ) : previewOutfit.id === equippedOutfitId ? (
+                  <div className="w-full flex items-center justify-end">
+                    <span
+                      data-testid={`outfit-equipped-${char.id}-${previewOutfit.id}`}
+                      className="px-3 py-1.5 rounded-xl bg-[#f59e0b] text-[#231208] text-xs font-extrabold inline-flex items-center gap-1.5"
+                    >
+                      <CheckCircle2 className="w-3.5 h-3.5 shrink-0" />
+                      <span>{t.equipped}</span>
+                    </span>
+                  </div>
+                ) : previewOutfitOwned ? (
+                  <div className="w-full flex items-center justify-end">
+                    <button
+                      type="button"
+                      data-testid={`outfit-equip-${char.id}-${previewOutfit.id}`}
+                      onClick={() => {
+                        audioManager.playMenuClick();
+                        onEquipOutfit(char.id, previewOutfit.id);
+                      }}
+                      className="px-3.5 py-1.5 rounded-xl bg-[#381d0e] hover:bg-[#4a2612] border border-[#d97706]/85 text-xs font-bold text-[#fef3c7] cursor-pointer active:scale-95 transition-all"
+                    >
+                      {t.equip}
+                    </button>
+                  </div>
+                ) : (
+                  <div className="w-full flex items-center justify-between gap-2">
+                    <span
+                      data-testid={
+                        !canAffordOutfit
+                          ? `outfit-insufficient-${char.id}-${previewOutfit.id}`
+                          : undefined
+                      }
+                      className="text-[11px] font-semibold text-[#fbbf24]/90 truncate"
+                    >
+                      {!canAffordOutfit
+                        ? formatText(t.needMoreCurrency, {
+                            count: missingRekebots,
+                            currency: missingRekebots === 1 ? t.rekebot : t.rekebots,
+                          })
+                        : ''}
+                    </span>
+                    <button
+                      type="button"
+                      data-testid={`outfit-unlock-${char.id}-${previewOutfit.id}`}
+                      disabled={!canAffordOutfit}
+                      onClick={() => {
+                        audioManager.playMenuClick();
+                        onUnlockOutfit(char.id, previewOutfit.id);
+                      }}
+                      className={`px-3.5 py-1.5 rounded-xl text-xs font-extrabold inline-flex items-center gap-1.5 shrink-0 transition-all tabular-nums ${
+                        canAffordOutfit
+                          ? 'bg-[#15803d] hover:bg-[#16a34a] border border-[#4ade80]/60 text-white shadow-md cursor-pointer active:scale-95'
+                          : 'bg-[#292524] border border-[#78350f]/60 text-[#a8a29e] opacity-75 cursor-not-allowed'
+                      }`}
+                    >
+                      <Lock className="w-3 h-3 shrink-0" />
+                      <span>{t.unlockOutfit}</span>
+                      <RekebotSvgIcon className="w-3.5 h-3.5 shrink-0" />
+                      <span>{previewOutfit.costRekebots}</span>
+                    </button>
+                  </div>
+                )}
+              </div>
             </div>
           </div>
         </>

@@ -154,6 +154,7 @@ import {
   type PlayerUpgrades,
   type PowerUpType,
   type RunnerId,
+  type RunnerOutfitId,
   type RunStats,
   type SiniMultiplierValue,
 } from './types';
@@ -270,8 +271,8 @@ export interface BunaWorldController {
   finalizeRunFromSaveMe: () => void;
   returnToTitle: () => void;
   setLoadingPreview: (active: boolean) => void;
-  setRunnerCharacter: (id: RunnerId, celebrate?: boolean) => void;
-  setWardrobePreview: (active: boolean, id?: RunnerId) => void;
+  setRunnerCharacter: (id: RunnerId, celebrate?: boolean, outfitId?: RunnerOutfitId) => void;
+  setWardrobePreview: (active: boolean, id?: RunnerId, outfitId?: RunnerOutfitId) => void;
   setPowerUpLevels: (levels: Record<PowerUpType, number>) => void;
   setUpgrades: (upgrades: PlayerUpgrades) => void;
   triggerFlirtReaction: () => void;
@@ -315,6 +316,7 @@ export function mountBunaWorld(
   initialMultiplier: number,
   callbacks: WorldCallbacks,
   initialLoadingPreview = false,
+  initialOutfitId: RunnerOutfitId = 'default',
 ): BunaWorldController {
   const initW = container.clientWidth || window.innerWidth;
   const initH = container.clientHeight || window.innerHeight;
@@ -823,9 +825,11 @@ export function mountBunaWorld(
 
   // Runner rig
   let currentRunnerId: RunnerId = initialRunnerId;
+  let currentOutfitId: RunnerOutfitId = initialOutfitId;
   let runnerRig: RunnerRig = createRunnerRig(
     RUNNER_CHARACTERS.find((c) => c.id === currentRunnerId) ?? RUNNER_CHARACTERS[0],
     textures,
+    currentOutfitId,
   );
   runnerRig.root.visible = !initialLoadingPreview;
   scene.add(runnerRig.root);
@@ -2180,9 +2184,10 @@ export function mountBunaWorld(
     }
   }
 
-  function setRunnerCharacter(id: RunnerId, celebrate = true) {
-    if (currentRunnerId === id) return;
+  function setRunnerCharacter(id: RunnerId, celebrate = true, outfitId: RunnerOutfitId = 'default') {
+    if (currentRunnerId === id && currentOutfitId === outfitId) return;
     currentRunnerId = id;
+    currentOutfitId = outfitId;
     blushTimer = 0;
     const prevRig = runnerRig;
     const prevPos = prevRig.root.position.clone();
@@ -2194,7 +2199,7 @@ export function mountBunaWorld(
     scene.remove(prevRig.root);
     disposeRigSubtree(prevRig.root);
     const char = RUNNER_CHARACTERS.find((c) => c.id === id) ?? RUNNER_CHARACTERS[0];
-    runnerRig = createRunnerRig(char, textures);
+    runnerRig = createRunnerRig(char, textures, outfitId);
     runnerRig.root.position.copy(prevPos);
     runnerRig.root.rotation.set(0, KITCHEN_RUNNER_IDLE_YAW, 0);
     attachStolenPouch(runnerRig);
@@ -2208,28 +2213,35 @@ export function mountBunaWorld(
     }
   }
 
-  function setWardrobePreview(active: boolean, id?: RunnerId) {
+  function setWardrobePreview(active: boolean, id?: RunnerId, outfitId?: RunnerOutfitId) {
     wardrobeMode = active;
     parkAuntieHidden();
     blushTimer = 0;
     resetLobbyHeistVisuals(true);
+    const targetId = id ?? currentRunnerId;
+    const targetOutfit = outfitId ?? (targetId !== currentRunnerId ? 'default' : currentOutfitId);
+    const runnerChanged = targetId !== currentRunnerId;
+    const outfitChanged = targetOutfit !== currentOutfitId;
+
     if (active) {
       introTimer = 0;
-      if (id && id !== currentRunnerId) {
-        setRunnerCharacter(id, false);
-        // Perform a front-facing emote right after swiping to a new runner
-        currentEmote = pickNextIdleEmote(currentEmote);
-        emoteTimer = 2.4;
-        idleElapsed = 2.8;
-        audioManager.playEmoteCue();
+      if (runnerChanged || outfitChanged) {
+        setRunnerCharacter(targetId, false, targetOutfit);
+        if (runnerChanged) {
+          // Perform a front-facing emote right after swiping to a new runner
+          currentEmote = pickNextIdleEmote(currentEmote);
+          emoteTimer = 2.4;
+          idleElapsed = 2.8;
+          audioManager.playEmoteCue();
+        }
       } else {
         currentEmote = null;
         emoteTimer = 0;
         idleElapsed = 1.6;
       }
     } else {
-      if (id && id !== currentRunnerId) {
-        setRunnerCharacter(id, false);
+      if (runnerChanged || outfitChanged) {
+        setRunnerCharacter(targetId, false, targetOutfit);
       }
       idleElapsed = 0;
       currentEmote = null;

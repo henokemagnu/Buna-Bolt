@@ -12,6 +12,31 @@ export type LaneIndex = 0 | 1 | 2;
 
 export type RunnerId = 'abebe' | 'selam' | 'dawit';
 
+export type RunnerOutfitId = 'default' | 'outfit_2' | 'outfit_3';
+
+export type OutfitAccessoryKind =
+  | 'shawl_collar'
+  | 'tinted_shades'
+  | 'gold_aviators'
+  | 'braided_crown'
+  | 'anklet_bangles'
+  | 'gala_tiara'
+  | 'backwards_cap'
+  | 'wristguards'
+  | 'sport_visor';
+
+export interface RunnerOutfitDefinition {
+  id: RunnerOutfitId;
+  name: string;
+  costRekebots: number;
+  shirtColor: number;
+  pantsColor: number;
+  accentColor: number;
+  hatColor: number;
+  accessoryColor: number;
+  accessories: readonly OutfitAccessoryKind[];
+}
+
 export interface RunnerCharacter {
   id: RunnerId;
   name: string;
@@ -176,6 +201,8 @@ export interface PlayerProfile {
   runsCompleted: number;
   selectedRunner: RunnerId;
   unlockedRunners: RunnerId[];
+  unlockedOutfits?: Record<RunnerId, RunnerOutfitId[]>;
+  equippedOutfits?: Record<RunnerId, RunnerOutfitId>;
   completedMissionIds: string[];
   missionStats: MissionStats;
   powerUpLevels: Record<PowerUpType, number>;

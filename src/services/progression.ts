@@ -15,6 +15,15 @@ import {
   SURPRISE_BOX_COST_SINI,
   UPGRADE_MAX_TIER,
 } from '../game/rules';
+import {
+  createDefaultEquippedOutfits,
+  createDefaultUnlockedOutfits,
+  getOutfitDefinition,
+  hasAlternateOutfitsUnlocked,
+  isOutfitUnlocked,
+  sanitizeEquippedOutfits,
+  sanitizeUnlockedOutfits,
+} from '../game/outfits';
 import type {
   LeaderboardEntry,
   MissionDefinition,
@@ -22,6 +31,7 @@ import type {
   PlayerUpgrades,
   PowerUpType,
   RunnerId,
+  RunnerOutfitId,
   RunStats,
   SurpriseBoxReward,
 } from '../game/types';
@@ -129,6 +139,8 @@ export function createDefaultProfile(uid = 'local_runner', displayName = 'Addis 
     runsCompleted: 0,
     selectedRunner: 'abebe',
     unlockedRunners: ['abebe'],
+    unlockedOutfits: createDefaultUnlockedOutfits(),
+    equippedOutfits: createDefaultEquippedOutfits(),
     completedMissionIds: [],
     missionStats: {
       totalDistance: 0,
@@ -182,6 +194,9 @@ export function sanitizeProfilePayload(profile: PlayerProfile): PlayerProfile {
     powerUpAbundanceTier: clampUpgradeTier(rawUpgrades.powerUpAbundanceTier),
   };
 
+  const unlockedOutfits = sanitizeUnlockedOutfits(profile.unlockedOutfits);
+  const equippedOutfits = sanitizeEquippedOutfits(profile.equippedOutfits, unlockedOutfits);
+
   return {
     ...profile,
     displayName: sanitizeDisplayName(profile.displayName, 40),
@@ -192,6 +207,8 @@ export function sanitizeProfilePayload(profile: PlayerProfile): PlayerProfile {
     runsCompleted: Math.max(0, Math.floor(profile.runsCompleted)),
     selectedRunner,
     unlockedRunners: runners.slice(0, 10),
+    unlockedOutfits,
+    equippedOutfits,
     completedMissionIds,
     missionStats: {
       totalDistance: Math.max(0, Math.floor(profile.missionStats.totalDistance)),
@@ -333,6 +350,7 @@ export async function loadOrCreateCloudProfile(
     serverProfile.runsCompleted > 0 ||
     serverProfile.totalSini > 0 ||
     serverProfile.bestScore > 0 ||
+    hasAlternateOutfitsUnlocked(serverProfile) ||
     (serverProfile.upgrades?.multiplierSiniTier ?? 0) > 0 ||
     (serverProfile.upgrades?.surpriseBoxCadenceTier ?? 0) > 0 ||
     (serverProfile.upgrades?.powerUpAbundanceTier ?? 0) > 0 ||
@@ -341,6 +359,7 @@ export async function loadOrCreateCloudProfile(
     localFallback.runsCompleted > 0 ||
     localFallback.totalSini > 0 ||
     localFallback.bestScore > 0 ||
+    hasAlternateOutfitsUnlocked(localFallback) ||
     (localFallback.upgrades?.multiplierSiniTier ?? 0) > 0 ||
     (localFallback.upgrades?.surpriseBoxCadenceTier ?? 0) > 0 ||
     (localFallback.upgrades?.powerUpAbundanceTier ?? 0) > 0 ||
@@ -1125,4 +1144,123 @@ export function deductBankedRekebots(
     deducted: safeAmount,
   };
 }
+
+export function unlockRunnerOutfit(
+  profile: PlayerProfile,
+  runnerId: RunnerId,
+  outfitId: RunnerOutfitId,
+): {
+  success: boolean;
+  updatedProfile: PlayerProfile;
+  cost: number;
+  error?: string;
+} {
+  if (!profile.unlockedRunners.includes(runnerId)) {
+    return {
+      success: false,
+      updatedProfile: profile,
+      cost: 0,
+      error: 'Character must be unlocked first',
+    };
+  }
+
+  const outfit = getOutfitDefinition(runnerId, outfitId);
+  if (outfit.id !== outfitId || outfitId === 'default' || isOutfitUnlocked(profile, runnerId, outfitId)) {
+    return {
+      success: false,
+      updatedProfile: profile,
+      cost: 0,
+      error: 'Outfit is already unlocked',
+    };
+  }
+
+  const cost = outfit.costRekebots;
+  if (profile.totalRekebots < cost) {
+    return {
+      success: false,
+      updatedProfile: profile,
+      cost,
+      error: 'Not enough Rekebots',
+    };
+  }
+
+  const currentUnlocked = sanitizeUnlockedOutfits(profile.unlockedOutfits);
+  const currentEquipped = sanitizeEquippedOutfits(profile.equippedOutfits, currentUnlocked);
+  const nextUnlocked = {
+    ...currentUnlocked,
+    [runnerId]: [...currentUnlocked[runnerId], outfitId],
+  };
+  const nextEquipped = {
+    ...currentEquipped,
+    [runnerId]: outfitId,
+  };
+
+  const updatedProfile = sanitizeProfilePayload({
+    ...profile,
+    totalRekebots: profile.totalRekebots - cost,
+    unlockedOutfits: nextUnlocked,
+    equippedOutfits: nextEquipped,
+  });
+
+  saveLocalProfile(updatedProfile);
+  if (updatedProfile.uid.startsWith('tg_')) {
+    void saveCloudProfileWithQueue(updatedProfile);
+  }
+
+  return {
+    success: true,
+    updatedProfile,
+    cost,
+  };
+}
+
+export function equipRunnerOutfit(
+  profile: PlayerProfile,
+  runnerId: RunnerId,
+  outfitId: RunnerOutfitId,
+): {
+  success: boolean;
+  updatedProfile: PlayerProfile;
+  error?: string;
+} {
+  if (!profile.unlockedRunners.includes(runnerId)) {
+    return {
+      success: false,
+      updatedProfile: profile,
+      error: 'Character must be unlocked first',
+    };
+  }
+
+  if (!isOutfitUnlocked(profile, runnerId, outfitId)) {
+    return {
+      success: false,
+      updatedProfile: profile,
+      error: 'Outfit is locked',
+    };
+  }
+
+  const currentUnlocked = sanitizeUnlockedOutfits(profile.unlockedOutfits);
+  const currentEquipped = sanitizeEquippedOutfits(profile.equippedOutfits, currentUnlocked);
+  const nextEquipped = {
+    ...currentEquipped,
+    [runnerId]: outfitId,
+  };
+
+  const updatedProfile = sanitizeProfilePayload({
+    ...profile,
+    unlockedOutfits: currentUnlocked,
+    equippedOutfits: nextEquipped,
+  });
+
+  saveLocalProfile(updatedProfile);
+  if (updatedProfile.uid.startsWith('tg_')) {
+    void saveCloudProfileWithQueue(updatedProfile);
+  }
+
+  return {
+    success: true,
+    updatedProfile,
+  };
+}
+
 
