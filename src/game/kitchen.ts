@@ -1133,71 +1133,264 @@ export function createAddisKitchenStage(
   lowTable.position.set(coffeeX, FLOOR_Y + 0.22, coffeeZ);
   group.add(lowTable);
 
+  // High-Detail Traditional Ethiopian Coffee Ceremony & Culinary Setup
   const addBrazierJebena = (bx: number, bz: number, scale: number) => {
-    const brazier = new THREE.Mesh(
-      trackGeo(new THREE.CylinderGeometry(0.16 * scale, 0.13 * scale, 0.18 * scale, 10)),
+    const jebenaGroup = new THREE.Group();
+    jebenaGroup.position.set(bx, FLOOR_Y + 0.44, bz);
+
+    // 1. Traditional Clay Charcoal Stove (Midija / ማንጃ / ምድጃ)
+    const brazierBody = new THREE.Mesh(
+      trackGeo(new THREE.CylinderGeometry(0.18 * scale, 0.14 * scale, 0.22 * scale, 14)),
       clayMat,
     );
-    brazier.position.set(bx, FLOOR_Y + 0.44 + 0.09 * scale, bz);
-    group.add(brazier);
+    brazierBody.position.y = 0.11 * scale;
+    brazierBody.castShadow = true;
+    jebenaGroup.add(brazierBody);
 
+    // Metal hoop collar around brazier rim
+    const rimWire = new THREE.Mesh(
+      trackGeo(new THREE.TorusGeometry(0.182 * scale, 0.012 * scale, 6, 18)),
+      darkIronMat,
+    );
+    rimWire.rotation.x = Math.PI / 2;
+    rimWire.position.y = 0.218 * scale;
+    jebenaGroup.add(rimWire);
+
+    // 3 Clay pot support horns protruding upward around the rim to seat the round pot
+    for (let h = 0; h < 3; h++) {
+      const ang = (h / 3) * Math.PI * 2;
+      const horn = new THREE.Mesh(
+        trackGeo(new THREE.BoxGeometry(0.032 * scale, 0.045 * scale, 0.048 * scale)),
+        clayMat,
+      );
+      horn.position.set(Math.cos(ang) * 0.165 * scale, 0.235 * scale, Math.sin(ang) * 0.165 * scale);
+      horn.rotation.y = -ang;
+      jebenaGroup.add(horn);
+    }
+
+    // Glowing charcoal ember bed with pulsing emissive heat
     const embers = new THREE.Mesh(
-      trackGeo(new THREE.CylinderGeometry(0.12 * scale, 0.12 * scale, 0.04 * scale, 10)),
+      trackGeo(new THREE.CylinderGeometry(0.14 * scale, 0.13 * scale, 0.05 * scale, 12)),
       emberMat,
     );
-    embers.position.set(bx, FLOOR_Y + 0.44 + 0.18 * scale, bz);
-    group.add(embers);
+    embers.position.y = 0.19 * scale;
+    jebenaGroup.add(embers);
 
-    const belly = new THREE.Mesh(trackGeo(new THREE.SphereGeometry(0.13 * scale, 14, 12)), clayMat);
-    belly.position.set(bx, FLOOR_Y + 0.44 + 0.3 * scale, bz);
-    group.add(belly);
+    // 2. Hand-Molded Earthenware Jebena (ጀበና)
+    // Woven straw ring stand (Chibchib / Matat) supporting the spherical base
+    const strawRing = new THREE.Mesh(
+      trackGeo(new THREE.TorusGeometry(0.095 * scale, 0.022 * scale, 8, 20)),
+      twineMat,
+    );
+    strawRing.rotation.x = Math.PI / 2;
+    strawRing.position.y = 0.23 * scale;
+    jebenaGroup.add(strawRing);
+
+    // Spherical belly with subtle pear taper
+    const belly = new THREE.Mesh(
+      trackGeo(new THREE.SphereGeometry(0.138 * scale, 16, 14)),
+      clayMat,
+    );
+    belly.scale.set(1.02, 1.08, 1.02);
+    belly.position.y = 0.35 * scale;
+    belly.castShadow = true;
+    jebenaGroup.add(belly);
+
+    // Slender flared neck
     const neck = new THREE.Mesh(
-      trackGeo(new THREE.CylinderGeometry(0.032 * scale, 0.055 * scale, 0.22 * scale, 10)),
+      trackGeo(new THREE.CylinderGeometry(0.036 * scale, 0.062 * scale, 0.24 * scale, 14)),
       clayMat,
     );
-    neck.position.set(bx, FLOOR_Y + 0.44 + 0.46 * scale, bz);
-    group.add(neck);
-    const lip = new THREE.Mesh(
-      trackGeo(new THREE.CylinderGeometry(0.052 * scale, 0.034 * scale, 0.05 * scale, 10)),
-      clayMat,
-    );
-    lip.position.set(bx, FLOOR_Y + 0.44 + 0.57 * scale, bz);
-    group.add(lip);
-    const spout = new THREE.Mesh(
-      trackGeo(new THREE.CylinderGeometry(0.015 * scale, 0.024 * scale, 0.16 * scale, 8)),
-      clayMat,
-    );
-    spout.rotation.z = 0.65;
-    spout.position.set(bx - 0.1 * scale, FLOOR_Y + 0.44 + 0.39 * scale, bz);
-    group.add(spout);
-  };
-  addBrazierJebena(coffeeX - 0.04, coffeeZ - 0.34, 1.0);
-  addBrazierJebena(coffeeX + 0.14, coffeeZ + 0.42, 0.72);
+    neck.position.y = 0.52 * scale;
+    jebenaGroup.add(neck);
 
+    // Flared pouring mouth / cup lip
+    const lip = new THREE.Mesh(
+      trackGeo(new THREE.CylinderGeometry(0.056 * scale, 0.036 * scale, 0.055 * scale, 14)),
+      clayMat,
+    );
+    lip.position.y = 0.65 * scale;
+    jebenaGroup.add(lip);
+
+    // Straw stopper plug (Kidan) with top loop handle
+    const stopper = new THREE.Mesh(
+      trackGeo(new THREE.ConeGeometry(0.034 * scale, 0.06 * scale, 8)),
+      twineMat,
+    );
+    stopper.position.y = 0.69 * scale;
+    jebenaGroup.add(stopper);
+
+    // Elegant tapered pouring spout rising at ~42 degrees
+    const spout = new THREE.Mesh(
+      trackGeo(new THREE.CylinderGeometry(0.016 * scale, 0.026 * scale, 0.18 * scale, 8)),
+      clayMat,
+    );
+    spout.rotation.z = 0.72;
+    spout.position.set(-0.115 * scale, 0.435 * scale, 0);
+    jebenaGroup.add(spout);
+
+    // Graceful looped curved clay handle connecting neck to rear belly
+    const handle = new THREE.Mesh(
+      trackGeo(new THREE.TorusGeometry(0.088 * scale, 0.015 * scale, 7, 14, Math.PI * 0.95)),
+      clayMat,
+    );
+    handle.rotation.z = -Math.PI * 0.48;
+    handle.position.set(0.11 * scale, 0.44 * scale, 0);
+    jebenaGroup.add(handle);
+
+    group.add(jebenaGroup);
+  };
+  addBrazierJebena(coffeeX - 0.04, coffeeZ - 0.34, 1.05);
+  addBrazierJebena(coffeeX + 0.14, coffeeZ + 0.42, 0.76);
+
+  // Traditional Rekebot (wooden coffee service tray)
   const rekebot = new THREE.Mesh(trackGeo(new THREE.BoxGeometry(0.38, 0.05, 0.48)), woodMat);
   rekebot.position.set(coffeeX - 0.08, FLOOR_Y + 0.465, coffeeZ + 0.08);
+  rekebot.castShadow = true;
   group.add(rekebot);
-  for (let r = 0; r < 2; r++) {
-    for (let c = 0; c < 3; c++) {
-      const cup = new THREE.Mesh(trackGeo(new THREE.CylinderGeometry(0.045, 0.034, 0.065, 10)), siniMat);
-      cup.position.set(coffeeX - 0.16 + r * 0.13, FLOOR_Y + 0.525, coffeeZ - 0.06 + c * 0.12);
-      group.add(cup);
-    }
+
+  // Tiered Wooden Sini Display Rack (የሲኒ መደርደሪያ) beside Rekebot
+  const siniRackGroup = new THREE.Group();
+  siniRackGroup.position.set(coffeeX + 0.18, FLOOR_Y + 0.44, coffeeZ - 0.06);
+
+  // Stepped dark wood frame
+  const lowerStep = new THREE.Mesh(trackGeo(new THREE.BoxGeometry(0.18, 0.04, 0.44)), woodMat);
+  lowerStep.position.y = 0.02;
+  siniRackGroup.add(lowerStep);
+
+  const upperStep = new THREE.Mesh(trackGeo(new THREE.BoxGeometry(0.14, 0.09, 0.44)), woodMat);
+  upperStep.position.set(0.08, 0.065, 0);
+  siniRackGroup.add(upperStep);
+
+  // Wooden back slats & side brackets
+  const backBoard = new THREE.Mesh(trackGeo(new THREE.BoxGeometry(0.024, 0.22, 0.46)), woodMat);
+  backBoard.position.set(0.16, 0.11, 0);
+  siniRackGroup.add(backBoard);
+
+  // 6 Pristine Ethiopian Ceramic Sini Cups (with gold rim line & floral crests)
+  for (let c = 0; c < 3; c++) {
+    // Lower tier cups
+    const cupLow = new THREE.Mesh(trackGeo(new THREE.CylinderGeometry(0.042, 0.03, 0.062, 10)), siniMat);
+    cupLow.position.set(-0.02, 0.071, -0.14 + c * 0.14);
+    siniRackGroup.add(cupLow);
+
+    // Upper tier cups
+    const cupHigh = new THREE.Mesh(trackGeo(new THREE.CylinderGeometry(0.042, 0.03, 0.062, 10)), siniMat);
+    cupHigh.position.set(0.08, 0.141, -0.14 + c * 0.14);
+    siniRackGroup.add(cupHigh);
   }
+  group.add(siniRackGroup);
 
-  // Woven Mesob baskets beside the coffee corner
-  const mesob1 = new THREE.Mesh(trackGeo(new THREE.CylinderGeometry(0.34, 0.24, 0.46, 16)), mesobMat);
-  mesob1.position.set(ROOM_RIGHT_X - 0.52, FLOOR_Y + 0.23, 2.38);
-  group.add(mesob1);
-  const mesob1Lid = new THREE.Mesh(trackGeo(new THREE.ConeGeometry(0.35, 0.28, 16)), mesobMat);
-  mesob1Lid.position.set(ROOM_RIGHT_X - 0.52, FLOOR_Y + 0.6, 2.38);
-  group.add(mesob1Lid);
+  // Authentic Carved Wooden Mukecha & Zenezena (ሙከቻ እና ዘነዘና - Mortar & Pestle)
+  const mukechaGroup = new THREE.Group();
+  mukechaGroup.name = 'kitchen_mukecha_mortar';
+  const mukechaX = 0.05;
+  const mukechaZ = -1.72;
+  mukechaGroup.position.set(mukechaX, FLOOR_Y, mukechaZ);
 
-  const mesob2 = new THREE.Mesh(trackGeo(new THREE.CylinderGeometry(0.24, 0.18, 0.34, 14)), mesobMat);
-  mesob2.position.set(ROOM_RIGHT_X - 0.96, FLOOR_Y + 0.17, 2.66);
+  // Soft contact ground shadow under mortar
+  const mukechaShadow = new THREE.Mesh(trackGeo(new THREE.CircleGeometry(0.24, 16)), contactShadowMat);
+  mukechaShadow.rotation.x = -Math.PI / 2;
+  mukechaShadow.position.y = 0.003;
+  mukechaGroup.add(mukechaShadow);
+
+  // Hourglass pedestal mortar with carved lip & deep cavity
+  const mukechaProfile: THREE.Vector2[] = [
+    new THREE.Vector2(0.0, 0.0),
+    new THREE.Vector2(0.15, 0.0),
+    new THREE.Vector2(0.165, 0.025),
+    new THREE.Vector2(0.135, 0.08),
+    new THREE.Vector2(0.105, 0.16),
+    new THREE.Vector2(0.105, 0.22),
+    new THREE.Vector2(0.135, 0.32),
+    new THREE.Vector2(0.175, 0.40),
+    new THREE.Vector2(0.18, 0.42),
+    new THREE.Vector2(0.16, 0.42),
+    new THREE.Vector2(0.13, 0.38),
+    new THREE.Vector2(0.09, 0.26),
+    new THREE.Vector2(0.06, 0.16),
+    new THREE.Vector2(0.0, 0.14),
+  ];
+  const mukechaGeo = trackGeo(new THREE.LatheGeometry(mukechaProfile, 20));
+  mukechaGeo.computeVertexNormals();
+  const mukechaMesh = new THREE.Mesh(mukechaGeo, woodMat);
+  mukechaMesh.castShadow = true;
+  mukechaGroup.add(mukechaMesh);
+
+  // Crushed roasted coffee bean deposit inside the mortar cavity
+  const crushedBeans = new THREE.Mesh(
+    trackGeo(new THREE.CylinderGeometry(0.085, 0.06, 0.02, 10)),
+    beanMat,
+  );
+  crushedBeans.position.y = 0.18;
+  mukechaGroup.add(crushedBeans);
+
+  // Heavy wooden pestle (Zenezena) resting angled inside the mortar lip
+  const pestle = new THREE.Mesh(
+    trackGeo(new THREE.CylinderGeometry(0.028, 0.038, 0.52, 12)),
+    woodMat,
+  );
+  pestle.position.set(0.045, 0.34, 0.02);
+  pestle.rotation.set(0.12, 0, 0.36);
+  pestle.castShadow = true;
+  mukechaGroup.add(pestle);
+
+  group.add(mukechaGroup);
+
+  // Large Traditional Woven Mesob (መሶብ - Ethiopian Dining Basket with Peaked Kubet Lid)
+  const mesobGroup = new THREE.Group();
+  const mesobX = ROOM_RIGHT_X - 0.56;
+  const mesobZ = 2.38;
+  mesobGroup.position.set(mesobX, FLOOR_Y, mesobZ);
+
+  const mesobShadow = new THREE.Mesh(trackGeo(new THREE.CircleGeometry(0.44, 18)), contactShadowMat);
+  mesobShadow.rotation.x = -Math.PI / 2;
+  mesobShadow.position.y = 0.003;
+  mesobGroup.add(mesobShadow);
+
+  // Pedestal base with woven diamond patterns
+  const mesobBase = new THREE.Mesh(
+    trackGeo(new THREE.CylinderGeometry(0.38, 0.28, 0.44, 20)),
+    mesobMat,
+  );
+  mesobBase.position.y = 0.22;
+  mesobBase.castShadow = true;
+  mesobGroup.add(mesobBase);
+
+  // Flared table tray collar
+  const mesobCollar = new THREE.Mesh(
+    trackGeo(new THREE.TorusGeometry(0.385, 0.028, 8, 24)),
+    twineMat,
+  );
+  mesobCollar.rotation.x = Math.PI / 2;
+  mesobCollar.position.y = 0.44;
+  mesobGroup.add(mesobCollar);
+
+  // Tall conical peaked lid (Kubet / ቁበት)
+  const mesobLid = new THREE.Mesh(
+    trackGeo(new THREE.ConeGeometry(0.395, 0.48, 20)),
+    mesobMat,
+  );
+  mesobLid.position.y = 0.68;
+  mesobLid.castShadow = true;
+  mesobGroup.add(mesobLid);
+
+  // Top finial knob / handle
+  const mesobKnob = new THREE.Mesh(
+    trackGeo(new THREE.SphereGeometry(0.048, 10, 8)),
+    twineMat,
+  );
+  mesobKnob.position.y = 0.94;
+  mesobGroup.add(mesobKnob);
+
+  group.add(mesobGroup);
+
+  // Secondary smaller sweet-bread Mesob beside the main table
+  const mesob2 = new THREE.Mesh(trackGeo(new THREE.CylinderGeometry(0.24, 0.18, 0.34, 16)), mesobMat);
+  mesob2.position.set(ROOM_RIGHT_X - 1.08, FLOOR_Y + 0.17, 2.86);
   group.add(mesob2);
-  const mesob2Lid = new THREE.Mesh(trackGeo(new THREE.ConeGeometry(0.25, 0.2, 14)), mesobMat);
-  mesob2Lid.position.set(ROOM_RIGHT_X - 0.96, FLOOR_Y + 0.44, 2.66);
+  const mesob2Lid = new THREE.Mesh(trackGeo(new THREE.ConeGeometry(0.25, 0.24, 16)), mesobMat);
+  mesob2Lid.position.set(ROOM_RIGHT_X - 1.08, FLOOR_Y + 0.46, 2.86);
   group.add(mesob2Lid);
 
   // --- 5. Three Distinct Jonya (Burlap Coffee Sacks) Near the Runner ---

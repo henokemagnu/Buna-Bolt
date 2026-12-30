@@ -1110,6 +1110,7 @@ export interface AbebeFaceRig {
     mouthOpen: number;
     mouthWidth: number;
     mouthSmile: number; // +1 smile, 0 flat, -1 frown/panic
+    mouthAngle: number; // asymmetric smirk tilt angle (rad)
     teethVis: number;
     mustacheLift: number;
   };
@@ -1118,6 +1119,7 @@ export interface AbebeFaceRig {
 export interface RunnerRig {
   root: THREE.Group;
   hips: THREE.Group;
+  pocketBulge: THREE.Group;
   torso: THREE.Group;
   thorax: THREE.Group;
   head: THREE.Group;
@@ -1348,6 +1350,20 @@ export function createRunnerRig(
   const pelvis = new THREE.Mesh(new THREE.BoxGeometry(0.44, 0.2, 0.28), pantsMat);
   pelvis.castShadow = true;
   hips.add(pelvis);
+
+  // Elastic pants pocket bulge on right hip seam (driven by spring on bean deposit)
+  const pocketBulge = new THREE.Group();
+  pocketBulge.name = 'pocket_bulge';
+  pocketBulge.position.set(0.224, -0.045, 0.04);
+  const pocketBulgeMesh = new THREE.Mesh(
+    new THREE.SphereGeometry(0.065, 12, 10),
+    pantsMat,
+  );
+  pocketBulgeMesh.scale.set(0.68, 1.15, 0.88);
+  pocketBulgeMesh.castShadow = true;
+  pocketBulge.add(pocketBulgeMesh);
+  pocketBulge.scale.set(0.01, 0.01, 0.01);
+  hips.add(pocketBulge);
 
   let tunicSkirtPivot: THREE.Group | null = null;
   if (isAbebe) {
@@ -1813,6 +1829,7 @@ export function createRunnerRig(
         mouthOpen: 0.15,
         mouthWidth: 1,
         mouthSmile: 0.8,
+        mouthAngle: 0,
         teethVis: 0.8,
         mustacheLift: 0,
       },
@@ -2127,6 +2144,7 @@ export function createRunnerRig(
   return {
     root,
     hips,
+    pocketBulge,
     torso,
     thorax,
     head,
@@ -2341,6 +2359,7 @@ export interface RunnerAnimInput {
   hairLagZ?: number;
   clothLagX?: number;
   clothLagZ?: number;
+  smirkAmount?: number; // 0..1 mischievous evil smirk override facing player
 }
 
 function animateAbebeFace(rig: RunnerRig, input: RunnerAnimInput) {
@@ -2359,6 +2378,7 @@ function animateAbebeFace(rig: RunnerRig, input: RunnerAnimInput) {
     fastDropping = false,
     blushAmount = 0,
     fearAmount = 0,
+    smirkAmount = 0,
   } = input;
 
   const s = face.state;
@@ -2411,6 +2431,7 @@ function animateAbebeFace(rig: RunnerRig, input: RunnerAnimInput) {
   let tMouthOpen = 0.25;
   let tMouthWidth = 1.02;
   let tMouthSmile = 0.8;
+  let tMouthAngle = 0;
   let tTeeth = 0.85;
   let tMustacheLift = 0;
   let dampSpeed = 12;
@@ -2568,6 +2589,31 @@ function animateAbebeFace(rig: RunnerRig, input: RunnerAnimInput) {
     tMouthSmile = 0.4;
     tTeeth = 0.45;
     dampSpeed = 20;
+  } else if (smirkAmount > 0.05) {
+    // Conspiratorial, mischievous evil smirk looking straight at the player
+    const sm = Math.min(1, smirkAmount);
+    // Asymmetric mocking eyebrows: right brow arched high (+0.024y, +0.32rot), left brow furrowed lower (-0.008y, -0.22rot)
+    tLBrowY = -0.008 * sm;
+    tRBrowY = 0.025 * sm;
+    tLBrowRot = -0.22 * sm;
+    tRBrowRot = 0.34 * sm;
+    // Sly half-lidded squint
+    tLLid = 0.28 * sm;
+    tRLid = 0.44 * sm;
+    tLLower = 0.32 * sm;
+    tRLower = 0.46 * sm;
+    tEyeScaleY = 0.94;
+    // Direct gaze locking onto camera lens
+    tPupilX = 0;
+    tPupilY = 0.003 * sm;
+    // Asymmetric evil smirk curling upward toward right cheek
+    tMouthOpen = 0.22 * sm;
+    tMouthWidth = 1.06 + 0.14 * sm;
+    tMouthSmile = 0.98;
+    tMouthAngle = -0.16 * sm; // curls right corner upward
+    tTeeth = 0.95;
+    tMustacheLift = 0.008 * sm;
+    dampSpeed = 16;
   } else if (mode === 'emote' || blushAmount > 0.2) {
     // Lively playful lobby emote faces tailored to every Ethiopian idle emote
     if (emoteId === 'flirty_shy' || blushAmount > 0.2) {
@@ -2682,6 +2728,7 @@ function animateAbebeFace(rig: RunnerRig, input: RunnerAnimInput) {
   s.mouthOpen += (tMouthOpen - s.mouthOpen) * alpha;
   s.mouthWidth += (tMouthWidth - s.mouthWidth) * alpha;
   s.mouthSmile += (tMouthSmile - s.mouthSmile) * alpha;
+  s.mouthAngle += (tMouthAngle - s.mouthAngle) * alpha;
   s.teethVis += (tTeeth - s.teethVis) * alpha;
   s.mustacheLift += (tMustacheLift - s.mustacheLift) * alpha;
 
@@ -2716,6 +2763,7 @@ function animateAbebeFace(rig: RunnerRig, input: RunnerAnimInput) {
 
   // Apply articulated mouth & mustache lift
   face.mouthGroup.scale.set(s.mouthWidth, 1, 1);
+  face.mouthGroup.rotation.z = s.mouthAngle;
   const smileSign = s.mouthSmile >= 0 ? 1 : -1;
   face.upperLip.position.y = 0.01 + s.mouthOpen * 0.012;
   face.upperLip.scale.y = smileSign > 0 ? 0.8 + s.mouthSmile * 0.25 : 1.0 - s.mouthSmile * 0.15;
