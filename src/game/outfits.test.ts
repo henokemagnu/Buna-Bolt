@@ -3,6 +3,7 @@ import assert from 'node:assert/strict';
 import * as THREE from 'three';
 import { createRunnerRig } from './models';
 import {
+  clampWardrobeHeadLabelPosition,
   getEquippedOutfitId,
   getOutfitDefinition,
   getRunnerOutfits,
@@ -216,6 +217,10 @@ test('All 9 character-outfit 3D rigs build cleanly, preserve sole/IK anchors, an
       rig.root.updateMatrixWorld(true);
 
       assert.equal(rig.outfitId, outfit.id);
+      assert.ok(
+        Number.isFinite(rig.headTopLocalY) && rig.headTopLocalY >= 0.42 && rig.headTopLocalY <= 0.7,
+        `${char.id}/${outfit.id} headTopLocalY (${rig.headTopLocalY}) should tightly bound head/hat top`,
+      );
       assert.equal(rig.leftLegRig.soleBottomOffset, -0.118);
       assert.equal(rig.rightLegRig.soleBottomOffset, -0.118);
       assert.equal(rig.leftLegRig.ballLocalZ, 0.102);
@@ -282,3 +287,29 @@ test('Abebe Tibeb Streetwear outfit mounts hoodie, hood down, matching cuffs, ch
   assert.equal(cuffCount, 2, 'Matching full-length sleeves should have 2 tibeb wrist cuffs');
   assert.equal(cargoPocketCount, 2, 'Both cargo trouser legs should have thigh cargo pockets');
 });
+
+test('clampWardrobeHeadLabelPosition prevents clipping under top ME bar and keeps label clear of vertical outfit rail', () => {
+  const bounds = {
+    stageLeft: 12,
+    stageTop: 120,
+    stageWidth: 366,
+    stageHeight: 420,
+    labelWidth: 140,
+    labelHeight: 30,
+  };
+
+  // Projected point too high (would clip under top ME bar) clamps cleanly below stage top
+  const clippedTop = clampWardrobeHeadLabelPosition(195, 40, bounds);
+  assert.equal(clippedTop.y, 36); // labelHeight (30) + 6px margin -> top edge >= 6px inside stage
+  assert.equal(clippedTop.x, 183);
+
+  // Projected point pushed far right clamps clear of the 64px right vertical outfit rail
+  const clippedRight = clampWardrobeHeadLabelPosition(420, 260, bounds);
+  assert.equal(clippedRight.x, 366 - 70 - 64);
+  assert.equal(clippedRight.y, 140);
+
+  // Projected point pushed far left respects left padding
+  const clippedLeft = clampWardrobeHeadLabelPosition(-20, 260, bounds);
+  assert.equal(clippedLeft.x, 78);
+});
+

@@ -224,3 +224,34 @@ export function hasAlternateOutfitsUnlocked(
     unlocked[runnerId].some((outfitId) => outfitId !== 'default'),
   );
 }
+
+export interface FloatingLabelStageBounds {
+  stageLeft: number;
+  stageTop: number;
+  stageWidth: number;
+  stageHeight: number;
+  labelWidth: number;
+  labelHeight: number;
+}
+
+export function clampWardrobeHeadLabelPosition(
+  projX: number,
+  projY: number,
+  bounds: FloatingLabelStageBounds,
+): { x: number; y: number } {
+  const halfW = Math.max(0, bounds.labelWidth) * 0.5;
+  const rightPad = bounds.stageWidth >= bounds.labelWidth + 92 ? 64 : 8;
+  const minX = Math.min(bounds.stageWidth * 0.5, halfW + 8);
+  const maxX = Math.max(minX, bounds.stageWidth - halfW - rightPad);
+  const minY = Math.max(20, bounds.labelHeight + 6);
+  const maxY = Math.max(minY, bounds.stageHeight - 16);
+
+  const rawX = Number.isFinite(projX) ? projX - bounds.stageLeft : bounds.stageWidth * 0.5;
+  const rawY = Number.isFinite(projY) ? projY - bounds.stageTop : minY + 12;
+
+  return {
+    x: Math.max(minX, Math.min(maxX, rawX)),
+    y: Math.max(minY, Math.min(maxY, rawY)),
+  };
+}
+

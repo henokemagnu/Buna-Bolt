@@ -225,3 +225,10 @@ export interface LeaderboardEntry {
   characterId: RunnerId;
   updatedAtMs?: number;
 }
+
+export interface WardrobeHeadProjection {
+  x: number;
+  y: number;
+  visible: boolean;
+}
+

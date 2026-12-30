@@ -1190,6 +1190,7 @@ export interface RunnerRig {
   nitroGlowMat: THREE.MeshBasicMaterial;
   nitroActive: boolean;
   outfitId: RunnerOutfitId;
+  headTopLocalY: number;
 }
 
 export function createRunnerRig(
@@ -2712,6 +2713,23 @@ export function createRunnerRig(
     }
   }
 
+  // Compute exact crown/hat top bound once in head-local coordinates for wardrobe head label projection
+  head.updateMatrixWorld(true);
+  const invHeadMat = new THREE.Matrix4().copy(head.matrixWorld).invert();
+  const headBox = new THREE.Box3();
+  const partBox = new THREE.Box3();
+  const toHeadMat = new THREE.Matrix4();
+  head.traverse((obj) => {
+    if (!(obj instanceof THREE.Mesh) || obj === leftBlush || obj === rightBlush) return;
+    obj.geometry.computeBoundingBox();
+    if (!obj.geometry.boundingBox) return;
+    toHeadMat.multiplyMatrices(invHeadMat, obj.matrixWorld);
+    partBox.copy(obj.geometry.boundingBox).applyMatrix4(toHeadMat);
+    headBox.union(partBox);
+  });
+  const headTopLocalY =
+    !headBox.isEmpty() && Number.isFinite(headBox.max.y) ? headBox.max.y : 0.52;
+
   // Sefed (ሰፌድ) Orbiting Shield Aura (only visible when teff_shield active)
   const shieldAura = createSefedPlayerOrbitGroup(textures);
   shieldAura.position.y = 1.05;
@@ -2857,6 +2875,7 @@ export function createRunnerRig(
     nitroGlowMat,
     nitroActive: false,
     outfitId: outfit.id,
+    headTopLocalY,
   };
 }
 

@@ -157,6 +157,7 @@ import {
   type RunnerOutfitId,
   type RunStats,
   type SiniMultiplierValue,
+  type WardrobeHeadProjection,
 } from './types';
 
 const SEGMENT_LENGTH = 28;
@@ -255,6 +256,7 @@ export interface WorldCallbacks {
   onHudUpdate: (stats: RunStats) => void;
   onSiniArrived?: () => void;
   onDistanceMilestone?: (event: DistanceMilestoneEvent) => void;
+  onWardrobeHeadProjection?: (projection: WardrobeHeadProjection | null) => void;
   onStateChange: (state: GameState) => void;
   onLaunchProgress?: (progress: LaunchOverlayProgress | null) => void;
   onRunEnded: (finalStats: RunStats) => void;
@@ -309,6 +311,8 @@ const _trailDir = new THREE.Vector3();
 const _trailForward = new THREE.Vector3();
 const _dragHandPos = new THREE.Vector3();
 const _dragCollarPos = new THREE.Vector3();
+const _wardrobeHeadWorld = new THREE.Vector3();
+const _wardrobeHeadProj = new THREE.Vector3();
 
 export function mountBunaWorld(
   container: HTMLElement,
@@ -1475,6 +1479,53 @@ export function mountBunaWorld(
   let introTimer = 0;
   let loadingPreview = initialLoadingPreview;
   let wardrobeMode = false;
+  let lastWardrobeProjX = Number.NaN;
+  let lastWardrobeProjY = Number.NaN;
+  let lastWardrobeProjVisible = false;
+  let lastWardrobeProjEmittedNull = true;
+
+  function clearWardrobeHeadProjection() {
+    if (!lastWardrobeProjEmittedNull) {
+      lastWardrobeProjEmittedNull = true;
+      lastWardrobeProjX = Number.NaN;
+      lastWardrobeProjY = Number.NaN;
+      lastWardrobeProjVisible = false;
+      callbacks.onWardrobeHeadProjection?.(null);
+    }
+  }
+
+  function emitWardrobeHeadProjection(force = false) {
+    if (!callbacks.onWardrobeHeadProjection) return;
+    if (!wardrobeMode || gameState !== 'title' || loadingPreview || !runnerRig.root.visible) {
+      clearWardrobeHeadProjection();
+      return;
+    }
+    runnerRig.root.updateMatrixWorld(true);
+    _wardrobeHeadWorld
+      .set(0, runnerRig.headTopLocalY + 0.09, 0)
+      .applyMatrix4(runnerRig.head.matrixWorld);
+    _wardrobeHeadProj.copy(_wardrobeHeadWorld).project(camera);
+    const visible =
+      _wardrobeHeadProj.z > -1 &&
+      _wardrobeHeadProj.z < 1 &&
+      Number.isFinite(_wardrobeHeadProj.x) &&
+      Number.isFinite(_wardrobeHeadProj.y);
+    const x = (_wardrobeHeadProj.x * 0.5 + 0.5) * viewportW;
+    const y = (-_wardrobeHeadProj.y * 0.5 + 0.5) * viewportH;
+    if (
+      force ||
+      lastWardrobeProjEmittedNull ||
+      lastWardrobeProjVisible !== visible ||
+      Math.abs(x - lastWardrobeProjX) >= 0.4 ||
+      Math.abs(y - lastWardrobeProjY) >= 0.4
+    ) {
+      lastWardrobeProjEmittedNull = false;
+      lastWardrobeProjX = x;
+      lastWardrobeProjY = y;
+      lastWardrobeProjVisible = visible;
+      callbacks.onWardrobeHeadProjection({ x, y, visible });
+    }
+  }
   let auntiePursuit: AuntiePursuitState = createInitialAuntiePursuit(0);
   const auntieObstacleBuffer: AuntieObstacleSnapshot[] = [];
   let lastWhackBeat = -1;
@@ -1763,6 +1814,9 @@ export function mountBunaWorld(
 
   function setState(next: GameState) {
     gameState = next;
+    if (next !== 'title') {
+      clearWardrobeHeadProjection();
+    }
     if (next === 'collision') {
       document.body.dataset.state = 'playing';
     } else {
@@ -1800,6 +1854,7 @@ export function mountBunaWorld(
     loadingPreview = false;
     runnerRig.root.visible = true;
     wardrobeMode = false;
+    clearWardrobeHeadProjection();
     auntiePursuit = createInitialAuntiePursuit(physics.x);
     lastWhackBeat = -1;
     collisionTimer = 0;
@@ -2223,7 +2278,7 @@ export function mountBunaWorld(
     const runnerChanged = targetId !== currentRunnerId;
     const outfitChanged = targetOutfit !== currentOutfitId;
 
-    if (active) {
+      if (active) {
       introTimer = 0;
       if (runnerChanged || outfitChanged) {
         setRunnerCharacter(targetId, false, targetOutfit);
@@ -2239,6 +2294,8 @@ export function mountBunaWorld(
         emoteTimer = 0;
         idleElapsed = 1.6;
       }
+      camera.updateMatrixWorld(true);
+      emitWardrobeHeadProjection(true);
     } else {
       if (runnerChanged || outfitChanged) {
         setRunnerCharacter(targetId, false, targetOutfit);
@@ -2246,6 +2303,7 @@ export function mountBunaWorld(
       idleElapsed = 0;
       currentEmote = null;
       emoteTimer = 0;
+      clearWardrobeHeadProjection();
     }
   }
 
@@ -2587,6 +2645,7 @@ export function mountBunaWorld(
         camera.position.lerp(_camTargetPos, 1 - Math.exp(-3.0 * dt));
         _camLook.lerp(_camTargetLook, 1 - Math.exp(-3.0 * dt));
         camera.lookAt(_camLook);
+        clearWardrobeHeadProjection();
       } else {
         kitchenStage.group.visible = true;
         kitchenStage.update(dt, elapsedTime);
@@ -2730,6 +2789,12 @@ export function mountBunaWorld(
         resetVec3Spring(camPosSpring, camera.position.x, camera.position.y, camera.position.z);
         resetVec3Spring(camLookSpring, _camLook.x, _camLook.y, _camLook.z);
         resetScalarSpring(camFovSpring, camera.fov);
+        if (wardrobeMode) {
+          camera.updateMatrixWorld(true);
+          emitWardrobeHeadProjection();
+        } else {
+          clearWardrobeHeadProjection();
+        }
       }
     } else if (gameState === 'launching') {
       launchElapsed += dt;
@@ -4012,6 +4077,12 @@ export function mountBunaWorld(
         _camLook.set(lobbyCam.look.x, lobbyCam.look.y, lobbyCam.look.z);
       }
       camera.lookAt(_camLook);
+      if (wardrobeMode && !loadingPreview) {
+        camera.updateMatrixWorld(true);
+        emitWardrobeHeadProjection(true);
+      } else {
+        clearWardrobeHeadProjection();
+      }
     }
     renderer.setSize(w, h);
     const targetDpr = fpsWatchdog.setNativeDpr(

@@ -70,6 +70,7 @@ import {
   type RunnerOutfitId,
   type RunStats,
   type SurpriseBoxReward,
+  type WardrobeHeadProjection,
 } from './game/types';
 import {
   applyRunToProfile,
@@ -258,6 +259,20 @@ function BunaBoltApp() {
   const saveMeLockRef = useRef(false);
   const openModalRef = useRef(openModal);
   openModalRef.current = openModal;
+  const wardrobeHeadProjRef = useRef<WardrobeHeadProjection | null>(null);
+  const wardrobeHeadSubscribersRef = useRef<Set<(proj: WardrobeHeadProjection | null) => void>>(
+    new Set(),
+  );
+  const subscribeWardrobeHeadProjection = useCallback(
+    (listener: (proj: WardrobeHeadProjection | null) => void) => {
+      wardrobeHeadSubscribersRef.current.add(listener);
+      listener(wardrobeHeadProjRef.current);
+      return () => {
+        wardrobeHeadSubscribersRef.current.delete(listener);
+      };
+    },
+    [],
+  );
   const [activeSession, setActiveSession] = useState<BunaBoltSessionRecord | null>(() =>
     getLocalSession(),
   );
@@ -805,6 +820,10 @@ function BunaBoltApp() {
             tier: event.tier,
             distanceMeters: event.distanceMeters,
           });
+        },
+        onWardrobeHeadProjection: (projection) => {
+          wardrobeHeadProjRef.current = projection;
+          wardrobeHeadSubscribersRef.current.forEach((listener) => listener(projection));
         },
         onRunEnded: handleRunEnded,
       },
@@ -2099,9 +2118,10 @@ function BunaBoltApp() {
           />
         )}
 
-        {openModal === 'me' && (
+        {openModal === 'me' && gameState === 'title' && (
           <MeModal
             profile={profile}
+            subscribeWardrobeHead={subscribeWardrobeHeadProjection}
             onSelectRunner={(id) => {
               audioManager.playMenuClick();
               handleSelectRunner(id);

@@ -1,4 +1,4 @@
-import React, { useEffect, useRef, useState } from 'react';
+import React, { useCallback, useEffect, useLayoutEffect, useRef, useState } from 'react';
 import {
   AlertTriangle,
   ArrowLeft,
@@ -54,6 +54,7 @@ import {
 } from '../game/rules';
 import { ResetProgressError, type UpgradeTrackKey } from '../services/progression';
 import {
+  clampWardrobeHeadLabelPosition,
   getEquippedOutfitId,
   getOutfitDefinition,
   getRunnerOutfits,
@@ -70,6 +71,7 @@ import {
   type RunStats,
   type SurpriseBoxRarity,
   type SurpriseBoxReward,
+  type WardrobeHeadProjection,
 } from '../game/types';
 import {
   AgelgelSvgIcon,
@@ -1954,6 +1956,7 @@ export function SettingsModal({
 
 interface MeModalProps {
   profile: PlayerProfile;
+  subscribeWardrobeHead?: (listener: (projection: WardrobeHeadProjection | null) => void) => () => void;
   onSelectRunner: (id: RunnerId) => void;
   onPreviewRunner: (id: RunnerId, outfitId?: RunnerOutfitId) => void;
   onUnlockOutfit: (runnerId: RunnerId, outfitId: RunnerOutfitId) => boolean;
@@ -2084,8 +2087,44 @@ const SURPRISE_BOX_TEASERS: readonly string[] = [
   "Spend 300 Sini on an Agelgel. Pretend you're totally responsible.",
 ];
 
+function OutfitSwatchIcon({
+  outfit,
+  className,
+}: {
+  outfit: ReturnType<typeof getOutfitDefinition>;
+  className: string;
+}) {
+  return (
+    <svg viewBox="0 0 28 28" aria-hidden="true" className={className}>
+      {outfit.accessories.includes('tibeb_streetwear') ? (
+        <>
+          <rect width="28" height="28" rx="6" fill="#18171c" />
+          <rect x="3" y="8" width="12" height="3.2" fill="#d4ad54" />
+          <rect x="4" y="8.8" width="10" height="1.6" fill="#8c1d23" />
+          <rect x="15.5" y="2" width="4" height="19" fill="#d4ad54" />
+          <rect x="16.5" y="3" width="2" height="17" fill="#3d4d2a" />
+          <rect x="2" y="18.5" width="24" height="3" fill="#d4ad54" />
+          <rect x="2" y="19.3" width="24" height="1.4" fill="#8c1d23" />
+          <rect x="1.5" y="22" width="2.8" height="6" fill="#d4ad54" />
+          <rect x="23.7" y="22" width="2.8" height="6" fill="#d4ad54" />
+        </>
+      ) : (
+        <>
+          <rect width="28" height="28" rx="6" fill={toHexColor(outfit.shirtColor)} />
+          <rect x="0" y="18" width="28" height="10" fill={toHexColor(outfit.pantsColor)} />
+          <polygon points="0,16 28,9 28,15 0,21" fill={toHexColor(outfit.accentColor)} />
+          {outfit.accessories.length > 0 && (
+            <circle cx="21" cy="7" r="3.1" fill={toHexColor(outfit.accessoryColor)} />
+          )}
+        </>
+      )}
+    </svg>
+  );
+}
+
 export function MeModal({
   profile,
+  subscribeWardrobeHead,
   onSelectRunner,
   onPreviewRunner,
   onUnlockOutfit,
@@ -2113,6 +2152,17 @@ export function MeModal({
   const promptCloseTimerRef = useRef<number | null>(null);
   const swipeStartX = useRef<number | null>(null);
   const swipeStartY = useRef<number | null>(null);
+  const overlayRef = useRef<HTMLDivElement | null>(null);
+  const stageRef = useRef<HTMLDivElement | null>(null);
+  const floatingNameRef = useRef<HTMLDivElement | null>(null);
+  const latestHeadProjRef = useRef<WardrobeHeadProjection | null>(null);
+  const stageMetricsRef = useRef({
+    stageLeft: 0,
+    stageTop: 0,
+    stageWidth: 360,
+    stageHeight: 360,
+  });
+  const labelSizeRef = useRef({ width: 132, height: 30 });
 
   // Surprise Box interaction state
   const [boxState, setBoxState] = useState<'idle' | 'opening' | 'reward'>('idle');
@@ -2189,6 +2239,88 @@ export function MeModal({
     setPreviewOutfitId(getEquippedOutfitId(profile, nextChar.id));
   };
 
+  const applyFloatingHeadPosition = useCallback((proj: WardrobeHeadProjection | null) => {
+    const labelEl = floatingNameRef.current;
+    if (!labelEl) return;
+    if (proj && !proj.visible) {
+      labelEl.style.opacity = '0';
+      return;
+    }
+    const stageMetrics = stageMetricsRef.current;
+    const labelSize = labelSizeRef.current;
+    if (stageMetrics.stageWidth <= 0 || stageMetrics.stageHeight <= 0) return;
+
+    const targetX = proj ? proj.x : stageMetrics.stageLeft + stageMetrics.stageWidth * 0.5;
+    const targetY = proj
+      ? proj.y
+      : stageMetrics.stageTop + Math.max(labelSize.height + 10, stageMetrics.stageHeight * 0.16);
+    const clamped = clampWardrobeHeadLabelPosition(targetX, targetY, {
+      stageLeft: stageMetrics.stageLeft,
+      stageTop: stageMetrics.stageTop,
+      stageWidth: stageMetrics.stageWidth,
+      stageHeight: stageMetrics.stageHeight,
+      labelWidth: labelSize.width,
+      labelHeight: labelSize.height,
+    });
+    labelEl.style.opacity = '1';
+    labelEl.style.transform = `translate3d(${clamped.x.toFixed(1)}px, ${clamped.y.toFixed(1)}px, 0) translate(-50%, -100%)`;
+  }, []);
+
+  useLayoutEffect(() => {
+    if (activeTab !== 'characters') return;
+    const stageEl = stageRef.current;
+    const overlayEl = overlayRef.current;
+    if (!stageEl || !overlayEl) return;
+
+    const measureStage = () => {
+      const overlayRect = overlayEl.getBoundingClientRect();
+      const stageRect = stageEl.getBoundingClientRect();
+      stageMetricsRef.current = {
+        stageLeft: stageRect.left - overlayRect.left,
+        stageTop: stageRect.top - overlayRect.top,
+        stageWidth: stageRect.width || stageEl.clientWidth || 360,
+        stageHeight: stageRect.height || stageEl.clientHeight || 360,
+      };
+      applyFloatingHeadPosition(latestHeadProjRef.current);
+    };
+
+    measureStage();
+    const ro = new ResizeObserver(measureStage);
+    ro.observe(stageEl);
+    ro.observe(overlayEl);
+    window.addEventListener('resize', measureStage);
+    return () => {
+      ro.disconnect();
+      window.removeEventListener('resize', measureStage);
+    };
+  }, [activeTab, applyFloatingHeadPosition]);
+
+  useLayoutEffect(() => {
+    if (activeTab !== 'characters') return;
+    const labelEl = floatingNameRef.current;
+    if (!labelEl) return;
+    labelSizeRef.current = {
+      width: labelEl.offsetWidth || 132,
+      height: labelEl.offsetHeight || 30,
+    };
+    applyFloatingHeadPosition(latestHeadProjRef.current);
+  }, [activeTab, char.id, previewOutfit.id, previewOutfitOwned, unlocked, equippedOutfitId, applyFloatingHeadPosition]);
+
+  useEffect(() => {
+    if (activeTab !== 'characters') {
+      latestHeadProjRef.current = null;
+      return;
+    }
+    if (!subscribeWardrobeHead) {
+      applyFloatingHeadPosition(null);
+      return;
+    }
+    return subscribeWardrobeHead((proj) => {
+      latestHeadProjRef.current = proj;
+      applyFloatingHeadPosition(proj);
+    });
+  }, [activeTab, subscribeWardrobeHead, applyFloatingHeadPosition]);
+
   useEffect(() => {
     if (activeTab === 'characters') {
       onPreviewRunner(char.id, previewOutfit.id);
@@ -2258,6 +2390,7 @@ export function MeModal({
 
   return (
     <div
+      ref={overlayRef}
       role="dialog"
       aria-modal="true"
       aria-label={t.me}
@@ -2397,36 +2530,129 @@ export function MeModal({
       {/* SUBMENU 1: CHARACTERS (WARDROBE) */}
       {activeTab === 'characters' && (
         <>
-          {/* Center 3D Runner Stage with Prev / Next Navigation */}
+          {/* Center 3D Runner Stage: Head-Anchored Outfit Label, Vertical Outfit Rail, and Lower Prev/Next Arrows */}
           <div
+            ref={stageRef}
             data-testid="me-swipe-stage"
-            className="flex-1 flex items-center justify-between pointer-events-none px-0.5"
+            className="relative flex-1 min-h-0 flex items-end justify-between pointer-events-none px-0.5 pb-2"
           >
-            <button
-              type="button"
-              data-testid="prev-runner-btn"
-              aria-label="Previous Character"
-              onClick={() => stepCharacter(-1)}
-              className="pointer-events-auto w-10 h-10 rounded-full bg-[#261409]/85 hover:bg-[#3a1d0d] border border-[#f59e0b]/70 flex items-center justify-center text-[#fde047] shadow-lg cursor-pointer"
+            {/* Floating Outfit Name Projected Above Character Head */}
+            <div
+              ref={floatingNameRef}
+              data-testid={`outfit-floating-name-${char.id}`}
+              aria-live="polite"
+              className="pointer-events-none absolute left-0 top-0 z-10 inline-flex items-center gap-1.5 px-3 py-1 rounded-xl bg-[#261409]/92 border border-[#f59e0b]/90 shadow-[0_6px_18px_rgba(0,0,0,0.45)] text-[#fde047] font-extrabold text-xs tracking-wide whitespace-nowrap will-change-transform"
             >
-              <ChevronLeft className="w-5 h-5" />
-            </button>
+              <span>{previewOutfit.name}</span>
+              {!previewOutfitOwned && (
+                <Lock className="w-3 h-3 text-[#fbbf24] shrink-0" />
+              )}
+              {unlocked && previewOutfit.id === equippedOutfitId && (
+                <CheckCircle2 className="w-3 h-3 text-[#4ade80] shrink-0" />
+              )}
+            </div>
 
-            <button
-              type="button"
-              data-testid="next-runner-btn"
-              aria-label="Next Character"
-              onClick={() => stepCharacter(1)}
-              className="pointer-events-auto w-10 h-10 rounded-full bg-[#261409]/85 hover:bg-[#3a1d0d] border border-[#f59e0b]/70 flex items-center justify-center text-[#fde047] shadow-lg cursor-pointer"
+            {/* Compact Vertical Outfit Icon Rail (Right Flank, Clear of Carousel Arrows) */}
+            <div
+              dir="ltr"
+              role="group"
+              aria-label={t.outfitsLabel}
+              data-testid={`outfit-vertical-rail-${char.id}`}
+              className="pointer-events-auto absolute right-0.5 top-[calc(50%-24px)] -translate-y-1/2 z-10 flex flex-col items-center gap-3"
             >
-              <ChevronRight className="w-5 h-5" />
-            </button>
+              {charOutfits.map((outfit) => {
+                const isPreview = outfit.id === previewOutfit.id;
+                const isOwned = isOutfitUnlocked(profile, char.id, outfit.id);
+                const isEquipped = unlocked && outfit.id === equippedOutfitId;
+
+                return (
+                  <button
+                    key={outfit.id}
+                    type="button"
+                    data-testid={`outfit-pill-${char.id}-${outfit.id}`}
+                    aria-label={outfit.name}
+                    title={outfit.name}
+                    aria-pressed={isPreview}
+                    onClick={() => {
+                      audioManager.playMenuClick();
+                      setPreviewOutfitId(outfit.id);
+                    }}
+                    className={`relative w-12 h-12 rounded-2xl p-1.5 border-2 transition-all flex items-center justify-center cursor-pointer active:scale-95 ${
+                      isPreview
+                        ? 'bg-[#3a1d0e]/95 border-[#facc15] ring-2 ring-[#facc15]/45 shadow-[0_0_14px_rgba(250,204,21,0.35)] scale-105'
+                        : 'bg-[#1a0d05]/92 border-[#78350f]/85 hover:border-[#d97706] shadow-md'
+                    }`}
+                  >
+                    <OutfitSwatchIcon
+                      outfit={outfit}
+                      className="w-8 h-8 rounded-xl shrink-0 border border-[#78350f]/75"
+                    />
+
+                    {/* Subtle Corner Status Badge */}
+                    {isEquipped ? (
+                      <span
+                        aria-hidden="true"
+                        className="absolute -top-1.5 -right-1.5 w-4 h-4 rounded-full bg-[#facc15] border border-[#231208] flex items-center justify-center shadow"
+                      >
+                        <CheckCircle2 className="w-2.5 h-2.5 text-[#231208]" />
+                      </span>
+                    ) : !isOwned ? (
+                      <span
+                        aria-hidden="true"
+                        className="absolute -top-1.5 -right-1.5 w-4 h-4 rounded-full bg-[#261409] border border-[#f59e0b]/80 flex items-center justify-center shadow"
+                      >
+                        <Lock className="w-2.5 h-2.5 text-[#fde68a]" />
+                      </span>
+                    ) : (
+                      <span
+                        aria-hidden="true"
+                        className="absolute -top-1 -right-1 w-2.5 h-2.5 rounded-full bg-[#22c55e] border border-[#14532d] shadow"
+                      />
+                    )}
+
+                    {/* Micro Rekebot Cost Tag When Locked */}
+                    {!isOwned && (
+                      <span
+                        aria-hidden="true"
+                        className="absolute -bottom-1.5 left-1/2 -translate-x-1/2 px-1.5 py-0.5 rounded-full bg-[#1a0d05] border border-[#f59e0b]/80 inline-flex items-center gap-0.5 text-[9px] font-extrabold text-[#fbbf24] leading-none tabular-nums shadow"
+                      >
+                        <RekebotSvgIcon className="w-2.5 h-2.5 shrink-0" />
+                        <span>{outfit.costRekebots}</span>
+                      </span>
+                    )}
+                  </button>
+                );
+              })}
+            </div>
+
+            {/* Lower-Left & Lower-Right Carousel Arrows */}
+            <div dir="ltr" className="w-full flex items-center justify-between">
+              <button
+                type="button"
+                data-testid="prev-runner-btn"
+                aria-label="Previous Character"
+                onClick={() => stepCharacter(-1)}
+                className="pointer-events-auto w-10 h-10 rounded-full bg-[#261409]/85 hover:bg-[#3a1d0d] border border-[#f59e0b]/70 flex items-center justify-center text-[#fde047] shadow-lg cursor-pointer"
+              >
+                <ChevronLeft className="w-5 h-5" />
+              </button>
+
+              <button
+                type="button"
+                data-testid="next-runner-btn"
+                aria-label="Next Character"
+                onClick={() => stepCharacter(1)}
+                className="pointer-events-auto w-10 h-10 rounded-full bg-[#261409]/85 hover:bg-[#3a1d0d] border border-[#f59e0b]/70 flex items-center justify-center text-[#fde047] shadow-lg cursor-pointer"
+              >
+                <ChevronRight className="w-5 h-5" />
+              </button>
+            </div>
           </div>
 
           {/* Bottom Runner Selector Card */}
           <div
             dir={languageMeta.dir}
-            className="rounded-2xl bg-[#261409]/95 border-2 border-[#f59e0b] p-3.5 shadow-2xl space-y-2.5 shrink-0"
+            className="rounded-2xl bg-[#261409]/95 border-2 border-[#f59e0b] p-3.5 shadow-2xl space-y-2 shrink-0"
           >
             <div className="flex items-center justify-between gap-2">
               <div className="flex items-center gap-1.5">
@@ -2462,31 +2688,10 @@ export function MeModal({
               className="flex items-center justify-between gap-3"
             >
               <div className="flex items-center gap-2.5 min-w-0">
-                <svg
-                  viewBox="0 0 28 28"
-                  aria-hidden="true"
+                <OutfitSwatchIcon
+                  outfit={previewOutfit}
                   className="w-10 h-10 rounded-xl shrink-0 border border-[#78350f]"
-                >
-                  {previewOutfit.accessories.includes('tibeb_streetwear') ? (
-                    <>
-                      <rect width="28" height="28" rx="6" fill="#18171c" />
-                      <rect x="3" y="8" width="12" height="3.2" fill="#d4ad54" />
-                      <rect x="4" y="8.8" width="10" height="1.6" fill="#8c1d23" />
-                      <rect x="15.5" y="2" width="4" height="19" fill="#d4ad54" />
-                      <rect x="16.5" y="3" width="2" height="17" fill="#3d4d2a" />
-                      <rect x="2" y="18.5" width="24" height="3" fill="#d4ad54" />
-                      <rect x="2" y="19.3" width="24" height="1.4" fill="#8c1d23" />
-                      <rect x="1.5" y="22" width="2.8" height="6" fill="#d4ad54" />
-                      <rect x="23.7" y="22" width="2.8" height="6" fill="#d4ad54" />
-                    </>
-                  ) : (
-                    <>
-                      <rect width="28" height="28" rx="6" fill={toHexColor(previewOutfit.shirtColor)} />
-                      <rect x="0" y="18" width="28" height="10" fill={toHexColor(previewOutfit.pantsColor)} />
-                      <rect x="0" y="13" width="28" height="5" fill={toHexColor(previewOutfit.accentColor)} />
-                    </>
-                  )}
-                </svg>
+                />
 
                 <div className="min-w-0">
                   <div className="flex items-center gap-1.5">
@@ -2504,28 +2709,7 @@ export function MeModal({
                 </div>
               </div>
 
-              {selected ? (
-                <span
-                  data-testid={`runner-status-${char.id}`}
-                  className="px-3.5 py-2 rounded-xl bg-[#f59e0b] text-[#231208] text-xs font-extrabold shrink-0"
-                >
-                  {t.active}
-                </span>
-              ) : unlocked ? (
-                <button
-                  type="button"
-                  data-testid={`select-runner-${char.id}`}
-                  onClick={() => {
-                    clearPromptTimer();
-                    setPurchasePrompt(null);
-                    setPromptClosing(false);
-                    onSelectRunner(char.id);
-                  }}
-                  className="px-3.5 py-2 rounded-xl bg-[#381d0e] hover:bg-[#4a2612] border border-[#d97706]/80 text-xs font-bold text-[#fef3c7] shrink-0 cursor-pointer"
-                >
-                  {t.select}
-                </button>
-              ) : (
+              {!unlocked ? (
                 <button
                   type="button"
                   data-testid={`unlock-runner-${char.id}`}
@@ -2557,174 +2741,85 @@ export function MeModal({
                   <Lock className="w-3 h-3" />
                   <span>{char.costSini} {t.sini}</span>
                 </button>
+              ) : previewOutfit.id !== equippedOutfitId ? (
+                previewOutfitOwned ? (
+                  <button
+                    type="button"
+                    data-testid={`outfit-equip-${char.id}-${previewOutfit.id}`}
+                    onClick={() => {
+                      audioManager.playMenuClick();
+                      onEquipOutfit(char.id, previewOutfit.id);
+                    }}
+                    className="px-3.5 py-2 rounded-xl bg-[#381d0e] hover:bg-[#4a2612] border border-[#f59e0b] text-xs font-extrabold text-[#fde047] shrink-0 cursor-pointer active:scale-95 transition-all"
+                  >
+                    {t.equip}
+                  </button>
+                ) : (
+                  <button
+                    type="button"
+                    data-testid={`outfit-unlock-${char.id}-${previewOutfit.id}`}
+                    disabled={!canAffordOutfit}
+                    onClick={() => {
+                      audioManager.playMenuClick();
+                      onUnlockOutfit(char.id, previewOutfit.id);
+                    }}
+                    className={`px-3.5 py-2 rounded-xl text-xs font-extrabold inline-flex items-center gap-1.5 shrink-0 transition-all tabular-nums ${
+                      canAffordOutfit
+                        ? 'bg-[#15803d] hover:bg-[#16a34a] border border-[#4ade80]/60 text-white shadow-md cursor-pointer active:scale-95'
+                        : 'bg-[#292524] border border-[#78350f]/60 text-[#a8a29e] opacity-75 cursor-not-allowed'
+                    }`}
+                  >
+                    <Lock className="w-3 h-3 shrink-0" />
+                    <span>{t.unlockOutfit}</span>
+                    <RekebotSvgIcon className="w-3.5 h-3.5 shrink-0" />
+                    <span>{previewOutfit.costRekebots}</span>
+                  </button>
+                )
+              ) : selected ? (
+                <span
+                  data-testid={`runner-status-${char.id}`}
+                  className="px-3.5 py-2 rounded-xl bg-[#f59e0b] text-[#231208] text-xs font-extrabold shrink-0"
+                >
+                  {t.active}
+                </span>
+              ) : (
+                <button
+                  type="button"
+                  data-testid={`select-runner-${char.id}`}
+                  onClick={() => {
+                    clearPromptTimer();
+                    setPurchasePrompt(null);
+                    setPromptClosing(false);
+                    onSelectRunner(char.id);
+                  }}
+                  className="px-3.5 py-2 rounded-xl bg-[#381d0e] hover:bg-[#4a2612] border border-[#d97706]/80 text-xs font-bold text-[#fef3c7] shrink-0 cursor-pointer"
+                >
+                  {t.select}
+                </button>
               )}
             </div>
 
-            {/* Outfits Row */}
-            <div
-              data-testid={`outfit-selector-${char.id}`}
-              className="pt-2 border-t border-[#78350f]/60 space-y-2"
-            >
-              <div className="flex items-center justify-between gap-2 text-[11px]">
-                <span className="font-bold text-[#fde68a]/75">{t.outfitsLabel}</span>
-                <span
-                  data-testid={`outfit-active-label-${char.id}`}
-                  className="font-extrabold text-[#fde047] truncate"
-                >
-                  {previewOutfit.name}
-                </span>
+            {!unlocked && previewOutfit.id !== 'default' && (
+              <div
+                data-testid={`outfit-locked-char-${char.id}`}
+                className="flex items-center gap-1.5 pt-1 text-[11px] font-semibold text-[#fde68a]/80"
+              >
+                <Lock className="w-3 h-3 text-[#fbbf24] shrink-0" />
+                <span>{formatText(t.unlockCharacterFirst, { name: char.name })}</span>
               </div>
+            )}
 
-              <div className="grid grid-cols-3 gap-1.5">
-                {charOutfits.map((outfit) => {
-                  const isPreview = outfit.id === previewOutfit.id;
-                  const isOwned = isOutfitUnlocked(profile, char.id, outfit.id);
-                  const isEquipped = unlocked && outfit.id === equippedOutfitId;
-
-                  return (
-                    <button
-                      key={outfit.id}
-                      type="button"
-                      data-testid={`outfit-pill-${char.id}-${outfit.id}`}
-                      aria-pressed={isPreview}
-                      onClick={() => {
-                        audioManager.playMenuClick();
-                        setPreviewOutfitId(outfit.id);
-                      }}
-                      className={`px-2 py-1.5 rounded-xl border text-left transition-all flex items-center gap-1.5 min-w-0 cursor-pointer active:scale-95 ${
-                        isPreview
-                          ? 'bg-[#3a1d0e] border-[#facc15] ring-1 ring-[#facc15]/50 shadow-sm'
-                          : 'bg-[#1a0d05]/95 border-[#78350f]/75 hover:border-[#d97706]'
-                      }`}
-                    >
-                      <svg
-                        viewBox="0 0 20 20"
-                        aria-hidden="true"
-                        className="w-5 h-5 rounded-md shrink-0 border border-[#78350f]/80"
-                      >
-                        {outfit.accessories.includes('tibeb_streetwear') ? (
-                          <>
-                            <rect width="20" height="20" rx="4" fill="#18171c" />
-                            <rect x="2" y="5.5" width="9" height="2.4" fill="#d4ad54" />
-                            <rect x="3" y="6.2" width="7" height="1" fill="#8c1d23" />
-                            <rect x="11.2" y="1.5" width="2.8" height="13.5" fill="#d4ad54" />
-                            <rect x="12" y="2" width="1.2" height="12.5" fill="#3d4d2a" />
-                            <rect x="1.5" y="13" width="17" height="2.2" fill="#d4ad54" />
-                            <rect x="1.5" y="13.6" width="17" height="1" fill="#8c1d23" />
-                            <rect x="1.2" y="15.6" width="2" height="4.4" fill="#d4ad54" />
-                            <rect x="16.8" y="15.6" width="2" height="4.4" fill="#d4ad54" />
-                          </>
-                        ) : (
-                          <>
-                            <rect width="20" height="20" rx="4" fill={toHexColor(outfit.shirtColor)} />
-                            <rect x="0" y="13" width="20" height="7" fill={toHexColor(outfit.pantsColor)} />
-                            <polygon points="0,12 20,7 20,11 0,16" fill={toHexColor(outfit.accentColor)} />
-                            {outfit.accessories.length > 0 && (
-                              <circle cx="15" cy="5" r="2.2" fill={toHexColor(outfit.accessoryColor)} />
-                            )}
-                          </>
-                        )}
-                      </svg>
-
-                      <div className="min-w-0 flex-1">
-                        <div className="text-[10px] font-bold text-[#fff8eb] truncate leading-tight">
-                          {outfit.name}
-                        </div>
-                        <div className="flex items-center gap-1 text-[9px] font-extrabold tabular-nums leading-none mt-0.5">
-                          {isEquipped ? (
-                            <span className="text-[#facc15] inline-flex items-center gap-0.5">
-                              <CheckCircle2 className="w-2.5 h-2.5 shrink-0" />
-                              <span>{t.equipped}</span>
-                            </span>
-                          ) : isOwned ? (
-                            <span className="text-[#4ade80] truncate">{t.equip}</span>
-                          ) : (
-                            <span className="text-[#fbbf24] inline-flex items-center gap-0.5">
-                              <RekebotSvgIcon className="w-2.5 h-2.5 shrink-0" />
-                              <span>{outfit.costRekebots}</span>
-                            </span>
-                          )}
-                        </div>
-                      </div>
-                    </button>
-                  );
+            {unlocked && previewOutfit.id !== equippedOutfitId && !previewOutfitOwned && !canAffordOutfit && (
+              <div
+                data-testid={`outfit-insufficient-${char.id}-${previewOutfit.id}`}
+                className="pt-1 text-[11px] font-semibold text-[#fbbf24]/90"
+              >
+                {formatText(t.needMoreCurrency, {
+                  count: missingRekebots,
+                  currency: missingRekebots === 1 ? t.rekebot : t.rekebots,
                 })}
               </div>
-
-              {/* Outfit Action Bar */}
-              <div className="flex items-center justify-between gap-2 min-h-[32px]">
-                {!unlocked ? (
-                  <div
-                    data-testid={`outfit-locked-char-${char.id}`}
-                    className="w-full flex items-center justify-center gap-1.5 px-3 py-1.5 rounded-xl bg-[#1a0d05]/90 border border-[#78350f]/70 text-[11px] font-bold text-[#fde68a]/85"
-                  >
-                    <Lock className="w-3.5 h-3.5 text-[#fbbf24] shrink-0" />
-                    <span>{formatText(t.unlockCharacterFirst, { name: char.name })}</span>
-                  </div>
-                ) : previewOutfit.id === equippedOutfitId ? (
-                  <div className="w-full flex items-center justify-end">
-                    <span
-                      data-testid={`outfit-equipped-${char.id}-${previewOutfit.id}`}
-                      className="px-3 py-1.5 rounded-xl bg-[#f59e0b] text-[#231208] text-xs font-extrabold inline-flex items-center gap-1.5"
-                    >
-                      <CheckCircle2 className="w-3.5 h-3.5 shrink-0" />
-                      <span>{t.equipped}</span>
-                    </span>
-                  </div>
-                ) : previewOutfitOwned ? (
-                  <div className="w-full flex items-center justify-end">
-                    <button
-                      type="button"
-                      data-testid={`outfit-equip-${char.id}-${previewOutfit.id}`}
-                      onClick={() => {
-                        audioManager.playMenuClick();
-                        onEquipOutfit(char.id, previewOutfit.id);
-                      }}
-                      className="px-3.5 py-1.5 rounded-xl bg-[#381d0e] hover:bg-[#4a2612] border border-[#d97706]/85 text-xs font-bold text-[#fef3c7] cursor-pointer active:scale-95 transition-all"
-                    >
-                      {t.equip}
-                    </button>
-                  </div>
-                ) : (
-                  <div className="w-full flex items-center justify-between gap-2">
-                    <span
-                      data-testid={
-                        !canAffordOutfit
-                          ? `outfit-insufficient-${char.id}-${previewOutfit.id}`
-                          : undefined
-                      }
-                      className="text-[11px] font-semibold text-[#fbbf24]/90 truncate"
-                    >
-                      {!canAffordOutfit
-                        ? formatText(t.needMoreCurrency, {
-                            count: missingRekebots,
-                            currency: missingRekebots === 1 ? t.rekebot : t.rekebots,
-                          })
-                        : ''}
-                    </span>
-                    <button
-                      type="button"
-                      data-testid={`outfit-unlock-${char.id}-${previewOutfit.id}`}
-                      disabled={!canAffordOutfit}
-                      onClick={() => {
-                        audioManager.playMenuClick();
-                        onUnlockOutfit(char.id, previewOutfit.id);
-                      }}
-                      className={`px-3.5 py-1.5 rounded-xl text-xs font-extrabold inline-flex items-center gap-1.5 shrink-0 transition-all tabular-nums ${
-                        canAffordOutfit
-                          ? 'bg-[#15803d] hover:bg-[#16a34a] border border-[#4ade80]/60 text-white shadow-md cursor-pointer active:scale-95'
-                          : 'bg-[#292524] border border-[#78350f]/60 text-[#a8a29e] opacity-75 cursor-not-allowed'
-                      }`}
-                    >
-                      <Lock className="w-3 h-3 shrink-0" />
-                      <span>{t.unlockOutfit}</span>
-                      <RekebotSvgIcon className="w-3.5 h-3.5 shrink-0" />
-                      <span>{previewOutfit.costRekebots}</span>
-                    </button>
-                  </div>
-                )}
-              </div>
-            </div>
+            )}
           </div>
         </>
       )}
