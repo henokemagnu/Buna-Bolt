@@ -326,11 +326,8 @@ export function InfoModal({
             <section data-testid="info-section-7" className="bg-[#1a0d05] border border-[#78350f] rounded-2xl p-3.5">
               <SectionHeading number={7} title="Special Thanks" />
               <p>
-                Warm thanks to every playtester, early runner, and community creator across the{' '}
-                <strong className="text-[#fde68a]">
-                  Ethiopian Alternative People Community Network
-                </strong>{' '}
-                for feedback, cultural inspiration, and relentless high-score hunting.
+                Heartfelt thanks to our early testers, early players, community, advisors, and
+                improvisors for their feedback, guidance, and creative energy.
               </p>
             </section>
 
