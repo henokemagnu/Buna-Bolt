@@ -167,7 +167,7 @@ const INITIAL_STATS: RunStats = {
 
 const MISSION_TOAST_DURATION_MS = 3000;
 const MISSION_TOAST_GAP_MS = 140;
-const MILESTONE_TOAST_DURATION_MS = 2400;
+const MILESTONE_TOAST_DURATION_MS = 1900;
 
 interface MissionRunTrack {
   lockedSetNumber: number;
@@ -230,8 +230,6 @@ function BunaBoltApp() {
   const toastStartedAtRef = useRef<number>(0);
   const missionGapTimerRef = useRef<number | null>(null);
   const [activeMilestoneToast, setActiveMilestoneToast] = useState<MilestoneToastItem | null>(null);
-  const milestoneRemainingMsRef = useRef<number>(MILESTONE_TOAST_DURATION_MS);
-  const milestoneStartedAtRef = useRef<number>(0);
   const [leaderboardEntries, setLeaderboardEntries] = useState<LeaderboardEntry[]>(() =>
     loadCachedLeaderboard(),
   );
@@ -536,8 +534,6 @@ function BunaBoltApp() {
   }, []);
 
   const clearMilestoneToastState = useCallback(() => {
-    milestoneRemainingMsRef.current = MILESTONE_TOAST_DURATION_MS;
-    milestoneStartedAtRef.current = 0;
     setActiveMilestoneToast(null);
   }, []);
 
@@ -656,20 +652,19 @@ function BunaBoltApp() {
     }
   }, [gameState, activeMissionToast, showNextMissionToast]);
 
-  // Pause-safe 2.4-second milestone badge timer
+  // 1.9-second milestone box timer; hides immediately if game leaves 'playing' (Pause, Collision, SaveMe, GameOver, Menu)
   useEffect(() => {
-    if (!activeMilestoneToast || gameState !== 'playing') return;
-    const waitMs = Math.max(0, milestoneRemainingMsRef.current);
-    milestoneStartedAtRef.current = Date.now();
-    const timer = window.setTimeout(() => {
-      milestoneRemainingMsRef.current = 0;
+    if (!activeMilestoneToast) return;
+    if (gameState !== 'playing') {
       setActiveMilestoneToast(null);
-    }, waitMs);
+      return;
+    }
+    const timer = window.setTimeout(() => {
+      setActiveMilestoneToast(null);
+    }, MILESTONE_TOAST_DURATION_MS);
 
     return () => {
       window.clearTimeout(timer);
-      const elapsed = Date.now() - milestoneStartedAtRef.current;
-      milestoneRemainingMsRef.current = Math.max(0, waitMs - elapsed);
     };
   }, [activeMilestoneToast, gameState]);
 
@@ -769,6 +764,9 @@ function BunaBoltApp() {
         },
         onStateChange: (next) => {
           gameStateRef.current = next;
+          if (next !== 'playing') {
+            setActiveMilestoneToast(null);
+          }
           if (next === 'saveme' || next === 'title' || next === 'playing' || next === 'resuming') {
             saveMeLockRef.current = false;
           }
@@ -794,12 +792,10 @@ function BunaBoltApp() {
           setLaunchProgress(progress);
         },
         onDistanceMilestone: (event) => {
-          milestoneRemainingMsRef.current = MILESTONE_TOAST_DURATION_MS;
-          milestoneStartedAtRef.current = Date.now();
+          if (gameStateRef.current !== 'playing') return;
           setActiveMilestoneToast({
             tier: event.tier,
             distanceMeters: event.distanceMeters,
-            speedBonusPct: Math.max(1, Math.round((event.speedMultiplier - 1) * 100)),
           });
         },
         onRunEnded: handleRunEnded,

@@ -121,7 +121,7 @@
     animation: missionBannerFade 3000ms linear forwards;
   }
   .animate-milestone-banner {
-    animation: missionBannerFade 2400ms linear forwards;
+    animation: milestoneBannerFade 1900ms linear forwards;
   }
   .animate-sini-counter-punch {
     animation: none;
@@ -189,8 +189,42 @@
   animation: missionBannerLifecycle 3000ms cubic-bezier(0.16, 1, 0.3, 1) forwards;
 }
 
+@keyframes milestoneBannerLifecycle {
+  0% {
+    opacity: 0;
+    transform: translateY(-8px) scale(0.92);
+  }
+  9.5% {
+    opacity: 1;
+    transform: translateY(0) scale(1);
+  }
+  88% {
+    opacity: 1;
+    transform: translateY(0) scale(1);
+  }
+  100% {
+    opacity: 0;
+    transform: translateY(-4px) scale(0.97);
+  }
+}
+
+@keyframes milestoneBannerFade {
+  0% {
+    opacity: 0;
+  }
+  8% {
+    opacity: 1;
+  }
+  88% {
+    opacity: 1;
+  }
+  100% {
+    opacity: 0;
+  }
+}
+
 .animate-milestone-banner {
-  animation: missionBannerLifecycle 2400ms cubic-bezier(0.16, 1, 0.3, 1) forwards;
+  animation: milestoneBannerLifecycle 1900ms cubic-bezier(0.16, 1, 0.3, 1) forwards;
 }
 
 @keyframes siniCounterPunch {

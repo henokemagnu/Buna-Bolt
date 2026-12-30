@@ -80,15 +80,14 @@ import {
   createInitialPowerUpStack,
   createInitialRunnerPhysics,
   DEFAULT_PLAYER_UPGRADES,
-  DISTANCE_MILESTONE_METERS,
   DODGE_DURATION,
   DODGE_SETTLE_DURATION,
   doesRunnerCollideWithObstacle,
+  evaluateDistanceMilestoneCrossing,
   evaluateSiniFlightBezier,
   evaluateSiniPopScale,
   generateTrackPattern,
   getBaseSpeedForDistance,
-  getDistanceMilestoneTier,
   getObstacleDensityMultiplier,
   getObstacleSpacingForSpeed,
   getPowerUpDuration,
@@ -3012,15 +3011,18 @@ export function mountBunaWorld(
         const speed = speedState.effectiveSpeed;
         const moveDist = speed * dt;
         distanceMeters += moveDist;
-        const nextMilestoneTier = getDistanceMilestoneTier(distanceMeters);
-        if (nextMilestoneTier > lastMilestoneTier) {
-          lastMilestoneTier = nextMilestoneTier;
+        const milestoneCheck = evaluateDistanceMilestoneCrossing(distanceMeters, lastMilestoneTier);
+        if (milestoneCheck.crossedMilestone) {
+          lastMilestoneTier = milestoneCheck.nextLastShownMilestone;
           audioManager.playDistanceMilestone();
           callbacks.onDistanceMilestone?.({
-            tier: nextMilestoneTier,
-            distanceMeters: nextMilestoneTier * DISTANCE_MILESTONE_METERS,
+            tier: milestoneCheck.crossedMilestone.tier,
+            distanceMeters: milestoneCheck.crossedMilestone.distanceMeters,
             baseSpeed: getBaseSpeedForDistance(distanceMeters),
-            speedMultiplier: Math.pow(MILESTONE_SPEED_STEP_MULTIPLIER, nextMilestoneTier),
+            speedMultiplier: Math.pow(
+              MILESTONE_SPEED_STEP_MULTIPLIER,
+              milestoneCheck.crossedMilestone.tier,
+            ),
             obstacleDensityMultiplier: getObstacleDensityMultiplier(distanceMeters),
           });
           callbacks.onHudUpdate(buildSnapshot());

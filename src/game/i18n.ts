@@ -57,7 +57,6 @@ export interface Translations {
   powerUpMagnet: string;
   powerUpNitro: string;
   powerUpShield: string;
-  milestoneSpeedUp: string;
 
   // Pause
   paused: string;
@@ -288,7 +287,6 @@ export const TRANSLATIONS: Record<LanguageCode, Translations> = {
     powerUpMagnet: 'Magnet Tena Adam',
     powerUpNitro: 'Jebena Nitro',
     powerUpShield: 'Sefed (ሰፌድ)',
-    milestoneSpeedUp: 'Speed +{pct}%',
     paused: 'PAUSED',
     pausedSub: 'Your buna stays hot while we wait.',
     resumeRun: 'Resume Run',
@@ -496,7 +494,6 @@ export const TRANSLATIONS: Record<LanguageCode, Translations> = {
     powerUpMagnet: 'ማግኔት ጤና አዳም',
     powerUpNitro: 'ጀበና ናይትሮ',
     powerUpShield: 'ሰፌድ',
-    milestoneSpeedUp: 'ፍጥነት +{pct}%',
     paused: 'ቆሟል',
     pausedSub: 'ቡናህ ትኩስ ሆኖ እየጠበቀህ ነው።',
     resumeRun: 'ሩጫውን ቀጥል',
@@ -704,7 +701,6 @@ export const TRANSLATIONS: Record<LanguageCode, Translations> = {
     powerUpMagnet: 'Imán Tena Adam',
     powerUpNitro: 'Nitro Jebena',
     powerUpShield: 'Sefed (ሰፌድ)',
-    milestoneSpeedUp: 'Velocidad +{pct}%',
     paused: 'PAUSA',
     pausedSub: 'Tu buna sigue caliente mientras esperamos.',
     resumeRun: 'Continuar',
@@ -912,7 +908,6 @@ export const TRANSLATIONS: Record<LanguageCode, Translations> = {
     powerUpMagnet: 'Aimant Tena Adam',
     powerUpNitro: 'Nitro Jebena',
     powerUpShield: 'Sefed (ሰፌድ)',
-    milestoneSpeedUp: 'Vitesse +{pct}%',
     paused: 'PAUSE',
     pausedSub: 'Votre buna reste chaud pendant qu’on vous attend.',
     resumeRun: 'Reprendre',
@@ -1120,7 +1115,6 @@ export const TRANSLATIONS: Record<LanguageCode, Translations> = {
     powerUpMagnet: 'Magnet Tena Adam',
     powerUpNitro: 'Jebena-Nitro',
     powerUpShield: 'Sefed (ሰፌድ)',
-    milestoneSpeedUp: 'Tempo +{pct}%',
     paused: 'PAUSE',
     pausedSub: 'Dein Buna bleibt heiß, während wir warten.',
     resumeRun: 'Weiterlaufen',
@@ -1328,7 +1322,6 @@ export const TRANSLATIONS: Record<LanguageCode, Translations> = {
     powerUpMagnet: 'Магнит Тена Адам',
     powerUpNitro: 'Джебена-Нитро',
     powerUpShield: 'Сефед (ሰፌድ)',
-    milestoneSpeedUp: 'Скорость +{pct}%',
     paused: 'ПАУЗА',
     pausedSub: 'Ваш кофе буна остаётся горячим, пока мы ждём.',
     resumeRun: 'Продолжить',
@@ -1536,7 +1529,6 @@ export const TRANSLATIONS: Record<LanguageCode, Translations> = {
     powerUpMagnet: 'Tena Adam 磁铁',
     powerUpNitro: '咖啡壶氮气',
     powerUpShield: '塞费德 (ሰፌድ)',
-    milestoneSpeedUp: '速度 +{pct}%',
     paused: '已暂停',
     pausedSub: '我们等你的时候，布纳咖啡一直热着。',
     resumeRun: '继续奔跑',
@@ -1744,7 +1736,6 @@ export const TRANSLATIONS: Record<LanguageCode, Translations> = {
     powerUpMagnet: 'مغناطيس تينا أدام',
     powerUpNitro: 'نيترو الجبنة',
     powerUpShield: 'سيفيد (ሰፌድ)',
-    milestoneSpeedUp: 'السرعة +{pct}%',
     paused: 'متوقف',
     pausedSub: 'قهوتك البونا تبقى ساخنة بينما ننتظر.',
     resumeRun: 'متابعة الركض',

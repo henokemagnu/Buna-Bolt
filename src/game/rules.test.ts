@@ -23,6 +23,7 @@ import {
   DODGE_DURATION,
   DODGE_SETTLE_DURATION,
   doesRunnerCollideWithObstacle,
+  evaluateDistanceMilestoneCrossing,
   evaluateSiniFlightBezier,
   evaluateSiniPopScale,
   FLIRTY_EMOTES,
@@ -1878,14 +1879,33 @@ test('1000m milestones escalate obstacle appearance by +1% per milestone while p
   const obs10k = countObstaclesAtDistance(10000);
   assert.ok(obs5k > obs0, `Expected 5000m obstacles (${obs5k}) > 0m (${obs0})`);
   assert.ok(obs10k > obs5k, `Expected 10000m obstacles (${obs10k}) > 5000m (${obs5k})`);
-
-  // All 8 locales define milestoneSpeedUp containing {pct}
-  for (const opt of LANGUAGE_OPTIONS) {
-    const label = TRANSLATIONS[opt.code].milestoneSpeedUp;
-    assert.ok(
-      label.includes('{pct}'),
-      `Expected {pct} placeholder in milestoneSpeedUp for ${opt.code}, got "${label}"`,
-    );
-  }
 });
+
+test('evaluateDistanceMilestoneCrossing triggers once per 1000m and coalesces multi-tier jumps', () => {
+  // Below 1000m does not trigger
+  const r0 = evaluateDistanceMilestoneCrossing(999.9, 0);
+  assert.equal(r0.nextLastShownMilestone, 0);
+  assert.equal(r0.crossedMilestone, null);
+
+  // Crossing 1000m triggers 1000m once
+  const r1 = evaluateDistanceMilestoneCrossing(1002, 0);
+  assert.equal(r1.nextLastShownMilestone, 1);
+  assert.deepEqual(r1.crossedMilestone, { tier: 1, distanceMeters: 1000 });
+
+  // Staying inside 1000-1999m never re-triggers
+  const r1Repeat = evaluateDistanceMilestoneCrossing(1850, r1.nextLastShownMilestone);
+  assert.equal(r1Repeat.nextLastShownMilestone, 1);
+  assert.equal(r1Repeat.crossedMilestone, null);
+
+  // Frame drop / Jebena Nitro jumping 1850m -> 4120m emits only the highest reached milestone (4000m)
+  const rJump = evaluateDistanceMilestoneCrossing(4120, r1Repeat.nextLastShownMilestone);
+  assert.equal(rJump.nextLastShownMilestone, 4);
+  assert.deepEqual(rJump.crossedMilestone, { tier: 4, distanceMeters: 4000 });
+
+  // Subsequent frame inside tier 4 stays quiet
+  const r4Quiet = evaluateDistanceMilestoneCrossing(4500, rJump.nextLastShownMilestone);
+  assert.equal(r4Quiet.nextLastShownMilestone, 4);
+  assert.equal(r4Quiet.crossedMilestone, null);
+});
+
 

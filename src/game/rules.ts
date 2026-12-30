@@ -406,6 +406,42 @@ export function getDistanceMilestoneTier(distanceMeters: number): number {
   return Math.floor(safeDist / DISTANCE_MILESTONE_METERS);
 }
 
+export interface MilestoneCrossingResult {
+  nextLastShownMilestone: number;
+  crossedMilestone: {
+    tier: number;
+    distanceMeters: number;
+  } | null;
+}
+
+/**
+ * Evaluates monotonic 1000m milestone crossings.
+ * If Jebena Nitro or a frame drop crosses multiple 1000m thresholds in one tick,
+ * collapses cleanly to the single highest reached milestone without duplicate popups.
+ */
+export function evaluateDistanceMilestoneCrossing(
+  distanceMeters: number,
+  lastShownMilestone: number,
+): MilestoneCrossingResult {
+  const currentTier = getDistanceMilestoneTier(distanceMeters);
+  const safeLast = Number.isFinite(lastShownMilestone)
+    ? Math.max(0, Math.floor(lastShownMilestone))
+    : 0;
+  if (currentTier > safeLast) {
+    return {
+      nextLastShownMilestone: currentTier,
+      crossedMilestone: {
+        tier: currentTier,
+        distanceMeters: currentTier * DISTANCE_MILESTONE_METERS,
+      },
+    };
+  }
+  return {
+    nextLastShownMilestone: safeLast,
+    crossedMilestone: null,
+  };
+}
+
 /**
  * Distance-based base running speed (excluding Jebena Nitro):
  * Compound +5% per 1000m milestone -> initialBaseSpeed * Math.pow(1.05, milestoneTier).

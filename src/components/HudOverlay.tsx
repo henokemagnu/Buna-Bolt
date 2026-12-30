@@ -1,6 +1,5 @@
 import React from 'react';
-import { CheckCircle2, Pause, Zap } from 'lucide-react';
-import { formatText } from '../game/i18n';
+import { CheckCircle2, Flag, Pause } from 'lucide-react';
 import { buildHudDrainBars, MAX_ACTIVE_POWERUPS } from '../game/rules';
 import type { ActivePowerUpSlot, PowerUpType, RunStats } from '../game/types';
 import { AgelgelSvgIcon, PowerUpSvgIcon, SiniSvgIcon } from './BunaIcons';
@@ -14,7 +13,6 @@ export interface MissionToastItem {
 export interface MilestoneToastItem {
   tier: number;
   distanceMeters: number;
-  speedBonusPct: number;
 }
 
 interface HudOverlayProps {
@@ -214,15 +212,11 @@ export function HudOverlay({
               data-testid="milestone-banner"
               role="status"
               aria-live="polite"
-              style={isPaused ? { animationPlayState: 'paused' } : undefined}
-              className="animate-milestone-banner flex items-center gap-1.5 rounded-xl bg-[#231208]/92 border border-[#f59e0b]/80 px-2.5 py-1 shadow-[0_6px_18px_rgba(0,0,0,0.45)]"
+              className="animate-milestone-banner flex items-center gap-1.5 rounded-xl bg-[#231208]/92 border border-[#f59e0b]/80 px-3 py-1 shadow-[0_6px_18px_rgba(0,0,0,0.45)]"
             >
-              <Zap className="w-3.5 h-3.5 text-[#fbbf24] shrink-0" />
-              <span className="text-xs font-extrabold tabular-nums text-[#fef08a] leading-none">
-                {milestoneToast.distanceMeters.toLocaleString()}m
-              </span>
-              <span className="text-[11px] font-bold text-[#fff8eb]/90 leading-none">
-                · {formatText(t.milestoneSpeedUp, { pct: milestoneToast.speedBonusPct })}
+              <Flag className="w-3.5 h-3.5 text-[#fbbf24] shrink-0" aria-hidden="true" />
+              <span className="text-xs font-extrabold tabular-nums text-[#fef08a] leading-none whitespace-nowrap">
+                {milestoneToast.distanceMeters}m
               </span>
             </div>
           </div>
