@@ -94,7 +94,11 @@ import {
 } from './services/progression';
 import { SiniSvgIcon } from './components/BunaIcons';
 import { ErrorBoundary } from './components/ErrorBoundary';
-import { HudOverlay, type MissionToastItem } from './components/HudOverlay';
+import {
+  HudOverlay,
+  type MilestoneToastItem,
+  type MissionToastItem,
+} from './components/HudOverlay';
 import { LanguageProvider, useLanguage } from './components/LanguageContext';
 import { LoadingScreen } from './components/LoadingScreen';
 import { StudioIntro } from './components/StudioIntro';
@@ -158,10 +162,12 @@ const INITIAL_STATS: RunStats = {
   funnyQuip: null,
   revivesUsed: 0,
   rekebotsSpentInRun: 0,
+  milestoneTier: 0,
 };
 
 const MISSION_TOAST_DURATION_MS = 3000;
 const MISSION_TOAST_GAP_MS = 140;
+const MILESTONE_TOAST_DURATION_MS = 2400;
 
 interface MissionRunTrack {
   lockedSetNumber: number;
@@ -223,6 +229,9 @@ function BunaBoltApp() {
   const toastRemainingMsRef = useRef<number>(MISSION_TOAST_DURATION_MS);
   const toastStartedAtRef = useRef<number>(0);
   const missionGapTimerRef = useRef<number | null>(null);
+  const [activeMilestoneToast, setActiveMilestoneToast] = useState<MilestoneToastItem | null>(null);
+  const milestoneRemainingMsRef = useRef<number>(MILESTONE_TOAST_DURATION_MS);
+  const milestoneStartedAtRef = useRef<number>(0);
   const [leaderboardEntries, setLeaderboardEntries] = useState<LeaderboardEntry[]>(() =>
     loadCachedLeaderboard(),
   );
@@ -526,6 +535,12 @@ function BunaBoltApp() {
     setActiveMissionToast(null);
   }, []);
 
+  const clearMilestoneToastState = useCallback(() => {
+    milestoneRemainingMsRef.current = MILESTONE_TOAST_DURATION_MS;
+    milestoneStartedAtRef.current = 0;
+    setActiveMilestoneToast(null);
+  }, []);
+
   const initMissionRunTrack = useCallback((p: PlayerProfile) => {
     const activeSet = getActiveMissionSet(p.completedMissionIds);
     missionRunTrackRef.current = {
@@ -641,6 +656,23 @@ function BunaBoltApp() {
     }
   }, [gameState, activeMissionToast, showNextMissionToast]);
 
+  // Pause-safe 2.4-second milestone badge timer
+  useEffect(() => {
+    if (!activeMilestoneToast || gameState !== 'playing') return;
+    const waitMs = Math.max(0, milestoneRemainingMsRef.current);
+    milestoneStartedAtRef.current = Date.now();
+    const timer = window.setTimeout(() => {
+      milestoneRemainingMsRef.current = 0;
+      setActiveMilestoneToast(null);
+    }, waitMs);
+
+    return () => {
+      window.clearTimeout(timer);
+      const elapsed = Date.now() - milestoneStartedAtRef.current;
+      milestoneRemainingMsRef.current = Math.max(0, waitMs - elapsed);
+    };
+  }, [activeMilestoneToast, gameState]);
+
   const handleRunEnded = useCallback(async (endedStats: RunStats) => {
     const lockedSetNumber = missionRunTrackRef.current?.lockedSetNumber;
     const previousBest = profileRef.current.bestScore;
@@ -648,6 +680,7 @@ function BunaBoltApp() {
     const runId = generateRunId();
 
     clearMissionToastState();
+    clearMilestoneToastState();
     setFinalStats(endedStats);
     lastFinishedRunRef.current = { runId, stats: endedStats, isNewBest };
 
@@ -711,7 +744,7 @@ function BunaBoltApp() {
       console.error('Cloud sync failed:', err);
       setLeaderboardSyncStatus(isNewBest ? 'queued' : 'idle');
     }
-  }, [clearMissionToastState, reconcileAndRefreshLeaderboard]);
+  }, [clearMilestoneToastState, clearMissionToastState, reconcileAndRefreshLeaderboard]);
 
   // Mount Three.js WebGL world once
   useEffect(() => {
@@ -760,6 +793,15 @@ function BunaBoltApp() {
         onLaunchProgress: (progress) => {
           setLaunchProgress(progress);
         },
+        onDistanceMilestone: (event) => {
+          milestoneRemainingMsRef.current = MILESTONE_TOAST_DURATION_MS;
+          milestoneStartedAtRef.current = Date.now();
+          setActiveMilestoneToast({
+            tier: event.tier,
+            distanceMeters: event.distanceMeters,
+            speedBonusPct: Math.max(1, Math.round((event.speedMultiplier - 1) * 100)),
+          });
+        },
         onRunEnded: handleRunEnded,
       },
       !isAutostart,
@@ -778,15 +820,17 @@ function BunaBoltApp() {
 
     return () => {
       clearMissionToastState();
+      clearMilestoneToastState();
       controller.dispose();
       worldRef.current = null;
       setWorldReady(false);
     };
-  }, [handleRunEnded, checkLiveMissionCompletions, clearMissionToastState, initMissionRunTrack]);
+  }, [handleRunEnded, checkLiveMissionCompletions, clearMilestoneToastState, clearMissionToastState, initMissionRunTrack]);
 
   const handleStart = useCallback(() => {
     lockPortraitOrientation();
     clearMissionToastState();
+    clearMilestoneToastState();
     initMissionRunTrack(profileRef.current);
     resumeCountdownRef.current = null;
     setResumeCountdown(null);
@@ -803,7 +847,7 @@ function BunaBoltApp() {
       getMultiplierForCompletedMissions(profileRef.current.completedMissionIds),
     );
     worldRef.current?.startRun();
-  }, [clearMissionToastState, initMissionRunTrack]);
+  }, [clearMilestoneToastState, clearMissionToastState, initMissionRunTrack]);
 
   const handleLaunchFromLobby = useCallback(() => {
     // Ignore repeated RUN NOW clicks or stray inputs while transitioning or when a modal is open
@@ -812,6 +856,7 @@ function BunaBoltApp() {
     launchLockRef.current = true;
     lockPortraitOrientation();
     clearMissionToastState();
+    clearMilestoneToastState();
     initMissionRunTrack(profileRef.current);
     resumeCountdownRef.current = null;
     setResumeCountdown(null);
@@ -828,7 +873,7 @@ function BunaBoltApp() {
       getMultiplierForCompletedMissions(profileRef.current.completedMissionIds),
     );
     worldRef.current?.launchFromLobby();
-  }, [clearMissionToastState, initMissionRunTrack]);
+  }, [clearMilestoneToastState, clearMissionToastState, initMissionRunTrack]);
 
   const handleSkipLaunch = useCallback(() => {
     if (gameStateRef.current !== 'launching') return;
@@ -936,6 +981,7 @@ function BunaBoltApp() {
 
   const handleAbortToMainMenu = useCallback(() => {
     clearMissionToastState();
+    clearMilestoneToastState();
     initMissionRunTrack(profileRef.current);
     resumeCountdownRef.current = null;
     setResumeCountdown(null);
@@ -948,7 +994,7 @@ function BunaBoltApp() {
     setRunStats(INITIAL_STATS);
     audioManager.playMenuClick();
     worldRef.current?.returnToTitle();
-  }, [clearMissionToastState, initMissionRunTrack]);
+  }, [clearMilestoneToastState, clearMissionToastState, initMissionRunTrack]);
 
   const handleProceedPauseConfirm = useCallback(() => {
     if (pauseExitLockRef.current) return;
@@ -1348,6 +1394,7 @@ function BunaBoltApp() {
     setTelegramUser(null);
     setTelegramNotice(null);
     clearMissionToastState();
+    clearMilestoneToastState();
     setNewlyCompletedMissions([]);
     setFinalStats(INITIAL_STATS);
     setLeaderboardSyncStatus('idle');
@@ -1360,7 +1407,7 @@ function BunaBoltApp() {
     setGameState('title');
     setSkipLoadingToContinue(true);
     setIntroPhase('loading');
-  }, [activeSession, clearMissionToastState]);
+  }, [activeSession, clearMilestoneToastState, clearMissionToastState]);
 
   const submitAuthenticatedGameOverRun = useCallback(
     async (user: TelegramUser) => {
@@ -1551,6 +1598,7 @@ function BunaBoltApp() {
     const fresh = await resetProgressProfile(resolvedUid, resolvedDisplayName);
     setProfile(fresh);
     clearMissionToastState();
+    clearMilestoneToastState();
     clearSubmittedRunIdsCache();
     lastFinishedRunRef.current = null;
     setNewlyCompletedMissions([]);
@@ -1569,7 +1617,7 @@ function BunaBoltApp() {
     setResetSuccessToast(true);
     audioManager.playMenuClick();
     void refreshLeaderboard();
-  }, [clearMissionToastState, refreshLeaderboard]);
+  }, [clearMilestoneToastState, clearMissionToastState, refreshLeaderboard]);
 
   // Unified Keyboard Input (Section 3.1 + Title/Pause controls)
   useEffect(() => {
@@ -1917,6 +1965,7 @@ function BunaBoltApp() {
         <HudOverlay
           stats={runStats}
           missionToast={activeMissionToast}
+          milestoneToast={activeMilestoneToast}
           isPaused={gameState === 'resuming' || gameState === 'collision'}
           canPause={gameState === 'playing'}
           siniPunchSeq={siniPunchSeq}

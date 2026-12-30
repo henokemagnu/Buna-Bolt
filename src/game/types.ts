@@ -128,6 +128,15 @@ export interface RunStats {
   funnyQuip: string | null;
   revivesUsed?: number;
   rekebotsSpentInRun?: number;
+  milestoneTier?: number;
+}
+
+export interface DistanceMilestoneEvent {
+  tier: number;
+  distanceMeters: number;
+  baseSpeed: number;
+  speedMultiplier: number;
+  obstacleDensityMultiplier: number;
 }
 
 export interface MissionStats {

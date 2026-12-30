@@ -16,6 +16,10 @@ export const LANE_POSITIONS: readonly [number, number, number] = [-2.55, 0, 2.55
 export const BASE_SPEED = 14.0;
 export const SPEED_STEP_PER_MINUTE = 1.1;
 export const DIFFICULTY_STEP_INTERVAL_SEC = 120;
+export const DISTANCE_MILESTONE_METERS = 1000;
+export const MILESTONE_SPEED_STEP_MULTIPLIER = 1.05; // +5% compound base speed per 1000m milestone
+export const MILESTONE_OBSTACLE_DENSITY_STEP = 0.01; // +1% obstacle appearance rate per 1000m milestone
+export const JEBENA_NITRO_SPEED_MULTIPLIER = 2.0;
 export const SINI_ROW_SPACING = 1.85;
 export const SINI_BRIDGE_MIN_SPACING = 1.0;
 export const SINI_BRIDGE_MAX_SPACING = 3.0;
@@ -393,13 +397,72 @@ export function getSpeedForRunTime(runSeconds: number): number {
   return BASE_SPEED * Math.pow(SPEED_STEP_PER_MINUTE, t / 60);
 }
 
+/**
+ * Discrete 1000m distance milestone tier:
+ * 0 for 0–999m, 1 for 1000–1999m, 2 for 2000–2999m, etc.
+ */
+export function getDistanceMilestoneTier(distanceMeters: number): number {
+  const safeDist = Number.isFinite(distanceMeters) ? Math.max(0, distanceMeters) : 0;
+  return Math.floor(safeDist / DISTANCE_MILESTONE_METERS);
+}
+
+/**
+ * Distance-based base running speed (excluding Jebena Nitro):
+ * Compound +5% per 1000m milestone -> initialBaseSpeed * Math.pow(1.05, milestoneTier).
+ */
+export function getBaseSpeedForDistance(
+  distanceMeters: number,
+  initialBaseSpeed = BASE_SPEED,
+): number {
+  const safeBase =
+    Number.isFinite(initialBaseSpeed) && initialBaseSpeed > 0 ? initialBaseSpeed : BASE_SPEED;
+  const milestoneTier = getDistanceMilestoneTier(distanceMeters);
+  return safeBase * Math.pow(MILESTONE_SPEED_STEP_MULTIPLIER, milestoneTier);
+}
+
+/**
+ * Obstacle appearance rate multiplier per 1000m milestone:
+ * 1 + 0.01 * milestoneTier (+1% per 1000m).
+ */
+export function getObstacleDensityMultiplier(distanceMeters: number): number {
+  const milestoneTier = getDistanceMilestoneTier(distanceMeters);
+  return 1 + MILESTONE_OBSTACLE_DENSITY_STEP * milestoneTier;
+}
+
+export interface EffectiveRunSpeed {
+  milestoneTier: number;
+  baseSpeed: number;
+  nitroMultiplier: number;
+  effectiveSpeed: number;
+}
+
+/**
+ * Computes effective running speed with Jebena Nitro cleanly isolated on top of baseSpeed,
+ * guaranteeing that expiring nitro returns cleanly to current milestone baseSpeed without drift.
+ */
+export function resolveEffectiveRunSpeed(
+  distanceMeters: number,
+  hasNitro: boolean,
+  initialBaseSpeed = BASE_SPEED,
+): EffectiveRunSpeed {
+  const milestoneTier = getDistanceMilestoneTier(distanceMeters);
+  const baseSpeed = getBaseSpeedForDistance(distanceMeters, initialBaseSpeed);
+  const nitroMultiplier = hasNitro ? JEBENA_NITRO_SPEED_MULTIPLIER : 1.0;
+  return {
+    milestoneTier,
+    baseSpeed,
+    nitroMultiplier,
+    effectiveSpeed: baseSpeed * nitroMultiplier,
+  };
+}
+
 export function getDifficultyTierForRunTime(runSeconds: number): number {
   return Math.max(0, Math.floor(Math.max(0, runSeconds) / DIFFICULTY_STEP_INTERVAL_SEC));
 }
 
 /**
- * Obstacle spacing scales with active speed, distance, and 2-minute difficulty tiers
- * so players always have fair reaction time (>= 1.05s).
+ * Obstacle spacing scales with active speed, distance, 1000m density progression,
+ * and 2-minute difficulty tiers while always preserving >= 1.05s reaction time.
  */
 export function getObstacleSpacingForSpeed(
   speed: number,
@@ -409,8 +472,12 @@ export function getObstacleSpacingForSpeed(
   const safeSpeed = Math.max(BASE_SPEED, speed);
   const d = Math.max(0, distanceMeters);
   const tier = getDifficultyTierForRunTime(runSeconds);
-  const minDensity = Math.max(0.45, 0.62 - tier * 0.05);
-  const densityFactor = Math.max(minDensity, 1 - Math.min(0.38, d / 2400) - tier * 0.06);
+  const densityMult = Math.min(1.5, getObstacleDensityMultiplier(d));
+  const minDensity = Math.max(0.4, (0.62 - tier * 0.05) / densityMult);
+  const densityFactor = Math.max(
+    minDensity,
+    (1 - Math.min(0.38, d / 2400) - tier * 0.06) / densityMult,
+  );
   return Math.max(safeSpeed * 1.05, 22 * densityFactor + safeSpeed * 0.45);
 }
 
@@ -1348,6 +1415,8 @@ export function generateTrackPattern(
   const collectibles: SpawnedCollectibleSpec[] = [];
 
   const tier = getDifficultyTierForRunTime(runSeconds);
+  const milestoneTier = getDistanceMilestoneTier(distanceMeters);
+  const obstacleDensityMultiplier = getObstacleDensityMultiplier(distanceMeters);
   const spacing = getObstacleSpacingForSpeed(currentBaseSpeed, distanceMeters, runSeconds);
   const tallKinds: ObstacleKind[] = ['bajaj_parked', 'stacked_burlap'];
   const passableKinds: ObstacleKind[] = ['market_cart', 'woven_arch'];
@@ -1362,11 +1431,16 @@ export function generateTrackPattern(
   }
 
   const difficulty = Math.min(1, Math.max(0, distanceMeters / 1600));
-  const doubleChance = Math.min(0.92, 0.35 + difficulty * 0.45 + tier * 0.12);
-  const tripleChance = tier >= 1 ? Math.min(0.42, tier * 0.14) : 0;
+  const baseDoubleChance = Math.min(0.92, 0.35 + difficulty * 0.45 + tier * 0.12);
+  const baseTripleChance = Math.max(
+    tier >= 1 ? Math.min(0.42, tier * 0.14) : 0,
+    milestoneTier >= 1 ? Math.min(0.32, milestoneTier * 0.025) : 0,
+  );
+  const doubleChance = Math.min(0.96, baseDoubleChance * obstacleDensityMultiplier);
+  const tripleChance = Math.min(0.48, baseTripleChance * obstacleDensityMultiplier);
   const rollCount = rng();
   const obstacleCount = rollCount < tripleChance ? 3 : rollCount < tripleChance + doubleChance * (1 - tripleChance) ? 2 : 1;
-  const tallChance = Math.min(0.78, 0.48 + tier * 0.08);
+  const tallChance = Math.min(0.78, (0.48 + tier * 0.08) * Math.min(1.25, obstacleDensityMultiplier));
 
   for (let i = 0; i < obstacleCount; i++) {
     const lane = lanes[i];

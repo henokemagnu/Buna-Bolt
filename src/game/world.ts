@@ -80,28 +80,33 @@ import {
   createInitialPowerUpStack,
   createInitialRunnerPhysics,
   DEFAULT_PLAYER_UPGRADES,
+  DISTANCE_MILESTONE_METERS,
   DODGE_DURATION,
   DODGE_SETTLE_DURATION,
   doesRunnerCollideWithObstacle,
   evaluateSiniFlightBezier,
   evaluateSiniPopScale,
   generateTrackPattern,
+  getBaseSpeedForDistance,
+  getDistanceMilestoneTier,
+  getObstacleDensityMultiplier,
   getObstacleSpacingForSpeed,
   getPowerUpDuration,
   getPrimaryActivePowerUp,
   getRekebotSpawnIntervalMeters,
-  getSpeedForRunTime,
   getSurpriseBoxIntervalMeters,
   hasActivePowerUp,
   IDLE_EMOTE_THRESHOLD_SEC,
   isObstacleInReviveClearZone,
   LAND_RECOVERY_DURATION,
   LANE_POSITIONS,
+  MILESTONE_SPEED_STEP_MULTIPLIER,
   pickNextFlirtyEmote,
   pickNextIdleEmote,
   queueAuntieMirroredAction,
   resetAuntieAfterRevive,
   resolveBajajHitOutcome,
+  resolveEffectiveRunSpeed,
   resolvePostCountdownInvulnerability,
   resolveUnshieldedObstacleHit,
   SAVE_ME_FLOG_DELAY_SECONDS,
@@ -142,6 +147,7 @@ import { createWorldTextures, disposeWorldTextures, type WorldTextures } from '.
 import {
   RUNNER_CHARACTERS,
   type CollectibleKind,
+  type DistanceMilestoneEvent,
   type GameState,
   type IdleEmoteId,
   type LaneIndex,
@@ -248,6 +254,7 @@ export interface LaunchOverlayProgress {
 export interface WorldCallbacks {
   onHudUpdate: (stats: RunStats) => void;
   onSiniArrived?: () => void;
+  onDistanceMilestone?: (event: DistanceMilestoneEvent) => void;
   onStateChange: (state: GameState) => void;
   onLaunchProgress?: (progress: LaunchOverlayProgress | null) => void;
   onRunEnded: (finalStats: RunStats) => void;
@@ -1435,6 +1442,7 @@ export function mountBunaWorld(
   let baseMultiplier = Math.max(1, initialMultiplier);
   let physics = createInitialRunnerPhysics();
   let distanceMeters = 0;
+  let lastMilestoneTier = 0;
   let coinsCollected = 0;
   let rekebotsCollected = 0;
   let surpriseBoxesCollected = 0;
@@ -1549,7 +1557,7 @@ export function mountBunaWorld(
     }
     const surpriseInterval = getSurpriseBoxIntervalMeters(upgradeState.surpriseBoxCadenceTier);
     const shouldSpawnSurpriseBox = spawnTrackDist - lastSurpriseBoxDistanceMeters >= surpriseInterval;
-    const currentBaseSpeed = getSpeedForRunTime(runElapsedSeconds);
+    const currentBaseSpeed = getBaseSpeedForDistance(distanceMeters);
     const activePowerUpTypes = powerUpStack.slots
       .filter((slot) => slot.remaining > 0)
       .map((slot) => slot.type);
@@ -1720,7 +1728,8 @@ export function mountBunaWorld(
   function buildSnapshot(): RunStats {
     const distInt = Math.floor(distanceMeters);
     const hasNitro = hasActivePowerUp(powerUpStack, 'jebena_boost');
-    const speed = getSpeedForRunTime(runElapsedSeconds) * (hasNitro ? 2.0 : 1);
+    const speedState = resolveEffectiveRunSpeed(distanceMeters, hasNitro);
+    const speed = speedState.effectiveSpeed;
     return {
       distance: distInt,
       multiplierLevel: baseMultiplier,
@@ -1745,6 +1754,7 @@ export function mountBunaWorld(
       funnyQuip: null,
       revivesUsed,
       rekebotsSpentInRun,
+      milestoneTier: speedState.milestoneTier,
     };
   }
 
@@ -1768,6 +1778,7 @@ export function mountBunaWorld(
     prevX = 0;
     runElapsedSeconds = 0;
     distanceMeters = 0;
+    lastMilestoneTier = 0;
     coinsCollected = 0;
     rekebotsCollected = 0;
     surpriseBoxesCollected = 0;
@@ -1920,6 +1931,7 @@ export function mountBunaWorld(
     prevX = 0;
     runElapsedSeconds = 0;
     distanceMeters = 0;
+    lastMilestoneTier = 0;
     introTimer = 0;
     runnerRig.root.visible = true;
     runnerRig.root.position.set(0, 0, 0);
@@ -2074,6 +2086,7 @@ export function mountBunaWorld(
     prevX = 0;
     runElapsedSeconds = 0;
     distanceMeters = 0;
+    lastMilestoneTier = 0;
     coinsCollected = 0;
     rekebotsCollected = 0;
     surpriseBoxesCollected = 0;
@@ -2994,10 +3007,24 @@ export function mountBunaWorld(
 
         const hasNitro = hasActivePowerUp(powerUpStack, 'jebena_boost');
         runElapsedSeconds += dt;
-        const speedBoost = hasNitro ? 2.0 : 1.0;
-        const speed = getSpeedForRunTime(runElapsedSeconds) * speedBoost;
+        const speedState = resolveEffectiveRunSpeed(distanceMeters, hasNitro);
+        const speedBoost = speedState.nitroMultiplier;
+        const speed = speedState.effectiveSpeed;
         const moveDist = speed * dt;
         distanceMeters += moveDist;
+        const nextMilestoneTier = getDistanceMilestoneTier(distanceMeters);
+        if (nextMilestoneTier > lastMilestoneTier) {
+          lastMilestoneTier = nextMilestoneTier;
+          audioManager.playDistanceMilestone();
+          callbacks.onDistanceMilestone?.({
+            tier: nextMilestoneTier,
+            distanceMeters: nextMilestoneTier * DISTANCE_MILESTONE_METERS,
+            baseSpeed: getBaseSpeedForDistance(distanceMeters),
+            speedMultiplier: Math.pow(MILESTONE_SPEED_STEP_MULTIPLIER, nextMilestoneTier),
+            obstacleDensityMultiplier: getObstacleDensityMultiplier(distanceMeters),
+          });
+          callbacks.onHudUpdate(buildSnapshot());
+        }
         const speedNorm = THREE.MathUtils.clamp(
           (speed - BASE_SPEED) / (32.0 * 2.0 - BASE_SPEED),
           0,

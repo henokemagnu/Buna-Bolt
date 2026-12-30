@@ -120,6 +120,9 @@
   .animate-mission-banner {
     animation: missionBannerFade 3000ms linear forwards;
   }
+  .animate-milestone-banner {
+    animation: missionBannerFade 2400ms linear forwards;
+  }
   .animate-sini-counter-punch {
     animation: none;
   }
@@ -184,6 +187,10 @@
 
 .animate-mission-banner {
   animation: missionBannerLifecycle 3000ms cubic-bezier(0.16, 1, 0.3, 1) forwards;
+}
+
+.animate-milestone-banner {
+  animation: missionBannerLifecycle 2400ms cubic-bezier(0.16, 1, 0.3, 1) forwards;
 }
 
 @keyframes siniCounterPunch {

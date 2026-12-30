@@ -318,6 +318,27 @@ class BunaAudioManager {
     osc.stop(now + 0.3);
   }
 
+  public playDistanceMilestone() {
+    const ctx = this.ensureContext();
+    const out = this.createPannedNode(0);
+    if (!ctx || !out) return;
+    const now = ctx.currentTime;
+    const notes = [587.33, 880]; // Clean D5 -> A5 fifth chime
+    notes.forEach((freq, i) => {
+      const osc = ctx.createOscillator();
+      const gain = ctx.createGain();
+      const t = now + i * 0.065;
+      osc.type = 'triangle';
+      osc.frequency.setValueAtTime(freq, t);
+      gain.gain.setValueAtTime(0.11, t);
+      gain.gain.exponentialRampToValueAtTime(0.001, t + 0.16);
+      osc.connect(gain);
+      gain.connect(out);
+      osc.start(t);
+      osc.stop(t + 0.17);
+    });
+  }
+
   public playCollision() {
     const ctx = this.ensureContext();
     const out = this.createPannedNode(0);

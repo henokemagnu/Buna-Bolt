@@ -6,6 +6,7 @@ import {
   AUNTIE_CLOSE_Z,
   AUNTIE_MIRROR_DELAY_SEC,
   AUNTIE_OUTPACED_Z,
+  BASE_SPEED,
   buildHudDrainBars,
   calculateFinalScore,
   canCollectItem,
@@ -18,6 +19,7 @@ import {
   createInitialAuntiePursuit,
   createInitialPowerUpStack,
   createInitialRunnerPhysics,
+  DISTANCE_MILESTONE_METERS,
   DODGE_DURATION,
   DODGE_SETTLE_DURATION,
   doesRunnerCollideWithObstacle,
@@ -25,8 +27,11 @@ import {
   evaluateSiniPopScale,
   FLIRTY_EMOTES,
   generateTrackPattern,
+  getBaseSpeedForDistance,
   getDifficultyTierForRunTime,
+  getDistanceMilestoneTier,
   getDrainBarColorChannels,
+  getObstacleDensityMultiplier,
   getObstacleSpacingForSpeed,
   getPrimaryActivePowerUp,
   getRekebotSpawnIntervalMeters,
@@ -35,9 +40,12 @@ import {
   IDLE_EMOTE_THRESHOLD_SEC,
   interpolateDrainBarColor,
   isPatternPassable,
+  JEBENA_NITRO_SPEED_MULTIPLIER,
   LAND_RECOVERY_DURATION,
   LANE_POSITIONS,
   MAX_ACTIVE_POWERUPS,
+  MILESTONE_OBSTACLE_DENSITY_STEP,
+  MILESTONE_SPEED_STEP_MULTIPLIER,
   pickNextFlirtyEmote,
   pickNextIdleEmote,
   POWERUP_AIR_Y,
@@ -47,6 +55,7 @@ import {
   queueAuntieMirroredAction,
   REKEBOT_AIR_Y,
   resolveBajajHitOutcome,
+  resolveEffectiveRunSpeed,
   resolveUnshieldedObstacleHit,
   shiftLane,
   getSiniAbundanceMultiplier,
@@ -1778,6 +1787,105 @@ test('Sefed (ሰፌድ) shrinks smoothly during its final 1 second and updates l
     const label = TRANSLATIONS[opt.code].powerUpShield;
     assert.ok(label.includes('ሰፌድ'), `Expected ሰፌድ in powerUpShield for ${opt.code}, got "${label}"`);
     assert.ok(!/gasha|ጋሻ|гаша|加沙|جاشا/i.test(label), `Old Gasha label lingered in ${opt.code}: "${label}"`);
+  }
+});
+
+test('1000m milestones scale base running speed by +5% and isolate Jebena Nitro cleanly', () => {
+  assert.equal(DISTANCE_MILESTONE_METERS, 1000);
+  assert.equal(MILESTONE_SPEED_STEP_MULTIPLIER, 1.05);
+  assert.equal(JEBENA_NITRO_SPEED_MULTIPLIER, 2.0);
+
+  // Milestone tier boundaries
+  assert.equal(getDistanceMilestoneTier(-50), 0);
+  assert.equal(getDistanceMilestoneTier(Number.NaN), 0);
+  assert.equal(getDistanceMilestoneTier(0), 0);
+  assert.equal(getDistanceMilestoneTier(999.99), 0);
+  assert.equal(getDistanceMilestoneTier(1000), 1);
+  assert.equal(getDistanceMilestoneTier(1999.99), 1);
+  assert.equal(getDistanceMilestoneTier(2000), 2);
+  assert.equal(getDistanceMilestoneTier(5400), 5);
+
+  // Compound +5% per 1000m milestone on baseSpeed
+  const s0 = getBaseSpeedForDistance(0);
+  const s999 = getBaseSpeedForDistance(999.9);
+  const s1000 = getBaseSpeedForDistance(1000);
+  const s2000 = getBaseSpeedForDistance(2000);
+  const s5000 = getBaseSpeedForDistance(5000);
+
+  assert.equal(s0, BASE_SPEED);
+  assert.equal(s999, BASE_SPEED);
+  assert.ok(Math.abs(s1000 - BASE_SPEED * 1.05) < 1e-9);
+  assert.ok(Math.abs(s2000 - BASE_SPEED * Math.pow(1.05, 2)) < 1e-9);
+  assert.ok(Math.abs(s5000 - BASE_SPEED * Math.pow(1.05, 5)) < 1e-9);
+
+  // Jebena Nitro applies strictly on top of current baseSpeed and restores cleanly on expiration
+  const preNitro = resolveEffectiveRunSpeed(950, false);
+  assert.equal(preNitro.milestoneTier, 0);
+  assert.equal(preNitro.baseSpeed, BASE_SPEED);
+  assert.equal(preNitro.effectiveSpeed, BASE_SPEED);
+
+  const nitroBeforeCross = resolveEffectiveRunSpeed(980, true);
+  assert.equal(nitroBeforeCross.baseSpeed, BASE_SPEED);
+  assert.equal(nitroBeforeCross.effectiveSpeed, BASE_SPEED * 2.0);
+
+  // Crossing 1000m while Nitro is active updates underlying baseSpeed cleanly
+  const nitroAfterCross = resolveEffectiveRunSpeed(1050, true);
+  assert.equal(nitroAfterCross.milestoneTier, 1);
+  assert.ok(Math.abs(nitroAfterCross.baseSpeed - BASE_SPEED * 1.05) < 1e-9);
+  assert.ok(Math.abs(nitroAfterCross.effectiveSpeed - BASE_SPEED * 1.05 * 2.0) < 1e-9);
+
+  // When Nitro expires at 1120m, speed returns exactly to tier-1 baseSpeed (zero inflation/drift)
+  const postNitro = resolveEffectiveRunSpeed(1120, false);
+  assert.equal(postNitro.milestoneTier, 1);
+  assert.ok(Math.abs(postNitro.baseSpeed - BASE_SPEED * 1.05) < 1e-9);
+  assert.equal(postNitro.effectiveSpeed, postNitro.baseSpeed);
+});
+
+test('1000m milestones escalate obstacle appearance by +1% per milestone while preserving fairness', () => {
+  assert.equal(MILESTONE_OBSTACLE_DENSITY_STEP, 0.01);
+  assert.equal(getObstacleDensityMultiplier(0), 1.0);
+  assert.equal(getObstacleDensityMultiplier(999), 1.0);
+  assert.ok(Math.abs(getObstacleDensityMultiplier(1000) - 1.01) < 1e-9);
+  assert.ok(Math.abs(getObstacleDensityMultiplier(5000) - 1.05) < 1e-9);
+  assert.ok(Math.abs(getObstacleDensityMultiplier(10000) - 1.1) < 1e-9);
+
+  // Compare obstacle counts at 0m vs 5000m vs 10000m using deterministic PRNG
+  const countObstaclesAtDistance = (dist: number) => {
+    let seed = 1337;
+    const rng = () => {
+      seed = (seed * 1664525 + 1013904223) >>> 0;
+      return seed / 0x100000000;
+    };
+    const baseSpeed = getBaseSpeedForDistance(dist);
+    const spacing = getObstacleSpacingForSpeed(baseSpeed, dist, 0);
+    // Reaction time window must always stay >= 1.05s regardless of milestone tier
+    assert.ok(
+      spacing / baseSpeed >= 1.0499,
+      `Expected >= 1.05s reaction gap at ${dist}m, got ${spacing / baseSpeed}s`,
+    );
+
+    let totalObstacles = 0;
+    for (let i = 0; i < 600; i++) {
+      const pattern = generateTrackPattern(dist, rng, false, baseSpeed, 0);
+      assert.equal(isPatternPassable(pattern.obstacles), true);
+      totalObstacles += pattern.obstacles.length;
+    }
+    return totalObstacles;
+  };
+
+  const obs0 = countObstaclesAtDistance(0);
+  const obs5k = countObstaclesAtDistance(5000);
+  const obs10k = countObstaclesAtDistance(10000);
+  assert.ok(obs5k > obs0, `Expected 5000m obstacles (${obs5k}) > 0m (${obs0})`);
+  assert.ok(obs10k > obs5k, `Expected 10000m obstacles (${obs10k}) > 5000m (${obs5k})`);
+
+  // All 8 locales define milestoneSpeedUp containing {pct}
+  for (const opt of LANGUAGE_OPTIONS) {
+    const label = TRANSLATIONS[opt.code].milestoneSpeedUp;
+    assert.ok(
+      label.includes('{pct}'),
+      `Expected {pct} placeholder in milestoneSpeedUp for ${opt.code}, got "${label}"`,
+    );
   }
 });
 
