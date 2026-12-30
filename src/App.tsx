@@ -29,7 +29,6 @@ import {
   updateLocalUserProfileAndSession,
   type BunaBoltSessionRecord,
 } from './services/userStore';
-import { resolveServerStatus } from './game/gameInfo';
 import { audioManager, type MusicSlotStatus } from './game/audio';
 import {
   evaluateMissions,
@@ -203,9 +202,6 @@ function BunaBoltApp() {
   );
 
   const [openModal, setOpenModal] = useState<'me' | 'missions' | 'leaderboard' | 'audio' | 'profile' | 'info' | null>(null);
-  const [isOnline, setIsOnline] = useState<boolean>(() =>
-    typeof navigator !== 'undefined' ? navigator.onLine !== false : true,
-  );
   const [newlyCompletedMissions, setNewlyCompletedMissions] = useState<MissionDefinition[]>([]);
   const [lastSetBonusRekebots, setLastSetBonusRekebots] = useState(0);
   const [activeMissionToast, setActiveMissionToast] = useState<MissionToastItem | null>(null);
@@ -372,14 +368,9 @@ function BunaBoltApp() {
     void reconcileAndRefreshLeaderboard();
 
     const onOnline = () => {
-      setIsOnline(true);
       void reconcileAndRefreshLeaderboard();
     };
-    const onOffline = () => {
-      setIsOnline(false);
-    };
     const onFocus = () => {
-      setIsOnline(typeof navigator !== 'undefined' ? navigator.onLine !== false : true);
       void reconcileAndRefreshLeaderboard();
     };
     const onVisibilityChange = () => {
@@ -394,13 +385,11 @@ function BunaBoltApp() {
     };
 
     window.addEventListener('online', onOnline);
-    window.addEventListener('offline', onOffline);
     window.addEventListener('focus', onFocus);
     window.addEventListener('pagehide', onPageHide);
     document.addEventListener('visibilitychange', onVisibilityChange);
     return () => {
       window.removeEventListener('online', onOnline);
-      window.removeEventListener('offline', onOffline);
       window.removeEventListener('focus', onFocus);
       window.removeEventListener('pagehide', onPageHide);
       document.removeEventListener('visibilitychange', onVisibilityChange);
@@ -2077,11 +2066,6 @@ function BunaBoltApp() {
                   ? 'Session Account ID'
                   : 'Local Guest ID'
             }
-            serverStatus={resolveServerStatus({
-              isOnline,
-              hasSyncError: Boolean(leaderboardError),
-              isSyncing: leaderboardLoading,
-            })}
             onClose={() => setOpenModal(null)}
           />
         )}

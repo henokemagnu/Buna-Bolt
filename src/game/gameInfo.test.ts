@@ -4,25 +4,23 @@ import {
   buildBugReportTemplate,
   CORE_CREDITS,
   FAQ_ITEMS,
-  getAgelgelOddsBreakdown,
   getAppBuildInfo,
   INFO_GROUPS,
   INFO_LINKS,
   INFO_SECTIONS,
   OPEN_SOURCE_LICENSES,
   PATCH_NOTES,
-  resolveServerStatus,
 } from './gameInfo';
 import { copyTextSafely } from '../utils/clipboard';
 
-test('INFO_SECTIONS exposes all 20 required sections numbered 1..20 across 5 jump groups', () => {
+test('INFO_SECTIONS exposes exact 14 retained sections numbered 1..14 with no removed entries', () => {
   assert.equal(INFO_GROUPS.length, 5);
-  assert.equal(INFO_SECTIONS.length, 20);
+  assert.equal(INFO_SECTIONS.length, 14);
 
   const numbers = INFO_SECTIONS.map((s) => s.number);
   assert.deepEqual(
     numbers,
-    Array.from({ length: 20 }, (_, i) => i + 1),
+    Array.from({ length: 14 }, (_, i) => i + 1),
   );
 
   const groupIds = new Set(INFO_GROUPS.map((g) => g.id));
@@ -31,29 +29,67 @@ test('INFO_SECTIONS exposes all 20 required sections numbered 1..20 across 5 jum
     assert.ok(section.title.trim().length > 0, `section ${section.number} must have a title`);
   }
 
+  for (const group of INFO_GROUPS) {
+    assert.ok(
+      INFO_SECTIONS.some((s) => s.groupId === group.id),
+      `group ${group.id} must have at least one section`,
+    );
+  }
+
+  const removedIds = [
+    'controls',
+    'engine-specs',
+    'server-status',
+    'drop-rates',
+    'social-links',
+    'more-games',
+  ];
+  for (const removed of removedIds) {
+    assert.equal(
+      INFO_SECTIONS.some((s) => s.id === removed),
+      false,
+      `removed section id ${removed} must not remain`,
+    );
+  }
+
+  const titlesLower = INFO_SECTIONS.map((s) => s.title.toLowerCase()).join(' | ');
+  for (const forbidden of [
+    'controls layout',
+    'engine & tech specs',
+    'server region',
+    'drop rates',
+    'odds disclosure',
+    'social links',
+    'more games',
+    'store page',
+  ]) {
+    assert.equal(titlesLower.includes(forbidden), false, `must not contain "${forbidden}"`);
+  }
+
   assert.ok(CORE_CREDITS.some((c) => c.name === 'Heni Martin'));
   assert.ok(CORE_CREDITS.some((c) => c.name === 'Nebelbal Records'));
-  assert.ok(PATCH_NOTES.length >= 4);
   assert.ok(OPEN_SOURCE_LICENSES.length >= 6);
   assert.ok(FAQ_ITEMS.length >= 4);
 });
 
-test('Agelgel drop rates match loot table weights and sum strictly to 100.0%', () => {
-  const odds = getAgelgelOddsBreakdown();
-  assert.ok(odds.rows.length > 0);
-  assert.equal(odds.totalPercent, 100.0);
-  assert.equal(
-    Number((odds.siniTotalPercent + odds.rekebotTotalPercent).toFixed(1)),
-    100.0,
-  );
-  for (const row of odds.rows) {
-    assert.ok(row.probabilityPercent > 0, `${row.label} probability must be positive`);
-    assert.ok(Number.isFinite(row.probabilityPercent));
-  }
-  assert.ok(odds.spawnIntervalRange.includes('5,000m') && odds.spawnIntervalRange.includes('1,000m'));
+test('PATCH_NOTES contains the 4 concise core bullet updates', () => {
+  assert.equal(PATCH_NOTES.length, 4);
+  const joined = PATCH_NOTES.join(' ');
+  assert.ok(joined.includes('ጆንያ'));
+  assert.ok(joined.includes('zero-spill'));
+  assert.ok(joined.includes('<= 2.0s'));
+  assert.ok(joined.includes('outer-lane Addis traffic'));
+  assert.ok(joined.includes('አገልግል (Agelgel)'));
+  assert.ok(joined.includes('Pause warning modal'));
+  assert.ok(joined.includes('3-second post-revive countdown'));
 });
 
-test('Info links and releases uphold zero BUY/Stars/checkout rule and use safe HTTPS URLs', () => {
+test('Support contact uses t.me/spursfanforever (Heni Martin) and upholds zero BUY/Stars/store rule', () => {
+  assert.equal(INFO_LINKS.supportChannel.label, 't.me/spursfanforever (Heni Martin)');
+  assert.equal(INFO_LINKS.supportChannel.handle, 't.me/spursfanforever (Heni Martin)');
+  assert.equal(INFO_LINKS.supportChannel.href, 'https://t.me/spursfanforever');
+  assert.equal(INFO_LINKS.supportChannel.isPlaceholder, false);
+
   const serialized = JSON.stringify({
     INFO_LINKS,
     INFO_SECTIONS,
@@ -64,33 +100,12 @@ test('Info links and releases uphold zero BUY/Stars/checkout rule and use safe H
   assert.equal(serialized.includes('telegram stars'), false, 'must not promote Telegram Stars checkout');
   assert.equal(serialized.includes('top-up'), false, 'must not promote paid top-ups');
   assert.equal(serialized.includes('checkout'), false, 'must not include checkout flows');
+  assert.equal(serialized.includes('store page'), false, 'must not include store page links');
+  assert.equal(serialized.includes('nebelbalsupport'), false, 'must not keep old support handle');
   assert.ok(INFO_LINKS.termsUrl.startsWith('https://'));
-  assert.ok(INFO_LINKS.supportChannel.href.startsWith('https://'));
-  for (const link of INFO_LINKS.socials) {
-    assert.ok(link.href.startsWith('https://'), `${link.label} must use https`);
-  }
-  for (const rel of INFO_LINKS.moreReleases) {
-    assert.ok(rel.href.startsWith('https://'), `${rel.title} must use https`);
-  }
 });
 
-test('resolveServerStatus and buildBugReportTemplate handle online, syncing, cached, and offline states', () => {
-  const online = resolveServerStatus({ isOnline: true, hasSyncError: false, isSyncing: false });
-  assert.equal(online.state, 'online');
-  assert.equal(online.label, 'Online');
-
-  const syncing = resolveServerStatus({ isOnline: true, hasSyncError: false, isSyncing: true });
-  assert.equal(syncing.state, 'cached');
-  assert.equal(syncing.label, 'Syncing');
-
-  const cached = resolveServerStatus({ isOnline: true, hasSyncError: true, isSyncing: false });
-  assert.equal(cached.state, 'cached');
-  assert.equal(cached.label, 'Cached');
-
-  const offline = resolveServerStatus({ isOnline: false, hasSyncError: false, isSyncing: false });
-  assert.equal(offline.state, 'offline');
-  assert.equal(offline.label, 'Offline');
-
+test('getAppBuildInfo and buildBugReportTemplate include active build and Support ID', () => {
   const build = getAppBuildInfo();
   assert.ok(build.version.length > 0);
   assert.ok(build.build.length > 0);
@@ -99,13 +114,13 @@ test('resolveServerStatus and buildBugReportTemplate handle online, syncing, cac
     supportId: 'tg-123456',
     version: '1.2.3',
     build: 'BB-20261230',
-    serverStatus: 'Online (europe-west2)',
     language: 'EN',
     viewport: '390×844',
   });
   assert.ok(report.includes('tg-123456'));
   assert.ok(report.includes('v1.2.3 (BB-20261230)'));
   assert.ok(report.includes('390×844'));
+  assert.equal(report.includes('Connection:'), false);
 });
 
 test('copyTextSafely falls back gracefully to execCommand when Clipboard API is unavailable', async () => {

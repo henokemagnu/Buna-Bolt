@@ -4,7 +4,6 @@ import {
   buildBugReportTemplate,
   CORE_CREDITS,
   FAQ_ITEMS,
-  getAgelgelOddsBreakdown,
   getAppBuildInfo,
   INFO_GROUPS,
   INFO_LINKS,
@@ -12,16 +11,15 @@ import {
   PATCH_NOTES,
   SAVE_ME_SUMMARY,
   type InfoGroupId,
-  type ServerStatusInfo,
 } from '../game/gameInfo';
+import { getTelegramMiniAppWebApp } from '../services/telegramAuth';
 import { copyTextSafely } from '../utils/clipboard';
-import { AgelgelSvgIcon, InfoCircleSvgIcon } from './BunaIcons';
+import { InfoCircleSvgIcon } from './BunaIcons';
 import { useLanguage } from './LanguageContext';
 
 export interface InfoModalProps {
   supportId: string;
   accountTypeLabel: string;
-  serverStatus: ServerStatusInfo;
   onClose: () => void;
 }
 
@@ -44,16 +42,14 @@ function prefersReducedMotion(): boolean {
 export function InfoModal({
   supportId,
   accountTypeLabel,
-  serverStatus,
   onClose,
 }: InfoModalProps) {
   const { language, languageMeta } = useLanguage();
   const buildInfo = useMemo(() => getAppBuildInfo(), []);
-  const odds = useMemo(() => getAgelgelOddsBreakdown(), []);
   const scrollContainerRef = useRef<HTMLDivElement | null>(null);
   const groupRefs = useRef<Record<InfoGroupId, HTMLDivElement | null>>({
     overview: null,
-    specs: null,
+    info: null,
     credits: null,
     legal: null,
     support: null,
@@ -111,7 +107,6 @@ export function InfoModal({
       supportId,
       version: buildInfo.version,
       build: buildInfo.build,
-      serverStatus: `${serverStatus.label} (${serverStatus.region})`,
       language: language.toUpperCase(),
       viewport,
     });
@@ -119,14 +114,15 @@ export function InfoModal({
     setBugCopyState(res.ok ? 'copied' : 'fallback');
     if (bugTimerRef.current !== null) window.clearTimeout(bugTimerRef.current);
     bugTimerRef.current = window.setTimeout(() => setBugCopyState('idle'), 2400);
-  }, [buildInfo.build, buildInfo.version, language, serverStatus.label, serverStatus.region, supportId]);
+  }, [buildInfo.build, buildInfo.version, language, supportId]);
 
-  const statusToneClass =
-    serverStatus.state === 'online'
-      ? 'text-[#6ee7b7]'
-      : serverStatus.state === 'offline'
-        ? 'text-[#fca5a5]'
-        : 'text-[#fde68a]';
+  const handleOpenSupportLink = useCallback((e: React.MouseEvent<HTMLAnchorElement>) => {
+    const webApp = getTelegramMiniAppWebApp();
+    if (webApp?.openTelegramLink) {
+      e.preventDefault();
+      webApp.openTelegramLink(INFO_LINKS.supportChannel.href);
+    }
+  }, []);
 
   return (
     <div
@@ -191,13 +187,13 @@ export function InfoModal({
           })}
         </div>
 
-        {/* Continuously Scrollable Body (All 20 Sections) */}
+        {/* Continuously Scrollable Body (14 Sections) */}
         <div
           ref={scrollContainerRef}
           onScroll={handleScroll}
           className="flex-1 overflow-y-auto px-4 py-4 space-y-5 text-[12px] leading-relaxed text-[#fef3c7]/92 overscroll-contain"
         >
-          {/* GROUP 1: OVERVIEW (01 - 04) */}
+          {/* GROUP 1: OVERVIEW (01 - 03) */}
           <div
             ref={(el) => {
               groupRefs.current.overview = el;
@@ -232,53 +228,27 @@ export function InfoModal({
             </section>
 
             <section data-testid="info-section-3" className="bg-[#1a0d05] border border-[#78350f] rounded-2xl p-3.5">
-              <SectionHeading number={3} title="Controls Layout" />
-              <div className="space-y-2">
-                <div className="flex items-start justify-between gap-3 border-b border-[#78350f]/50 pb-1.5">
-                  <span className="font-semibold text-[#fde68a]">Touch Swipes</span>
-                  <span className="text-end">Left/Right lane · Up jump · Down slide/roll</span>
-                </div>
-                <div className="flex items-start justify-between gap-3 border-b border-[#78350f]/50 pb-1.5">
-                  <span className="font-semibold text-[#fde68a]">Keyboard</span>
-                  <span className="text-end font-mono text-[11px]">← → ↑ ↓ · P Pause · Esc Close</span>
-                </div>
-                <div className="flex items-start justify-between gap-3 border-b border-[#78350f]/50 pb-1.5">
-                  <span className="font-semibold text-[#fde68a]">Launch Cutscene</span>
-                  <span className="text-end">Tap anywhere to skip straight to running</span>
-                </div>
-                <div className="flex items-start justify-between gap-3">
-                  <span className="font-semibold text-[#fde68a]">Upgrades &amp; Runners</span>
-                  <span className="text-end">Open ME → Upgrades from the lobby</span>
-                </div>
-              </div>
-            </section>
-
-            <section data-testid="info-section-4" className="bg-[#1a0d05] border border-[#78350f] rounded-2xl p-3.5">
-              <SectionHeading number={4} title="Patch Notes / What's New" />
-              <div className="space-y-2.5">
-                {PATCH_NOTES.map((note, idx) => (
-                  <div
-                    key={note.heading}
-                    className={idx < PATCH_NOTES.length - 1 ? 'border-b border-[#78350f]/45 pb-2' : ''}
-                  >
-                    <div className="font-semibold text-[#fde68a]">{note.heading}</div>
-                    <p className="text-[11.5px] text-[#fef3c7]/85 mt-0.5">{note.summary}</p>
-                  </div>
+              <SectionHeading number={3} title="Patch Notes / What's New" />
+              <ul className="space-y-1.5 list-disc ps-4 marker:text-[#f59e0b]">
+                {PATCH_NOTES.map((note) => (
+                  <li key={note} className="text-[11.5px] text-[#fef3c7]/90">
+                    {note}
+                  </li>
                 ))}
-              </div>
+              </ul>
             </section>
           </div>
 
-          {/* GROUP 2: SPECS & STATUS (05 - 08) */}
+          {/* GROUP 2: BUILD & SUPPORT ID (04 - 05) */}
           <div
             ref={(el) => {
-              groupRefs.current.specs = el;
+              groupRefs.current.info = el;
             }}
-            data-testid="info-group-specs"
+            data-testid="info-group-info"
             className="space-y-4 scroll-mt-2"
           >
-            <section data-testid="info-section-5" className="bg-[#1a0d05] border border-[#78350f] rounded-2xl p-3.5">
-              <SectionHeading number={5} title="Game Version / Build Number" />
+            <section data-testid="info-section-4" className="bg-[#1a0d05] border border-[#78350f] rounded-2xl p-3.5">
+              <SectionHeading number={4} title="Game Version / Build Number" />
               <div className="flex flex-wrap items-center gap-x-2 gap-y-1 text-[12px]">
                 <span className="font-mono tabular-nums font-bold text-[#fef3c7]">
                   v{buildInfo.version}
@@ -290,8 +260,8 @@ export function InfoModal({
               </div>
             </section>
 
-            <section data-testid="info-section-6" className="bg-[#1a0d05] border border-[#78350f] rounded-2xl p-3.5">
-              <SectionHeading number={6} title="Player / Support ID" />
+            <section data-testid="info-section-5" className="bg-[#1a0d05] border border-[#78350f] rounded-2xl p-3.5">
+              <SectionHeading number={5} title="Player / Support ID" />
               <p className="text-[11px] text-[#fde68a]/75 mb-2">
                 {accountTypeLabel} · Share this ID if you need help with leaderboard sync or account recovery.
               </p>
@@ -325,47 +295,9 @@ export function InfoModal({
                 </button>
               </div>
             </section>
-
-            <section data-testid="info-section-7" className="bg-[#1a0d05] border border-[#78350f] rounded-2xl p-3.5">
-              <SectionHeading number={7} title="Engine & Tech Specs" />
-              <div className="space-y-1.5">
-                <div className="flex justify-between gap-3 border-b border-[#78350f]/45 pb-1">
-                  <span className="text-[#fde68a]">Renderer</span>
-                  <span className="text-end">Three.js WebGL · Procedural PBR</span>
-                </div>
-                <div className="flex justify-between gap-3 border-b border-[#78350f]/45 pb-1">
-                  <span className="text-[#fde68a]">Runtime</span>
-                  <span className="text-end">React 19 · TypeScript · Vite</span>
-                </div>
-                <div className="flex justify-between gap-3 border-b border-[#78350f]/45 pb-1">
-                  <span className="text-[#fde68a]">Performance</span>
-                  <span className="text-end">Pooled meshes · Clamped delta-time physics</span>
-                </div>
-                <div className="flex justify-between gap-3">
-                  <span className="text-[#fde68a]">Audio</span>
-                  <span className="text-end">Web Audio SFX mixer + custom soundtrack slot</span>
-                </div>
-              </div>
-            </section>
-
-            <section data-testid="info-section-8" className="bg-[#1a0d05] border border-[#78350f] rounded-2xl p-3.5">
-              <SectionHeading number={8} title="Server Region & Status" />
-              <div className="flex items-center justify-between gap-2 mb-1">
-                <span className="text-[#fde68a] font-semibold">{serverStatus.region}</span>
-                <span
-                  data-testid="info-server-status-label"
-                  className={`font-bold text-[11px] uppercase tracking-wide ${statusToneClass}`}
-                >
-                  {serverStatus.label}
-                </span>
-              </div>
-              <p className="text-[11px] text-[#fde68a]/75">
-                {serverStatus.endpointLabel} · {serverStatus.detail}
-              </p>
-            </section>
           </div>
 
-          {/* GROUP 3: CREDITS & COMMUNITY (09 - 12) */}
+          {/* GROUP 3: CREDITS & COMMUNITY (06 - 09) */}
           <div
             ref={(el) => {
               groupRefs.current.credits = el;
@@ -373,8 +305,8 @@ export function InfoModal({
             data-testid="info-group-credits"
             className="space-y-4 scroll-mt-2"
           >
-            <section data-testid="info-section-9" className="bg-[#1a0d05] border border-[#78350f] rounded-2xl p-3.5">
-              <SectionHeading number={9} title="Core Development Credits" />
+            <section data-testid="info-section-6" className="bg-[#1a0d05] border border-[#78350f] rounded-2xl p-3.5">
+              <SectionHeading number={6} title="Core Development Credits" />
               <div className="space-y-2">
                 {CORE_CREDITS.map((credit, idx) => (
                   <div
@@ -391,8 +323,8 @@ export function InfoModal({
               </div>
             </section>
 
-            <section data-testid="info-section-10" className="bg-[#1a0d05] border border-[#78350f] rounded-2xl p-3.5">
-              <SectionHeading number={10} title="Special Thanks" />
+            <section data-testid="info-section-7" className="bg-[#1a0d05] border border-[#78350f] rounded-2xl p-3.5">
+              <SectionHeading number={7} title="Special Thanks" />
               <p>
                 Warm thanks to every playtester, early runner, and community creator across the{' '}
                 <strong className="text-[#fde68a]">
@@ -402,8 +334,8 @@ export function InfoModal({
               </p>
             </section>
 
-            <section data-testid="info-section-11" className="bg-[#1a0d05] border border-[#78350f] rounded-2xl p-3.5">
-              <SectionHeading number={11} title="Third-Party & Open-Source Licenses" />
+            <section data-testid="info-section-8" className="bg-[#1a0d05] border border-[#78350f] rounded-2xl p-3.5">
+              <SectionHeading number={8} title="Third-Party & Open-Source Licenses" />
               <div className="space-y-1.5">
                 {OPEN_SOURCE_LICENSES.map((lib) => (
                   <div key={lib.name} className="flex items-baseline justify-between gap-2">
@@ -419,8 +351,8 @@ export function InfoModal({
               </div>
             </section>
 
-            <section data-testid="info-section-12" className="bg-[#1a0d05] border border-[#78350f] rounded-2xl p-3.5">
-              <SectionHeading number={12} title="Copyright & Trademark Notices" />
+            <section data-testid="info-section-9" className="bg-[#1a0d05] border border-[#78350f] rounded-2xl p-3.5">
+              <SectionHeading number={9} title="Copyright & Trademark Notices" />
               <p>
                 © {new Date().getFullYear()} <strong>Buna Bolt</strong> &amp;{' '}
                 <strong>Nebelbal Records</strong>. Original music, visual identity, Ethiopian coffee
@@ -430,7 +362,7 @@ export function InfoModal({
             </section>
           </div>
 
-          {/* GROUP 4: LEGAL & ODDS (13 - 16) */}
+          {/* GROUP 4: LEGAL (10 - 12) */}
           <div
             ref={(el) => {
               groupRefs.current.legal = el;
@@ -438,8 +370,8 @@ export function InfoModal({
             data-testid="info-group-legal"
             className="space-y-4 scroll-mt-2"
           >
-            <section data-testid="info-section-13" className="bg-[#1a0d05] border border-[#78350f] rounded-2xl p-3.5">
-              <SectionHeading number={13} title="Terms of Service / EULA" />
+            <section data-testid="info-section-10" className="bg-[#1a0d05] border border-[#78350f] rounded-2xl p-3.5">
+              <SectionHeading number={10} title="Terms of Service / EULA" />
               <p className="mb-2">
                 Play fairly, respect other runners on the leaderboard, and do not tamper with score
                 submissions or Telegram session tokens. Access is provided as-is for personal
@@ -456,8 +388,8 @@ export function InfoModal({
               </a>
             </section>
 
-            <section data-testid="info-section-14" className="bg-[#1a0d05] border border-[#78350f] rounded-2xl p-3.5">
-              <SectionHeading number={14} title="Privacy Policy" />
+            <section data-testid="info-section-11" className="bg-[#1a0d05] border border-[#78350f] rounded-2xl p-3.5">
+              <SectionHeading number={11} title="Privacy Policy" />
               <p>
                 Buna Bolt stores your chosen display profile, avatar selection, gameplay progress
                 (Sini, Rekebots, missions, upgrades), and leaderboard best scores. Local data stays
@@ -467,8 +399,8 @@ export function InfoModal({
               </p>
             </section>
 
-            <section data-testid="info-section-15" className="bg-[#1a0d05] border border-[#78350f] rounded-2xl p-3.5">
-              <SectionHeading number={15} title="Age Rating & Content Warnings" />
+            <section data-testid="info-section-12" className="bg-[#1a0d05] border border-[#78350f] rounded-2xl p-3.5">
+              <SectionHeading number={12} title="Age Rating & Content Warnings" />
               <p>
                 Rated suitable for general teen and older audiences (E10+ / PEGI 7 equivalent).
                 Contains mild cartoon slapstick chase humor (wooden <em>mamaseya</em> pursuit),
@@ -476,43 +408,9 @@ export function InfoModal({
                 motion.
               </p>
             </section>
-
-            <section data-testid="info-section-16" className="bg-[#1a0d05] border border-[#78350f] rounded-2xl p-3.5">
-              <div className="flex items-center gap-2 mb-1">
-                <AgelgelSvgIcon className="w-4 h-4 shrink-0" />
-                <div className="flex-1 min-w-0">
-                  <SectionHeading number={16} title="Drop Rates / Odds Disclosure" />
-                </div>
-              </div>
-              <p className="text-[11px] text-[#fde68a]/85 mb-2.5">
-                Every <strong>አገልግል (Agelgel)</strong> container is earned strictly through
-                gameplay (track cadence {odds.spawnIntervalRange}) — <strong>100% free</strong>,
-                zero paid loot boxes, and zero real-money purchases.
-              </p>
-              <div className="text-[11px] text-[#fde68a]/80 mb-2">
-                Summary: Sini rewards {odds.siniTotalPercent}% · Rekebot rewards{' '}
-                {odds.rekebotTotalPercent}% · Total {odds.totalPercent.toFixed(1)}%
-              </div>
-              <div className="divide-y divide-[#78350f]/45 border-t border-b border-[#78350f]/55">
-                {odds.rows.map((row) => (
-                  <div
-                    key={`${row.type}-${row.amount}`}
-                    className="flex items-center justify-between gap-2 py-1 text-[11px]"
-                  >
-                    <span className="text-[#fef3c7]">
-                      {row.label}{' '}
-                      <span className="text-[#fde68a]/65 capitalize">· {row.rarity}</span>
-                    </span>
-                    <span className="font-mono tabular-nums font-bold text-[#facc15]">
-                      {row.probabilityPercent.toFixed(1)}%
-                    </span>
-                  </div>
-                ))}
-              </div>
-            </section>
           </div>
 
-          {/* GROUP 5: SUPPORT & MORE (17 - 20) */}
+          {/* GROUP 5: SUPPORT (13 - 14) */}
           <div
             ref={(el) => {
               groupRefs.current.support = el;
@@ -520,8 +418,8 @@ export function InfoModal({
             data-testid="info-group-support"
             className="space-y-4 scroll-mt-2"
           >
-            <section data-testid="info-section-17" className="bg-[#1a0d05] border border-[#78350f] rounded-2xl p-3.5">
-              <SectionHeading number={17} title="Help / FAQ" />
+            <section data-testid="info-section-13" className="bg-[#1a0d05] border border-[#78350f] rounded-2xl p-3.5">
+              <SectionHeading number={13} title="Help / FAQ" />
               <div className="space-y-2.5">
                 {FAQ_ITEMS.map((item, idx) => (
                   <div
@@ -535,21 +433,22 @@ export function InfoModal({
               </div>
             </section>
 
-            <section data-testid="info-section-18" className="bg-[#1a0d05] border border-[#78350f] rounded-2xl p-3.5">
-              <SectionHeading number={18} title="Contact Support / Report a Bug" />
+            <section data-testid="info-section-14" className="bg-[#1a0d05] border border-[#78350f] rounded-2xl p-3.5">
+              <SectionHeading number={14} title="Contact Support / Report a Bug" />
               <p className="mb-2.5">
                 Reach out on{' '}
                 <a
                   href={INFO_LINKS.supportChannel.href}
                   target="_blank"
                   rel="noopener noreferrer"
+                  data-testid="info-support-link"
+                  onClick={handleOpenSupportLink}
                   className="font-bold text-[#facc15] hover:underline inline-flex items-center gap-1"
                 >
-                  <span>{INFO_LINKS.supportChannel.handle}</span>
+                  <span>{INFO_LINKS.supportChannel.label}</span>
                   <ExternalLink className="w-3 h-3 shrink-0" />
                 </a>{' '}
-                <span className="text-[#fde68a]/70">(placeholder channel)</span> and paste the
-                diagnostic template below.
+                and paste the diagnostic template below.
               </p>
               <button
                 type="button"
@@ -573,58 +472,6 @@ export function InfoModal({
                   </>
                 )}
               </button>
-            </section>
-
-            <section data-testid="info-section-19" className="bg-[#1a0d05] border border-[#78350f] rounded-2xl p-3.5">
-              <SectionHeading number={19} title="Official Website & Social Links" />
-              <div className="divide-y divide-[#78350f]/45">
-                {INFO_LINKS.socials.map((link) => (
-                  <a
-                    key={link.id}
-                    href={link.href}
-                    target="_blank"
-                    rel="noopener noreferrer"
-                    className="flex items-center justify-between gap-2 py-2 hover:text-[#fde047] transition-colors"
-                  >
-                    <div className="min-w-0">
-                      <div className="font-semibold text-[#fef3c7] truncate">{link.label}</div>
-                      <div className="text-[10.5px] text-[#fde68a]/70 truncate">
-                        {link.handle} · {link.note}
-                      </div>
-                    </div>
-                    <ExternalLink className="w-3.5 h-3.5 text-[#f59e0b] shrink-0" />
-                  </a>
-                ))}
-              </div>
-            </section>
-
-            <section data-testid="info-section-20" className="bg-[#1a0d05] border border-[#78350f] rounded-2xl p-3.5">
-              <SectionHeading number={20} title="More Games & Releases" />
-              <p className="text-[11px] text-[#fde68a]/75 mb-2.5">
-                Explore more projects from Nebelbal Records &amp; Teff Tech. Free showcase links
-                only — no in-app purchases.
-              </p>
-              <div className="space-y-2">
-                {INFO_LINKS.moreReleases.map((release, idx) => (
-                  <a
-                    key={release.id}
-                    href={release.href}
-                    target="_blank"
-                    rel="noopener noreferrer"
-                    className={`block py-2 hover:text-[#fde047] transition-colors ${
-                      idx < INFO_LINKS.moreReleases.length - 1 ? 'border-b border-[#78350f]/45' : ''
-                    }`}
-                  >
-                    <div className="flex items-center justify-between gap-2">
-                      <span className="font-bold text-[#fef3c7]">{release.title}</span>
-                      <ExternalLink className="w-3.5 h-3.5 text-[#f59e0b] shrink-0" />
-                    </div>
-                    <div className="text-[10.5px] text-[#fde68a]/75 mt-0.5">
-                      {release.category} · {release.description}
-                    </div>
-                  </a>
-                ))}
-              </div>
             </section>
           </div>
         </div>

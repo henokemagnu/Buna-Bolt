@@ -1,10 +1,4 @@
-import {
-  getReviveCost,
-  MAX_REVIVES_PER_RUN,
-  SURPRISE_BOX_INTERVALS_METERS,
-  SURPRISE_BOX_LOOT_TABLE,
-} from './rules';
-import type { SurpriseBoxRarity } from './types';
+import { getReviveCost, MAX_REVIVES_PER_RUN } from './rules';
 
 const SAVE_ME_COSTS: readonly number[] = Array.from(
   { length: MAX_REVIVES_PER_RUN },
@@ -14,7 +8,7 @@ const SAVE_ME_COSTS: readonly number[] = Array.from(
 declare const __APP_VERSION__: string | undefined;
 declare const __APP_BUILD__: string | undefined;
 
-export type InfoGroupId = 'overview' | 'specs' | 'credits' | 'legal' | 'support';
+export type InfoGroupId = 'overview' | 'info' | 'credits' | 'legal' | 'support';
 
 export interface InfoGroupMeta {
   id: InfoGroupId;
@@ -23,11 +17,11 @@ export interface InfoGroupMeta {
 }
 
 export const INFO_GROUPS: readonly InfoGroupMeta[] = [
-  { id: 'overview', label: 'Overview', sectionRange: '01–04' },
-  { id: 'specs', label: 'Specs', sectionRange: '05–08' },
-  { id: 'credits', label: 'Credits', sectionRange: '09–12' },
-  { id: 'legal', label: 'Legal & Odds', sectionRange: '13–16' },
-  { id: 'support', label: 'Support', sectionRange: '17–20' },
+  { id: 'overview', label: 'Overview', sectionRange: '01–03' },
+  { id: 'info', label: 'Build & ID', sectionRange: '04–05' },
+  { id: 'credits', label: 'Credits', sectionRange: '06–09' },
+  { id: 'legal', label: 'Legal', sectionRange: '10–12' },
+  { id: 'support', label: 'Support', sectionRange: '13–14' },
 ] as const;
 
 export interface InfoSectionDescriptor {
@@ -38,26 +32,20 @@ export interface InfoSectionDescriptor {
 }
 
 export const INFO_SECTIONS: readonly InfoSectionDescriptor[] = [
-  { number: 1, id: 'synopsis', groupId: 'overview', title: 'Game Synopsis' },
-  { number: 2, id: 'how-to-play', groupId: 'overview', title: 'How to Play' },
-  { number: 3, id: 'controls', groupId: 'overview', title: 'Controls Layout' },
-  { number: 4, id: 'patch-notes', groupId: 'overview', title: "What's New" },
-  { number: 5, id: 'version', groupId: 'specs', title: 'Game Version & Build' },
-  { number: 6, id: 'support-id', groupId: 'specs', title: 'Player / Support ID' },
-  { number: 7, id: 'engine-specs', groupId: 'specs', title: 'Engine & Tech Specs' },
-  { number: 8, id: 'server-status', groupId: 'specs', title: 'Server Region & Status' },
-  { number: 9, id: 'core-credits', groupId: 'credits', title: 'Core Development Credits' },
-  { number: 10, id: 'special-thanks', groupId: 'credits', title: 'Special Thanks' },
-  { number: 11, id: 'licenses', groupId: 'credits', title: 'Open-Source Licenses' },
-  { number: 12, id: 'copyright', groupId: 'credits', title: 'Copyright & Trademarks' },
-  { number: 13, id: 'terms', groupId: 'legal', title: 'Terms of Service' },
-  { number: 14, id: 'privacy', groupId: 'legal', title: 'Privacy Policy' },
-  { number: 15, id: 'age-rating', groupId: 'legal', title: 'Age Rating & Content Notes' },
-  { number: 16, id: 'drop-rates', groupId: 'legal', title: 'Agelgel Drop Rates' },
-  { number: 17, id: 'faq', groupId: 'support', title: 'Help & FAQ' },
-  { number: 18, id: 'contact-support', groupId: 'support', title: 'Contact & Bug Report' },
-  { number: 19, id: 'social-links', groupId: 'support', title: 'Website & Socials' },
-  { number: 20, id: 'more-games', groupId: 'support', title: 'More Releases' },
+  { number: 1, id: 'synopsis', groupId: 'overview', title: 'Game Synopsis / Premise' },
+  { number: 2, id: 'how-to-play', groupId: 'overview', title: 'How to Play / Basic Rules' },
+  { number: 3, id: 'patch-notes', groupId: 'overview', title: "Patch Notes / What's New" },
+  { number: 4, id: 'version', groupId: 'info', title: 'Game Version / Build Number' },
+  { number: 5, id: 'support-id', groupId: 'info', title: 'Player / Support ID' },
+  { number: 6, id: 'core-credits', groupId: 'credits', title: 'Core Development Credits' },
+  { number: 7, id: 'special-thanks', groupId: 'credits', title: 'Special Thanks' },
+  { number: 8, id: 'licenses', groupId: 'credits', title: 'Third-Party & Open-Source Licenses' },
+  { number: 9, id: 'copyright', groupId: 'credits', title: 'Copyright & Trademark Notices' },
+  { number: 10, id: 'terms', groupId: 'legal', title: 'Terms of Service / EULA' },
+  { number: 11, id: 'privacy', groupId: 'legal', title: 'Privacy Policy' },
+  { number: 12, id: 'age-rating', groupId: 'legal', title: 'Age Rating & Content Warnings' },
+  { number: 13, id: 'faq', groupId: 'support', title: 'Help / FAQ' },
+  { number: 14, id: 'contact-support', groupId: 'support', title: 'Contact Support / Report a Bug' },
 ] as const;
 
 export interface AppBuildInfo {
@@ -82,135 +70,16 @@ export function getAppBuildInfo(): AppBuildInfo {
   };
 }
 
-export type ServerConnectionState = 'online' | 'cached' | 'offline';
-
-export interface ServerStatusInfo {
-  state: ServerConnectionState;
-  region: string;
-  endpointLabel: string;
-  label: string;
-  detail: string;
-}
-
-export const SERVER_REGION_LABEL = 'europe-west2 (London)';
-export const SERVER_ENDPOINT_LABEL = 'Cloud Sync API · Firestore';
-
-export function resolveServerStatus(params: {
-  isOnline: boolean;
-  hasSyncError: boolean;
-  isSyncing: boolean;
-}): ServerStatusInfo {
-  if (!params.isOnline) {
-    return {
-      state: 'offline',
-      region: SERVER_REGION_LABEL,
-      endpointLabel: SERVER_ENDPOINT_LABEL,
-      label: 'Offline',
-      detail: 'Runs save locally on this device and sync once you reconnect.',
-    };
-  }
-  if (params.hasSyncError) {
-    return {
-      state: 'cached',
-      region: SERVER_REGION_LABEL,
-      endpointLabel: SERVER_ENDPOINT_LABEL,
-      label: 'Cached',
-      detail: 'Showing saved rankings while retrying leaderboard sync.',
-    };
-  }
-  if (params.isSyncing) {
-    return {
-      state: 'cached',
-      region: SERVER_REGION_LABEL,
-      endpointLabel: SERVER_ENDPOINT_LABEL,
-      label: 'Syncing',
-      detail: 'Refreshing personal bests and weekly leaderboard.',
-    };
-  }
-  return {
-    state: 'online',
-    region: SERVER_REGION_LABEL,
-    endpointLabel: SERVER_ENDPOINT_LABEL,
-    label: 'Online',
-    detail: 'Connected to leaderboard and cloud progress sync.',
-  };
-}
-
-export interface AgelgelOddsRow {
-  label: string;
-  type: 'sini' | 'rekebot';
-  amount: number;
-  rarity: SurpriseBoxRarity;
-  probabilityPercent: number;
-}
-
-export function getAgelgelOddsBreakdown(): {
-  rows: AgelgelOddsRow[];
-  totalPercent: number;
-  siniTotalPercent: number;
-  rekebotTotalPercent: number;
-  spawnIntervalRange: string;
-} {
-  const totalWeight = SURPRISE_BOX_LOOT_TABLE.reduce((sum, entry) => sum + entry.weight, 0);
-  const rows: AgelgelOddsRow[] = SURPRISE_BOX_LOOT_TABLE.map((entry) => ({
-    label: entry.reward.label,
-    type: entry.reward.type,
-    amount: entry.reward.amount,
-    rarity: entry.reward.rarity,
-    probabilityPercent: totalWeight > 0 ? Number(((entry.weight / totalWeight) * 100).toFixed(2)) : 0,
-  }));
-  const siniTotalPercent = Number(
-    rows
-      .filter((r) => r.type === 'sini')
-      .reduce((sum, r) => sum + r.probabilityPercent, 0)
-      .toFixed(1),
-  );
-  const rekebotTotalPercent = Number(
-    rows
-      .filter((r) => r.type === 'rekebot')
-      .reduce((sum, r) => sum + r.probabilityPercent, 0)
-      .toFixed(1),
-  );
-  const totalPercent = Number(
-    rows.reduce((sum, r) => sum + r.probabilityPercent, 0).toFixed(1),
-  );
-  const maxInterval = SURPRISE_BOX_INTERVALS_METERS[0] ?? 5000;
-  const minInterval = SURPRISE_BOX_INTERVALS_METERS[SURPRISE_BOX_INTERVALS_METERS.length - 1] ?? 1000;
-  return {
-    rows,
-    totalPercent,
-    siniTotalPercent,
-    rekebotTotalPercent,
-    spawnIntervalRange: `${maxInterval.toLocaleString()}m → ${minInterval.toLocaleString()}m`,
-  };
-}
-
 export const SAVE_ME_SUMMARY = {
   costsText: SAVE_ME_COSTS.join(' → '),
   maxRevives: MAX_REVIVES_PER_RUN,
 } as const;
 
-export const PATCH_NOTES: readonly { heading: string; summary: string }[] = [
-  {
-    heading: 'Hybrid Kitchen Lobby & Zero-Spill IK Heist',
-    summary:
-      'Wait in a sunlit Addis kitchen populated with a Jebena on a Midija brazier, Mukecha mortar, tiered Sini rack, and Mesob while the runner pockets coffee beans cleanly from grounded ጆንያ sacks.',
-  },
-  {
-    heading: 'Fast Kitchen-to-Road Launch Cutscene',
-    summary:
-      'A crisp <= 2.0s escape bursts through the doorway past realistic outer-lane Addis Ababa traffic right into lane 0—tap anytime to skip straight into the run.',
-  },
-  {
-    heading: '3D Traditional አገልግል (Agelgel) Container',
-    summary:
-      'Classic surprise boxes are now hand-stitched cognac-leather Ethiopian Agelgel vessels with woven basketry seams and raw-hide carry loops.',
-  },
-  {
-    heading: '3-Second Post-Revive Countdown & Pause Guard',
-    summary:
-      'After spending Rekebot on Save Me!, a shockwave clears nearby obstacles and the exact same 3 → 2 → 1 resume countdown plays before your grace period begins. Restart and Main Menu now prompt before discarding an active run.',
-  },
+export const PATCH_NOTES: readonly string[] = [
+  'Hybrid Addis kitchen lobby with 3 grounded ጆንያ sacks and zero-spill coffee pocketing.',
+  '<= 2.0s heist-to-road cutscene (tap to skip) with outer-lane Addis traffic.',
+  '3D አገልግል (Agelgel) reward vessels.',
+  'Pause warning modal and 3-second post-revive countdown.',
 ] as const;
 
 export const OPEN_SOURCE_LICENSES: readonly { name: string; license: string; note: string }[] = [
@@ -275,95 +144,25 @@ export interface SafeExternalLink {
   isPlaceholder: boolean;
 }
 
-/**
- * Centralized editable external links and handles.
- * Replace these safe placeholder URLs once final live destinations are ready.
- */
 export const INFO_LINKS: {
   termsUrl: string;
   supportChannel: SafeExternalLink;
-  socials: readonly SafeExternalLink[];
-  moreReleases: readonly {
-    id: string;
-    title: string;
-    category: string;
-    description: string;
-    href: string;
-  }[];
 } = {
   termsUrl: 'https://nebelbalrecords.example.org/buna-bolt/terms',
   supportChannel: {
     id: 'tg-support',
-    label: 'Telegram Support Channel',
-    handle: '@NebelbalSupport',
-    href: 'https://t.me/NebelbalSupport',
-    note: 'Placeholder link — update in centralized gameInfo config before public launch.',
-    isPlaceholder: true,
+    label: 't.me/spursfanforever (Heni Martin)',
+    handle: 't.me/spursfanforever (Heni Martin)',
+    href: 'https://t.me/spursfanforever',
+    note: 'Direct Telegram support',
+    isPlaceholder: false,
   },
-  socials: [
-    {
-      id: 'official-site',
-      label: 'Nebelbal Records',
-      handle: 'nebelbalrecords.example.org',
-      href: 'https://nebelbalrecords.example.org',
-      note: 'Official label & release archive',
-      isPlaceholder: true,
-    },
-    {
-      id: 'heni-portfolio',
-      label: 'Heni Martin',
-      handle: 'henimartin.example.org',
-      href: 'https://henimartin.example.org',
-      note: 'Music, visuals & creative projects',
-      isPlaceholder: true,
-    },
-    {
-      id: 'community-tg',
-      label: 'Community Channel',
-      handle: '@EthiopianAltPeople',
-      href: 'https://t.me/EthiopianAltPeople',
-      note: 'Ethiopian Alternative People Community Network',
-      isPlaceholder: true,
-    },
-    {
-      id: 'teff-tech',
-      label: 'Teff Tech Studio',
-      handle: 'tefftech.example.org',
-      href: 'https://tefftech.example.org',
-      note: 'Interactive web & Telegram mini-app studio',
-      isPlaceholder: true,
-    },
-  ],
-  moreReleases: [
-    {
-      id: 'nebelbal-radio',
-      title: 'Nebelbal Sound Vault',
-      category: 'Music Showcase',
-      description: 'Curated Addis Ababa indie, soul, and experimental sessions from Nebelbal Records.',
-      href: 'https://nebelbalrecords.example.org/releases',
-    },
-    {
-      id: 'teff-arcade',
-      title: 'Teff Tech Mini-Apps',
-      category: 'Web & Telegram Studio',
-      description: 'Lightweight 3D arcade experiments and cultural web tools built for mobile play.',
-      href: 'https://tefftech.example.org/projects',
-    },
-    {
-      id: 'eap-hub',
-      title: 'Alt People Community Hub',
-      category: 'Community Network',
-      description: 'Events, open calls, and collaborative art drops from the Ethiopian Alternative People network.',
-      href: 'https://t.me/EthiopianAltPeople',
-    },
-  ],
 };
 
 export function buildBugReportTemplate(params: {
   supportId: string;
   version: string;
   build: string;
-  serverStatus: string;
   language: string;
   viewport?: string;
 }): string {
@@ -372,7 +171,6 @@ export function buildBugReportTemplate(params: {
     'Buna Bolt Bug Report',
     `Version: v${params.version} (${params.build})`,
     `Support ID: ${params.supportId}`,
-    `Connection: ${params.serverStatus}`,
     `Language: ${params.language}`,
     `Screen: ${viewport}`,
     'What happened:',
