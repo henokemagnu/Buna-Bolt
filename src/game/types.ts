@@ -23,7 +23,8 @@ export type OutfitAccessoryKind =
   | 'gala_tiara'
   | 'backwards_cap'
   | 'wristguards'
-  | 'sport_visor';
+  | 'sport_visor'
+  | 'tibeb_streetwear';
 
 export interface RunnerOutfitDefinition {
   id: RunnerOutfitId;

@@ -41,6 +41,13 @@ function makeStubWorldTextures(): WorldTextures {
     abebeShoeFlagTabMap: c,
     abebeShoeSoleMap: c,
     abebeShoeSoleBump: d,
+    abebeStreetFleeceMap: c,
+    abebeStreetFleeceBump: d,
+    abebeStreetTibebMap: c,
+    abebeStreetTibebBump: d,
+    abebeStreetShoeLeatherMap: c,
+    abebeStreetShoeTongueMap: c,
+    abebeStreetShoeSoleMap: c,
     sefedPowerUpMap: c,
     sefedPowerUpBump: d,
   } as unknown as WorldTextures;
@@ -90,6 +97,44 @@ test('Abebe Ethiopian court sneakers preserve exact sole contact bounds and rich
   }
 
   assert.ok(rig.nitroOutlineMeshes.length > 0, 'Jebena Nitro silhouette outline meshes should be collected');
+});
+
+test('Abebe outfit_2 high-top streetwear sneakers preserve -0.118m sole bounds and ankle collar', () => {
+  const textures = makeStubWorldTextures();
+  const abebeChar = RUNNER_CHARACTERS.find((c) => c.id === 'abebe');
+  assert.ok(abebeChar, 'abebe character should exist');
+
+  const rig = createRunnerRig(abebeChar, textures, 'outfit_2');
+  rig.root.updateMatrixWorld(true);
+
+  for (const legRig of [rig.leftLegRig, rig.rightLegRig]) {
+    assert.equal(legRig.soleBottomOffset, -0.118);
+    assert.equal(legRig.ballLocalZ, 0.102);
+
+    legRig.midsoleGroup.updateMatrixWorld(true);
+    const invAnkle = new THREE.Matrix4().copy(legRig.ankle.matrixWorld).invert();
+    const shoeBox = new THREE.Box3();
+    legRig.midsoleGroup.traverse((obj) => {
+      if (!(obj instanceof THREE.Mesh)) return;
+      obj.geometry.computeBoundingBox();
+      const bb = obj.geometry.boundingBox;
+      if (!bb) return;
+      const toAnkle = new THREE.Matrix4().multiplyMatrices(invAnkle, obj.matrixWorld);
+      shoeBox.union(bb.clone().applyMatrix4(toAnkle));
+    });
+
+    assert.ok(
+      Math.abs(shoeBox.min.y - -0.118) <= 0.003,
+      `Streetwear high-top min.y (${shoeBox.min.y.toFixed(4)}) must remain -0.118`,
+    );
+    assert.ok(
+      shoeBox.max.y >= 0.04 && shoeBox.max.y <= 0.065,
+      `Streetwear high-top max.y (${shoeBox.max.y.toFixed(4)}) must fit cleanly`,
+    );
+
+    // High-top ankle cuff + tibeb rim + tongue extension live cleanly on cuffLagPivot
+    assert.ok(legRig.cuffLagPivot && legRig.cuffLagPivot.children.length >= 3);
+  }
 });
 
 test('Selam and Dawit sneaker rigs continue building cleanly with preserved sole offsets', () => {

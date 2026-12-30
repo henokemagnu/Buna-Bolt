@@ -63,6 +63,13 @@ export interface WorldTextures {
   abebeShoeFlagTabMap: THREE.CanvasTexture;
   abebeShoeSoleMap: THREE.CanvasTexture;
   abebeShoeSoleBump: THREE.CanvasTexture;
+  abebeStreetFleeceMap: THREE.CanvasTexture;
+  abebeStreetFleeceBump: THREE.CanvasTexture;
+  abebeStreetTibebMap: THREE.CanvasTexture;
+  abebeStreetTibebBump: THREE.CanvasTexture;
+  abebeStreetShoeLeatherMap: THREE.CanvasTexture;
+  abebeStreetShoeTongueMap: THREE.CanvasTexture;
+  abebeStreetShoeSoleMap: THREE.CanvasTexture;
   wovenArchMaps: [
     THREE.CanvasTexture,
     THREE.CanvasTexture,
@@ -1976,6 +1983,246 @@ export function createWorldTextures(maxAnisotropy: number, textureScale = 1): Wo
   abebeShoeSoleBump.wrapS = THREE.RepeatWrapping;
   abebeShoeSoleBump.wrapT = THREE.ClampToEdgeWrapping;
 
+  // 13b. Abebe Streetwear (Outfit 2) Reference-Matched Fleece, Woven Tibeb & Matte Black High-Tops
+  const { canvas: stFleeceCanvas, ctx: stfCtx } = makeCanvas(256, 256);
+  const { canvas: stFleeceBmpCanvas, ctx: stfbCtx } = makeCanvas(256, 256);
+  stfCtx.fillStyle = '#1b1a1f';
+  stfCtx.fillRect(0, 0, 256, 256);
+  stfbCtx.fillStyle = '#808080';
+  stfbCtx.fillRect(0, 0, 256, 256);
+  // Fine brushed cotton-fleece & diagonal cargo twill weave grain
+  for (let y = 0; y < 256; y += 2) {
+    stfCtx.fillStyle = y % 4 === 0 ? 'rgba(255,255,255,0.03)' : 'rgba(6,6,8,0.18)';
+    stfCtx.fillRect(0, y, 256, 1);
+    stfbCtx.fillStyle = y % 4 === 0 ? 'rgba(155,155,155,0.22)' : 'rgba(105,105,105,0.22)';
+    stfbCtx.fillRect(0, y, 256, 1);
+  }
+  for (let x = 0; x < 256; x += 3) {
+    stfCtx.fillStyle = x % 6 === 0 ? 'rgba(255,255,255,0.022)' : 'rgba(8,8,10,0.14)';
+    stfCtx.fillRect(x, 0, 1, 256);
+  }
+  for (let i = 0; i < 2400; i++) {
+    const fx = shoeRand(i * 2.1 + 5) * 256;
+    const fy = shoeRand(i * 3.9 + 13) * 256;
+    const light = i % 2 === 0;
+    stfCtx.fillStyle = light ? 'rgba(210, 205, 198, 0.035)' : 'rgba(5, 5, 7, 0.14)';
+    stfCtx.fillRect(fx, fy, 1.5, 1.5);
+    stfbCtx.fillStyle = light ? 'rgba(152, 152, 152, 0.2)' : 'rgba(108, 108, 108, 0.2)';
+    stfbCtx.fillRect(fx, fy, 1.5, 1.5);
+  }
+  const abebeStreetFleeceMap = tuneTex(new THREE.CanvasTexture(stFleeceCanvas), true);
+  abebeStreetFleeceMap.wrapS = THREE.RepeatWrapping;
+  abebeStreetFleeceMap.wrapT = THREE.RepeatWrapping;
+  const abebeStreetFleeceBump = tuneTex(new THREE.CanvasTexture(stFleeceBmpCanvas), false);
+  abebeStreetFleeceBump.wrapS = THREE.RepeatWrapping;
+  abebeStreetFleeceBump.wrapT = THREE.RepeatWrapping;
+
+  // Reference-matched Gold / Crimson / Olive / Cream geometric diamond tibeb woven trim on charcoal ground
+  const { canvas: stTibebCanvas, ctx: sttCtx } = makeCanvas(256, 128);
+  const { canvas: stTibebBmpCanvas, ctx: sttbCtx } = makeCanvas(256, 128);
+  sttCtx.fillStyle = '#171516';
+  sttCtx.fillRect(0, 0, 256, 128);
+  sttbCtx.fillStyle = '#5e5e5e';
+  sttbCtx.fillRect(0, 0, 256, 128);
+
+  // Subtle woven charcoal base hatch
+  for (let y = 0; y < 128; y += 3) {
+    sttCtx.fillStyle = y % 6 === 0 ? 'rgba(255,255,255,0.03)' : 'rgba(0,0,0,0.2)';
+    sttCtx.fillRect(0, y, 256, 1.5);
+  }
+
+  // Top & bottom warm antique gold outer border lines + zig-zag sawtooth teeth
+  for (const [lineY, toothTipY, baseY] of [
+    [5, 22, 10],
+    [119, 106, 118],
+  ] as const) {
+    sttCtx.fillStyle = '#d4ad54';
+    sttCtx.fillRect(0, lineY, 256, 4);
+    sttbCtx.fillStyle = '#bcbcbc';
+    sttbCtx.fillRect(0, lineY, 256, 4);
+
+    for (let x = 0; x < 256; x += 16) {
+      sttCtx.fillStyle = '#e7cf8e';
+      sttCtx.beginPath();
+      sttCtx.moveTo(x, baseY);
+      sttCtx.lineTo(x + 8, toothTipY);
+      sttCtx.lineTo(x + 16, baseY);
+      sttCtx.closePath();
+      sttCtx.fill();
+
+      sttCtx.fillStyle = '#8b1e24';
+      sttCtx.fillRect(x + 6.5, (baseY + toothTipY) * 0.5 - 1.5, 3, 3);
+
+      sttbCtx.fillStyle = '#c8c8c8';
+      sttbCtx.beginPath();
+      sttbCtx.moveTo(x, baseY);
+      sttbCtx.lineTo(x + 8, toothTipY);
+      sttbCtx.lineTo(x + 16, baseY);
+      sttbCtx.closePath();
+      sttbCtx.fill();
+    }
+  }
+
+  // Inner thin framing gold + olive piping rails
+  sttCtx.fillStyle = '#c6993d';
+  sttCtx.fillRect(0, 25, 256, 3);
+  sttCtx.fillRect(0, 100, 256, 3);
+  sttbCtx.fillStyle = '#b4b4b4';
+  sttbCtx.fillRect(0, 25, 256, 3);
+  sttbCtx.fillRect(0, 100, 256, 3);
+
+  // Repeating stepped Ethiopian diamond medallions (alternating crimson & dark-olive cores with cream/gold borders)
+  for (let i = 0; i < 4; i++) {
+    const cx = 32 + i * 64;
+    const cy = 64;
+    const outerFill = i % 2 === 0 ? '#8c1d23' : '#3d4d2a';
+    const innerFill = i % 2 === 0 ? '#3d4d2a' : '#8c1d23';
+
+    const fillDiamond = (
+      ctx: CanvasRenderingContext2D,
+      rx: number,
+      ry: number,
+      color: string,
+    ) => {
+      ctx.fillStyle = color;
+      ctx.beginPath();
+      ctx.moveTo(cx, cy - ry);
+      ctx.lineTo(cx + rx, cy);
+      ctx.lineTo(cx, cy + ry);
+      ctx.lineTo(cx - rx, cy);
+      ctx.closePath();
+      ctx.fill();
+    };
+
+    fillDiamond(sttCtx, 29, 32, '#d8b25c');
+    fillDiamond(sttCtx, 24, 26, '#181516');
+    fillDiamond(sttCtx, 20, 22, outerFill);
+    fillDiamond(sttCtx, 13, 14, '#ecdab0');
+    fillDiamond(sttCtx, 9, 10, innerFill);
+    fillDiamond(sttCtx, 4, 4.5, '#f2e4bd');
+
+    fillDiamond(sttbCtx, 29, 32, '#d8d8d8');
+    fillDiamond(sttbCtx, 24, 26, '#646464');
+    fillDiamond(sttbCtx, 20, 22, '#cfcfcf');
+    fillDiamond(sttbCtx, 9, 10, '#ededed');
+
+    // Lattice chevron connectors between adjacent diamond medallions
+    for (const sx of [-32, 32] as const) {
+      sttCtx.fillStyle = sx < 0 ? '#c99f44' : '#7b2429';
+      sttCtx.beginPath();
+      sttCtx.moveTo(cx + sx, cy - 18);
+      sttCtx.lineTo(cx + sx * 0.56, cy);
+      sttCtx.lineTo(cx + sx, cy + 18);
+      sttCtx.closePath();
+      sttCtx.fill();
+
+      sttCtx.fillStyle = '#e8d49c';
+      sttCtx.fillRect(cx + sx * 0.72 - 1.5, cy - 1.5, 3, 3);
+    }
+  }
+  // Fine embroidery cross-thread shimmer across entire ribbon
+  sttCtx.strokeStyle = 'rgba(255, 244, 212, 0.14)';
+  sttCtx.lineWidth = 1;
+  for (let x = 2; x < 256; x += 4) {
+    sttCtx.beginPath();
+    sttCtx.moveTo(x, 4);
+    sttCtx.lineTo(x, 124);
+    sttCtx.stroke();
+  }
+  const abebeStreetTibebMap = tuneTex(new THREE.CanvasTexture(stTibebCanvas), true);
+  abebeStreetTibebMap.wrapS = THREE.RepeatWrapping;
+  abebeStreetTibebMap.wrapT = THREE.ClampToEdgeWrapping;
+  const abebeStreetTibebBump = tuneTex(new THREE.CanvasTexture(stTibebBmpCanvas), false);
+  abebeStreetTibebBump.wrapS = THREE.RepeatWrapping;
+  abebeStreetTibebBump.wrapT = THREE.ClampToEdgeWrapping;
+
+  // Matte black tumbled sneaker leather for Streetwear High-Tops
+  const { canvas: stShoeCanvas, ctx: stsCtx } = makeCanvas(256, 256);
+  stsCtx.fillStyle = '#1c1b20';
+  stsCtx.fillRect(0, 0, 256, 256);
+  for (let i = 0; i < 2200; i++) {
+    const lx = shoeRand(i * 1.7 + 3) * 256;
+    const ly = shoeRand(i * 3.1 + 9) * 256;
+    const lr = 1.0 + shoeRand(i * 4.3) * 1.6;
+    stsCtx.fillStyle = i % 2 === 0 ? 'rgba(255,255,255,0.045)' : 'rgba(6,6,8,0.2)';
+    stsCtx.beginPath();
+    stsCtx.arc(lx, ly, lr, 0, Math.PI * 2);
+    stsCtx.fill();
+  }
+  const abebeStreetShoeLeatherMap = tuneTex(new THREE.CanvasTexture(stShoeCanvas), true);
+  abebeStreetShoeLeatherMap.wrapS = THREE.RepeatWrapping;
+  abebeStreetShoeLeatherMap.wrapT = THREE.RepeatWrapping;
+
+  // Black sneaker tongue with antique gold Meskel Cross crest (matches high-top photo)
+  const { canvas: stTongueCanvas, ctx: stgCtx } = makeCanvas(256, 256);
+  stgCtx.drawImage(stShoeCanvas, 0, 0);
+  stgCtx.strokeStyle = 'rgba(212, 173, 84, 0.35)';
+  stgCtx.lineWidth = 2;
+  stgCtx.beginPath();
+  stgCtx.roundRect(14, 14, 228, 232, 28);
+  stgCtx.stroke();
+  // Draw antique gold Meskel cross directly onto black tongue canvas
+  stgCtx.save();
+  stgCtx.translate(128, 86);
+  stgCtx.fillStyle = '#d8ae48';
+  stgCtx.strokeStyle = '#9c7422';
+  stgCtx.lineWidth = 2.2;
+  for (let k = 0; k < 4; k++) {
+    stgCtx.save();
+    stgCtx.rotate((k * Math.PI) / 2);
+    stgCtx.beginPath();
+    stgCtx.moveTo(-6, -8);
+    stgCtx.lineTo(-14, -28);
+    stgCtx.lineTo(-22, -28);
+    stgCtx.lineTo(0, -44);
+    stgCtx.lineTo(22, -28);
+    stgCtx.lineTo(14, -28);
+    stgCtx.lineTo(6, -8);
+    stgCtx.closePath();
+    stgCtx.fill();
+    stgCtx.stroke();
+    stgCtx.beginPath();
+    stgCtx.arc(0, -46, 3.6, 0, Math.PI * 2);
+    stgCtx.fill();
+    stgCtx.restore();
+  }
+  stgCtx.beginPath();
+  stgCtx.arc(0, 0, 14, 0, Math.PI * 2);
+  stgCtx.stroke();
+  stgCtx.beginPath();
+  stgCtx.arc(0, 0, 6, 0, Math.PI * 2);
+  stgCtx.fill();
+  stgCtx.restore();
+  stgCtx.font = '700 26px "Inter", "Segoe UI", system-ui, sans-serif';
+  stgCtx.textAlign = 'center';
+  stgCtx.textBaseline = 'middle';
+  stgCtx.fillStyle = '#d8ae48';
+  stgCtx.fillText('ETHIOPIA', 128, 154);
+  const abebeStreetShoeTongueMap = tuneTex(new THREE.CanvasTexture(stTongueCanvas), true);
+
+  // Matte black high-top cupsole sidewall
+  const { canvas: stSoleCanvas, ctx: stslCtx } = makeCanvas(512, 128);
+  stslCtx.fillStyle = '#1b1a1e';
+  stslCtx.fillRect(0, 0, 512, 128);
+  stslCtx.fillStyle = '#2d2b31';
+  stslCtx.fillRect(0, 14, 512, 3);
+  stslCtx.strokeStyle = 'rgba(60, 56, 66, 0.55)';
+  stslCtx.lineWidth = 2.5;
+  for (let x = 0; x < 512; x += 44) {
+    stslCtx.beginPath();
+    stslCtx.moveTo(x + 4, 92);
+    stslCtx.lineTo(x + 4, 42);
+    stslCtx.lineTo(x + 36, 42);
+    stslCtx.lineTo(x + 36, 82);
+    stslCtx.lineTo(x + 16, 82);
+    stslCtx.lineTo(x + 16, 58);
+    stslCtx.lineTo(x + 26, 58);
+    stslCtx.stroke();
+  }
+  const abebeStreetShoeSoleMap = tuneTex(new THREE.CanvasTexture(stSoleCanvas), true);
+  abebeStreetShoeSoleMap.wrapS = THREE.RepeatWrapping;
+  abebeStreetShoeSoleMap.wrapT = THREE.ClampToEdgeWrapping;
+
   // 14. Procedural Ethiopian Woven Arch Textures (4 watermark-free variants + shared coil bump + radial medallions)
   const drawSefedDisc = (
     ctx: CanvasRenderingContext2D,
@@ -2501,6 +2748,13 @@ export function createWorldTextures(maxAnisotropy: number, textureScale = 1): Wo
     abebeShoeFlagTabMap,
     abebeShoeSoleMap,
     abebeShoeSoleBump,
+    abebeStreetFleeceMap,
+    abebeStreetFleeceBump,
+    abebeStreetTibebMap,
+    abebeStreetTibebBump,
+    abebeStreetShoeLeatherMap,
+    abebeStreetShoeTongueMap,
+    abebeStreetShoeSoleMap,
     wovenArchMaps,
     wovenArchMedallionMaps,
     wovenArchCoilBump,

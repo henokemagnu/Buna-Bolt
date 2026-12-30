@@ -2467,9 +2467,25 @@ export function MeModal({
                   aria-hidden="true"
                   className="w-10 h-10 rounded-xl shrink-0 border border-[#78350f]"
                 >
-                  <rect width="28" height="28" rx="6" fill={toHexColor(previewOutfit.shirtColor)} />
-                  <rect x="0" y="18" width="28" height="10" fill={toHexColor(previewOutfit.pantsColor)} />
-                  <rect x="0" y="13" width="28" height="5" fill={toHexColor(previewOutfit.accentColor)} />
+                  {previewOutfit.accessories.includes('tibeb_streetwear') ? (
+                    <>
+                      <rect width="28" height="28" rx="6" fill="#18171c" />
+                      <rect x="3" y="8" width="12" height="3.2" fill="#d4ad54" />
+                      <rect x="4" y="8.8" width="10" height="1.6" fill="#8c1d23" />
+                      <rect x="15.5" y="2" width="4" height="19" fill="#d4ad54" />
+                      <rect x="16.5" y="3" width="2" height="17" fill="#3d4d2a" />
+                      <rect x="2" y="18.5" width="24" height="3" fill="#d4ad54" />
+                      <rect x="2" y="19.3" width="24" height="1.4" fill="#8c1d23" />
+                      <rect x="1.5" y="22" width="2.8" height="6" fill="#d4ad54" />
+                      <rect x="23.7" y="22" width="2.8" height="6" fill="#d4ad54" />
+                    </>
+                  ) : (
+                    <>
+                      <rect width="28" height="28" rx="6" fill={toHexColor(previewOutfit.shirtColor)} />
+                      <rect x="0" y="18" width="28" height="10" fill={toHexColor(previewOutfit.pantsColor)} />
+                      <rect x="0" y="13" width="28" height="5" fill={toHexColor(previewOutfit.accentColor)} />
+                    </>
+                  )}
                 </svg>
 
                 <div className="min-w-0">
@@ -2586,11 +2602,27 @@ export function MeModal({
                         aria-hidden="true"
                         className="w-5 h-5 rounded-md shrink-0 border border-[#78350f]/80"
                       >
-                        <rect width="20" height="20" rx="4" fill={toHexColor(outfit.shirtColor)} />
-                        <rect x="0" y="13" width="20" height="7" fill={toHexColor(outfit.pantsColor)} />
-                        <polygon points="0,12 20,7 20,11 0,16" fill={toHexColor(outfit.accentColor)} />
-                        {outfit.accessories.length > 0 && (
-                          <circle cx="15" cy="5" r="2.2" fill={toHexColor(outfit.accessoryColor)} />
+                        {outfit.accessories.includes('tibeb_streetwear') ? (
+                          <>
+                            <rect width="20" height="20" rx="4" fill="#18171c" />
+                            <rect x="2" y="5.5" width="9" height="2.4" fill="#d4ad54" />
+                            <rect x="3" y="6.2" width="7" height="1" fill="#8c1d23" />
+                            <rect x="11.2" y="1.5" width="2.8" height="13.5" fill="#d4ad54" />
+                            <rect x="12" y="2" width="1.2" height="12.5" fill="#3d4d2a" />
+                            <rect x="1.5" y="13" width="17" height="2.2" fill="#d4ad54" />
+                            <rect x="1.5" y="13.6" width="17" height="1" fill="#8c1d23" />
+                            <rect x="1.2" y="15.6" width="2" height="4.4" fill="#d4ad54" />
+                            <rect x="16.8" y="15.6" width="2" height="4.4" fill="#d4ad54" />
+                          </>
+                        ) : (
+                          <>
+                            <rect width="20" height="20" rx="4" fill={toHexColor(outfit.shirtColor)} />
+                            <rect x="0" y="13" width="20" height="7" fill={toHexColor(outfit.pantsColor)} />
+                            <polygon points="0,12 20,7 20,11 0,16" fill={toHexColor(outfit.accentColor)} />
+                            {outfit.accessories.length > 0 && (
+                              <circle cx="15" cy="5" r="2.2" fill={toHexColor(outfit.accessoryColor)} />
+                            )}
+                          </>
                         )}
                       </svg>
 

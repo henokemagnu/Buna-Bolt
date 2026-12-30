@@ -62,6 +62,13 @@ function makeStubWorldTextures(): WorldTextures {
     abebeShoeFlagTabMap: c,
     abebeShoeSoleMap: c,
     abebeShoeSoleBump: d,
+    abebeStreetFleeceMap: c,
+    abebeStreetFleeceBump: d,
+    abebeStreetTibebMap: c,
+    abebeStreetTibebBump: d,
+    abebeStreetShoeLeatherMap: c,
+    abebeStreetShoeTongueMap: c,
+    abebeStreetShoeSoleMap: c,
     sefedPowerUpMap: c,
     sefedPowerUpBump: d,
   } as unknown as WorldTextures;
@@ -86,6 +93,11 @@ test('Outfit catalog defines 3 outfits per runner with 0 / 30 / 80 Rekebots pric
     assert.equal(outfits[2].costRekebots, 80);
     assert.ok(outfits[2].accessories.length > 0, `${runnerId} outfit_3 should include rig accessories`);
   }
+
+  const abebeStreetwear = getOutfitDefinition('abebe', 'outfit_2');
+  assert.equal(abebeStreetwear.name, 'Tibeb Streetwear');
+  assert.equal(abebeStreetwear.costRekebots, 30);
+  assert.ok(abebeStreetwear.accessories.includes('tibeb_streetwear'));
 });
 
 test('unlockRunnerOutfit enforces character unlock, Rekebot cost, and double-tap protection', () => {
@@ -245,4 +257,28 @@ test('All 9 character-outfit 3D rigs build cleanly, preserve sole/IK anchors, an
       assert.equal(getOutfitDefinition(char.id, outfit.id).id, outfit.id);
     }
   }
+});
+
+test('Abebe Tibeb Streetwear outfit mounts hoodie, hood down, matching cuffs, chest band, and cargo pockets', () => {
+  const textures = makeStubWorldTextures();
+  const abebeChar = RUNNER_CHARACTERS.find((c) => c.id === 'abebe');
+  assert.ok(abebeChar);
+
+  const rig = createRunnerRig(abebeChar, textures, 'outfit_2');
+  const names = new Set<string>();
+  let cuffCount = 0;
+  let cargoPocketCount = 0;
+  rig.root.traverse((obj) => {
+    if (obj.name) names.add(obj.name);
+    if (obj.name === 'outfit_acc_street_cuffs') cuffCount++;
+    if (obj.name === 'outfit_acc_street_cargo_pockets') cargoPocketCount++;
+  });
+
+  assert.equal(rig.tunicSkirtPivot, null, 'Streetwear outfit should replace traditional tunic skirt');
+  assert.ok(names.has('outfit_acc_street_hood'), 'Hood worn down group should exist');
+  assert.ok(names.has('outfit_acc_street_placket'), 'Front zipper tibeb placket should exist');
+  assert.ok(names.has('outfit_acc_street_tee_tibeb'), 'Inner tee chest tibeb band should exist');
+  assert.ok(names.has('outfit_acc_street_hem_tibeb'), 'Hoodie bottom hem tibeb should exist');
+  assert.equal(cuffCount, 2, 'Matching full-length sleeves should have 2 tibeb wrist cuffs');
+  assert.equal(cargoPocketCount, 2, 'Both cargo trouser legs should have thigh cargo pockets');
 });
