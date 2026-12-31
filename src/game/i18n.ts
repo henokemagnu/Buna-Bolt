@@ -193,6 +193,9 @@ export interface Translations {
   freeSurpriseBoxesAvailable: string;
   openFreeSurpriseBox: string;
   freeSurpriseBoxEarned: string;
+  openRunAgelgels: string;
+  unopenedAgelgelsLostWarning: string;
+  leaveDiscardsAgelgelsSub: string;
 
   // Economy Pop-ups
   upgradePrompt: string;
@@ -457,6 +460,9 @@ export const TRANSLATIONS: Record<LanguageCode, Translations> = {
     freeSurpriseBoxesAvailable: '{count} Free Agelgel Ready!',
     openFreeSurpriseBox: 'Open Free Agelgel ({count})',
     freeSurpriseBoxEarned: '+{count} Free አገልግል (Agelgel) Found!',
+    openRunAgelgels: 'Open Agelgels ({count})',
+    unopenedAgelgelsLostWarning: 'Unopened run Agelgels will be lost if you leave.',
+    leaveDiscardsAgelgelsSub: 'Leaving discards {count} unopened',
     upgradePrompt: 'Upgrade {name} to Level {level} (+5s) for {cost} {currency}?',
     remainingCurrencyBalance: 'Remaining balance after purchase: {balance} {currency}',
     notEnoughCurrencyTitle: 'Not Enough {currency}',
@@ -715,6 +721,9 @@ export const TRANSLATIONS: Record<LanguageCode, Translations> = {
     freeSurpriseBoxesAvailable: '{count} ነፃ አገልግል አለ!',
     openFreeSurpriseBox: 'ነፃ አገልግል ክፈት ({count})',
     freeSurpriseBoxEarned: '+{count} ነፃ አገልግል (Agelgel) ተገኘ!',
+    openRunAgelgels: 'አገልግሎችን ክፈት ({count})',
+    unopenedAgelgelsLostWarning: 'ሳይከፍቱ ከወጡ በሩጫው የተገኙት አገልግሎች ይጠፋሉ።',
+    leaveDiscardsAgelgelsSub: 'ከወጡ {count} ያልተከፈቱ ይጠፋሉ',
     upgradePrompt: '{name}ን ወደ ደረጃ {level} (+5s) በ{cost} {currency} ማሻሻል ይፈልጋሉ?',
     remainingCurrencyBalance: 'ከግዢ በኋላ የሚቀረው፡ {balance} {currency}',
     notEnoughCurrencyTitle: 'በቂ {currency} የለም',
@@ -973,6 +982,9 @@ export const TRANSLATIONS: Record<LanguageCode, Translations> = {
     freeSurpriseBoxesAvailable: '¡{count} Agelgel Gratis Listo!',
     openFreeSurpriseBox: 'Abrir Agelgel Gratis ({count})',
     freeSurpriseBoxEarned: '+{count} ¡አገልግል (Agelgel) Gratis!',
+    openRunAgelgels: 'Abrir Agelgels ({count})',
+    unopenedAgelgelsLostWarning: 'Los Agelgels sin abrir de esta carrera se perderán si sales.',
+    leaveDiscardsAgelgelsSub: 'Salir descarta {count} sin abrir',
     upgradePrompt: '¿Mejorar {name} a nivel {level} (+5s) por {cost} {currency}?',
     remainingCurrencyBalance: 'Saldo restante tras la compra: {balance} {currency}',
     notEnoughCurrencyTitle: '{currency} insuficiente',
@@ -1231,6 +1243,9 @@ export const TRANSLATIONS: Record<LanguageCode, Translations> = {
     freeSurpriseBoxesAvailable: '{count} Agelgel gratuit prêt !',
     openFreeSurpriseBox: 'Ouvrir Agelgel Gratuit ({count})',
     freeSurpriseBoxEarned: '+{count} አገልግል (Agelgel) Gratuit !',
+    openRunAgelgels: 'Ouvrir les Agelgels ({count})',
+    unopenedAgelgelsLostWarning: 'Les Agelgels non ouverts de cette course seront perdus si vous quittez.',
+    leaveDiscardsAgelgelsSub: 'Quitter supprime {count} non ouvert(s)',
     upgradePrompt: 'Améliorer {name} au niveau {level} (+5s) pour {cost} {currency} ?',
     remainingCurrencyBalance: 'Solde restant après achat : {balance} {currency}',
     notEnoughCurrencyTitle: '{currency} insuffisant',
@@ -1489,6 +1504,9 @@ export const TRANSLATIONS: Record<LanguageCode, Translations> = {
     freeSurpriseBoxesAvailable: '{count} Gratis-Agelgel bereit!',
     openFreeSurpriseBox: 'Gratis-Agelgel öffnen ({count})',
     freeSurpriseBoxEarned: '+{count} Gratis አገልግል (Agelgel)!',
+    openRunAgelgels: 'Agelgels öffnen ({count})',
+    unopenedAgelgelsLostWarning: 'Ungeöffnete Agelgels aus diesem Lauf gehen beim Verlassen verloren.',
+    leaveDiscardsAgelgelsSub: 'Verlassen verwirft {count} ungeöffnete',
     upgradePrompt: '{name} auf Stufe {level} (+5s) für {cost} {currency} verbessern?',
     remainingCurrencyBalance: 'Restguthaben danach: {balance} {currency}',
     notEnoughCurrencyTitle: 'Nicht genug {currency}',
@@ -1747,6 +1765,9 @@ export const TRANSLATIONS: Record<LanguageCode, Translations> = {
     freeSurpriseBoxesAvailable: 'Бесплатных Agelgel: {count}',
     openFreeSurpriseBox: 'Открыть Agelgel ({count})',
     freeSurpriseBoxEarned: '+{count} Бесплатный አገልግል (Agelgel)!',
+    openRunAgelgels: 'Открыть Agelgel ({count})',
+    unopenedAgelgelsLostWarning: 'Неоткрытые Agelgel за этот забег пропадут при выходе.',
+    leaveDiscardsAgelgelsSub: 'Выход удалит неоткрытых: {count}',
     upgradePrompt: 'Улучшить {name} до ур. {level} (+5s) за {cost} {currency}?',
     remainingCurrencyBalance: 'Остаток после покупки: {balance} {currency}',
     notEnoughCurrencyTitle: 'Недостаточно {currency}',
@@ -2005,6 +2026,9 @@ export const TRANSLATIONS: Record<LanguageCode, Translations> = {
     freeSurpriseBoxesAvailable: '可用免费 Agelgel：{count}',
     openFreeSurpriseBox: '免费开启 Agelgel ({count})',
     freeSurpriseBoxEarned: '+{count} 免费 አገልግል (Agelgel)！',
+    openRunAgelgels: '开启 Agelgel ({count})',
+    unopenedAgelgelsLostWarning: '离开后本局未开启的 Agelgel 将会丢失。',
+    leaveDiscardsAgelgelsSub: '离开将丢弃 {count} 个未开启',
     upgradePrompt: '花费 {cost} {currency} 将 {name} 升至 {level} 级 (+5s)？',
     remainingCurrencyBalance: '购买后剩余：{balance} {currency}',
     notEnoughCurrencyTitle: '{currency}不足',
@@ -2263,6 +2287,9 @@ export const TRANSLATIONS: Record<LanguageCode, Translations> = {
     freeSurpriseBoxesAvailable: '{count} Agelgel مجاني جاهز!',
     openFreeSurpriseBox: 'فتح Agelgel المجاني ({count})',
     freeSurpriseBoxEarned: '+{count} አገልግል (Agelgel) مجاني!',
+    openRunAgelgels: 'فتح Agelgel ({count})',
+    unopenedAgelgelsLostWarning: 'ستضيع سلال Agelgel غير المفتوحة من هذه الجولة إذا غادرت.',
+    leaveDiscardsAgelgelsSub: 'المغادرة تتلف {count} غير مفتوح',
     upgradePrompt: 'ترقية {name} إلى المستوى {level} (+5s) مقابل {cost} {currency}؟',
     remainingCurrencyBalance: 'الرصيد المتبقي بعد الشراء: {balance} {currency}',
     notEnoughCurrencyTitle: 'لا يوجد {currency} كافٍ',

@@ -1193,7 +1193,6 @@ export function applyRunToProfile(
     ? createEmptyMissionStats()
     : nextStats;
 
-  const earnedFreeBoxes = Math.max(0, Math.floor(run.surpriseBoxesCollected ?? 0));
   const netRunRekebots = Math.max(
     0,
     Math.floor(run.rekebotsCollected) - Math.max(0, Math.floor(run.rekebotsSpentInRun ?? 0)),
@@ -1209,7 +1208,6 @@ export function applyRunToProfile(
     missionStats: finalMissionStats,
     freeSurpriseBoxes:
       Math.max(0, Math.floor(profile.freeSurpriseBoxes ?? 0)) +
-      earnedFreeBoxes +
       evalRes.bonusAgelgels,
   });
 
@@ -1411,6 +1409,64 @@ export function openFreeSurpriseBox(
   return {
     success: true,
     updatedProfile,
+    reward,
+  };
+}
+
+export function initRunUnopenedAgelgels(
+  runStats: Pick<RunStats, 'surpriseBoxesCollected'> | null | undefined,
+): number {
+  const raw = runStats?.surpriseBoxesCollected ?? 0;
+  return Number.isFinite(raw) ? Math.max(0, Math.floor(raw)) : 0;
+}
+
+export function discardRunUnopenedAgelgels(): number {
+  return 0;
+}
+
+export function openRunUnopenedAgelgel(
+  profile: PlayerProfile,
+  runUnopenedAgelgels: number,
+  rng: () => number = Math.random,
+): {
+  success: boolean;
+  updatedProfile: PlayerProfile;
+  remainingAgelgels: number;
+  reward?: SurpriseBoxReward;
+  error?: string;
+} {
+  const available = Number.isFinite(runUnopenedAgelgels)
+    ? Math.max(0, Math.floor(runUnopenedAgelgels))
+    : 0;
+  if (available <= 0) {
+    return {
+      success: false,
+      updatedProfile: profile,
+      remainingAgelgels: 0,
+      error: 'No unopened run Agelgels remaining',
+    };
+  }
+
+  const reward = rollSurpriseBoxReward(rng);
+  const nextSini = profile.totalSini + (reward.type === 'sini' ? reward.amount : 0);
+  const nextRekebots =
+    profile.totalRekebots + (reward.type === 'rekebot' ? reward.amount : 0);
+
+  const updatedProfile = sanitizeProfilePayload({
+    ...profile,
+    totalSini: nextSini,
+    totalRekebots: nextRekebots,
+  });
+
+  saveLocalProfile(updatedProfile);
+  if (updatedProfile.uid.startsWith('tg_')) {
+    void saveCloudProfileWithQueue(updatedProfile);
+  }
+
+  return {
+    success: true,
+    updatedProfile,
+    remainingAgelgels: available - 1,
     reward,
   };
 }

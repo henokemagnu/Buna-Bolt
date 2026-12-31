@@ -80,16 +80,19 @@ import {
   clearAllLocalProgressAndCaches,
   clearSubmittedRunIdsCache,
   deductBankedRekebots,
+  discardRunUnopenedAgelgels,
   equipRunnerOutfit,
   fetchGlobalLeaderboard,
   flushPendingCloudSync,
   generateRunId,
   hasPendingSyncForUser,
+  initRunUnopenedAgelgels,
   isStrictlyNewPersonalBest,
   loadCachedLeaderboard,
   loadLocalProfile,
   loadOrCreateCloudProfile,
   openFreeSurpriseBox,
+  openRunUnopenedAgelgel,
   purchaseProfileUpgrade,
   purchaseSurpriseBox,
   resetProgressProfile,
@@ -208,6 +211,9 @@ function BunaBoltApp() {
   const launchLockRef = useRef(false);
   const [runStats, setRunStats] = useState<RunStats>(INITIAL_STATS);
   const [finalStats, setFinalStats] = useState<RunStats>(INITIAL_STATS);
+  const [runUnopenedAgelgels, setRunUnopenedAgelgels] = useState(0);
+  const runUnopenedAgelgelsRef = useRef(0);
+  const gameOverExitLockRef = useRef(false);
 
   const [profile, setProfile] = useState<PlayerProfile>(() => {
     const session = getLocalSession();
@@ -440,17 +446,33 @@ function BunaBoltApp() {
       }
     };
     const onPageHide = () => {
+      if (gameStateRef.current === 'gameover' && runUnopenedAgelgelsRef.current > 0) {
+        gameOverExitLockRef.current = true;
+        runUnopenedAgelgelsRef.current = discardRunUnopenedAgelgels();
+        setRunUnopenedAgelgels(0);
+        setFinalStats(INITIAL_STATS);
+      }
       void flushPendingCloudSync(telegramUserRef.current?.uid);
+    };
+
+    const onBeforeUnload = () => {
+      if (gameStateRef.current === 'gameover' && runUnopenedAgelgelsRef.current > 0) {
+        gameOverExitLockRef.current = true;
+        runUnopenedAgelgelsRef.current = discardRunUnopenedAgelgels();
+        setRunUnopenedAgelgels(0);
+      }
     };
 
     window.addEventListener('online', onOnline);
     window.addEventListener('focus', onFocus);
     window.addEventListener('pagehide', onPageHide);
+    window.addEventListener('beforeunload', onBeforeUnload);
     document.addEventListener('visibilitychange', onVisibilityChange);
     return () => {
       window.removeEventListener('online', onOnline);
       window.removeEventListener('focus', onFocus);
       window.removeEventListener('pagehide', onPageHide);
+      window.removeEventListener('beforeunload', onBeforeUnload);
       document.removeEventListener('visibilitychange', onVisibilityChange);
     };
   }, [reconcileAndRefreshLeaderboard]);
@@ -806,6 +828,10 @@ function BunaBoltApp() {
 
     clearMissionToastState();
     clearMilestoneToastState();
+    gameOverExitLockRef.current = false;
+    const collectedRunAgelgels = initRunUnopenedAgelgels(endedStats);
+    runUnopenedAgelgelsRef.current = collectedRunAgelgels;
+    setRunUnopenedAgelgels(collectedRunAgelgels);
     setFinalStats(endedStats);
     lastFinishedRunRef.current = { runId, stats: endedStats, isNewBest };
 
@@ -969,6 +995,10 @@ function BunaBoltApp() {
     clearMissionToastState();
     clearMilestoneToastState();
     initMissionRunTrack(profileRef.current);
+    gameOverExitLockRef.current = true;
+    runUnopenedAgelgelsRef.current = discardRunUnopenedAgelgels();
+    setRunUnopenedAgelgels(0);
+    setFinalStats(INITIAL_STATS);
     resumeCountdownRef.current = null;
     setResumeCountdown(null);
     setOpenModal(null);
@@ -996,6 +1026,9 @@ function BunaBoltApp() {
     clearMissionToastState();
     clearMilestoneToastState();
     initMissionRunTrack(profileRef.current);
+    runUnopenedAgelgelsRef.current = discardRunUnopenedAgelgels();
+    setRunUnopenedAgelgels(0);
+    setFinalStats(INITIAL_STATS);
     resumeCountdownRef.current = null;
     setResumeCountdown(null);
     setOpenModal(null);
@@ -1122,6 +1155,10 @@ function BunaBoltApp() {
     clearMissionToastState();
     clearMilestoneToastState();
     initMissionRunTrack(profileRef.current);
+    gameOverExitLockRef.current = true;
+    runUnopenedAgelgelsRef.current = discardRunUnopenedAgelgels();
+    setRunUnopenedAgelgels(0);
+    setFinalStats(INITIAL_STATS);
     resumeCountdownRef.current = null;
     setResumeCountdown(null);
     setOpenModal(null);
@@ -1135,6 +1172,20 @@ function BunaBoltApp() {
     audioManager.playMenuClick();
     worldRef.current?.returnToTitle();
   }, [clearMilestoneToastState, clearMissionToastState, initMissionRunTrack]);
+
+  const handleGameOverRestart = useCallback(() => {
+    if (gameStateRef.current !== 'gameover' || gameOverExitLockRef.current) return;
+    gameOverExitLockRef.current = true;
+    runUnopenedAgelgelsRef.current = discardRunUnopenedAgelgels();
+    setRunUnopenedAgelgels(0);
+    setFinalStats(INITIAL_STATS);
+    handleStart();
+  }, [handleStart]);
+
+  const handleGameOverMainMenu = useCallback(() => {
+    if (gameStateRef.current !== 'gameover' || gameOverExitLockRef.current) return;
+    handleAbortToMainMenu();
+  }, [handleAbortToMainMenu]);
 
   const handleProceedPauseConfirm = useCallback(() => {
     if (pauseExitLockRef.current) return;
@@ -1309,6 +1360,7 @@ function BunaBoltApp() {
   const handleOpenFreeSurpriseBox = useCallback((): SurpriseBoxReward | null => {
     const res = openFreeSurpriseBox(profileRef.current);
     if (res.success && res.reward) {
+      profileRef.current = res.updatedProfile;
       setProfile(res.updatedProfile);
       if (telegramUserRef.current) {
         void saveCloudProfileWithQueue(res.updatedProfile);
@@ -1316,6 +1368,31 @@ function BunaBoltApp() {
       return res.reward;
     }
     return null;
+  }, []);
+
+  const handleOpenRunAgelgel = useCallback((): {
+    reward: SurpriseBoxReward;
+    remaining: number;
+  } | null => {
+    if (
+      gameStateRef.current !== 'gameover' ||
+      gameOverExitLockRef.current ||
+      runUnopenedAgelgelsRef.current <= 0
+    ) {
+      return null;
+    }
+    const res = openRunUnopenedAgelgel(profileRef.current, runUnopenedAgelgelsRef.current);
+    if (!res.success || !res.reward) {
+      return null;
+    }
+    runUnopenedAgelgelsRef.current = res.remainingAgelgels;
+    setRunUnopenedAgelgels(res.remainingAgelgels);
+    profileRef.current = res.updatedProfile;
+    setProfile(res.updatedProfile);
+    return {
+      reward: res.reward,
+      remaining: res.remainingAgelgels,
+    };
   }, []);
 
   const handleSignIn = useCallback(async () => {
@@ -1380,6 +1457,9 @@ function BunaBoltApp() {
     const freshProfile = clearAllLocalProgressAndCaches();
     clearSubmittedRunIdsCache();
     lastFinishedRunRef.current = null;
+    runUnopenedAgelgelsRef.current = discardRunUnopenedAgelgels();
+    setRunUnopenedAgelgels(0);
+    setFinalStats(INITIAL_STATS);
     setActiveSession(null);
     setProfile(freshProfile);
     setLeaderboardEntries([]);
@@ -1410,6 +1490,9 @@ function BunaBoltApp() {
     const freshProfile = clearAllLocalProgressAndCaches();
     clearSubmittedRunIdsCache();
     lastFinishedRunRef.current = null;
+    runUnopenedAgelgelsRef.current = discardRunUnopenedAgelgels();
+    setRunUnopenedAgelgels(0);
+    setFinalStats(INITIAL_STATS);
     setActiveSession(null);
     setTelegramUser(null);
     setTelegramNotice(null);
@@ -1588,6 +1671,8 @@ function BunaBoltApp() {
     clearMissionToastState();
     clearMilestoneToastState();
     setNewlyCompletedMissions([]);
+    runUnopenedAgelgelsRef.current = discardRunUnopenedAgelgels();
+    setRunUnopenedAgelgels(0);
     setFinalStats(INITIAL_STATS);
     setLeaderboardSyncStatus('idle');
     setOpenModal(null);
@@ -1799,6 +1884,8 @@ function BunaBoltApp() {
     setNewlyCompletedMissions([]);
     setLastSetBonusRekebots(0);
     setLastSetBonusAgelgels(0);
+    runUnopenedAgelgelsRef.current = discardRunUnopenedAgelgels();
+    setRunUnopenedAgelgels(0);
     setRunStats(INITIAL_STATS);
     setFinalStats(INITIAL_STATS);
     setLeaderboardEntries([]);
@@ -1911,7 +1998,7 @@ function BunaBoltApp() {
 
       if (state === 'gameover' && (e.code === 'Enter' || e.code === 'Space')) {
         e.preventDefault();
-        handleStart();
+        handleGameOverRestart();
         return;
       }
 
@@ -1935,7 +2022,7 @@ function BunaBoltApp() {
     window.addEventListener('keydown', onKeyDown);
     return () => window.removeEventListener('keydown', onKeyDown);
   }, [
-    handleStart,
+    handleGameOverRestart,
     handleLaunchFromLobby,
     handleToggleMute,
     handleResumeRequest,
@@ -2232,11 +2319,12 @@ function BunaBoltApp() {
             newlyCompleted={newlyCompletedMissions}
             bonusRekebots={lastSetBonusRekebots}
             bonusAgelgels={lastSetBonusAgelgels}
+            runUnopenedAgelgels={runUnopenedAgelgels}
             isSignedIn={Boolean(telegramUser)}
             leaderboardSyncStatus={leaderboardSyncStatus}
-            onOpenFreeSurpriseBox={handleOpenFreeSurpriseBox}
-            onRestart={handleStart}
-            onMainMenu={() => worldRef.current?.returnToTitle()}
+            onOpenRunAgelgel={handleOpenRunAgelgel}
+            onRestart={handleGameOverRestart}
+            onMainMenu={handleGameOverMainMenu}
             onSignInAndSubmit={handleSignInAndSubmit}
           />
         )}

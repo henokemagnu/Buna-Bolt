@@ -607,8 +607,10 @@ interface GameOverModalProps {
   newlyCompleted: MissionDefinition[];
   bonusRekebots: number;
   bonusAgelgels?: number;
+  runUnopenedAgelgels?: number;
   isSignedIn: boolean;
   leaderboardSyncStatus: 'idle' | 'saving' | 'saved' | 'queued' | 'guest' | 'error';
+  onOpenRunAgelgel?: () => { reward: SurpriseBoxReward; remaining: number } | null;
   onOpenFreeSurpriseBox?: () => SurpriseBoxReward | null;
   onRestart: () => void;
   onMainMenu: () => void;
@@ -621,8 +623,10 @@ export function GameOverModal({
   newlyCompleted,
   bonusRekebots,
   bonusAgelgels = 0,
+  runUnopenedAgelgels,
   isSignedIn,
   leaderboardSyncStatus,
+  onOpenRunAgelgel,
   onOpenFreeSurpriseBox,
   onRestart,
   onMainMenu,
@@ -631,12 +635,20 @@ export function GameOverModal({
   const { t, language, languageMeta } = useLanguage();
   const [freeBoxState, setFreeBoxState] = useState<'idle' | 'opening' | 'reward'>('idle');
   const [freeBoxReward, setFreeBoxReward] = useState<SurpriseBoxReward | null>(null);
-  const freeBoxesAvailable = profile.freeSurpriseBoxes ?? 0;
-  const collectedBoxesThisRun = finalStats.surpriseBoxesCollected ?? 0;
+  const [isExiting, setIsExiting] = useState(false);
+  const exitLockRef = useRef(false);
+  const collectedBoxesThisRun = Math.max(0, Math.floor(finalStats.surpriseBoxesCollected ?? 0));
+  const remainingRunAgelgels = Math.max(
+    0,
+    Math.floor(runUnopenedAgelgels ?? collectedBoxesThisRun),
+  );
 
   const freeBoxTimerRef = useRef<number | null>(null);
   useEffect(() => {
+    exitLockRef.current = false;
+    setIsExiting(false);
     return () => {
+      exitLockRef.current = true;
       if (freeBoxTimerRef.current !== null) {
         window.clearTimeout(freeBoxTimerRef.current);
         freeBoxTimerRef.current = null;
@@ -645,14 +657,25 @@ export function GameOverModal({
   }, []);
 
   const handleOpenGameOverFreeBox = () => {
-    if (!onOpenFreeSurpriseBox || freeBoxesAvailable <= 0 || freeBoxState === 'opening') return;
+    if (
+      exitLockRef.current ||
+      remainingRunAgelgels <= 0 ||
+      freeBoxState === 'opening' ||
+      (!onOpenRunAgelgel && !onOpenFreeSurpriseBox)
+    ) {
+      return;
+    }
     audioManager.playMenuClick();
     setFreeBoxState('opening');
     setFreeBoxReward(null);
     if (freeBoxTimerRef.current !== null) window.clearTimeout(freeBoxTimerRef.current);
     freeBoxTimerRef.current = window.setTimeout(() => {
       freeBoxTimerRef.current = null;
-      const reward = onOpenFreeSurpriseBox();
+      if (exitLockRef.current) return;
+      const reward = onOpenRunAgelgel
+        ? (onOpenRunAgelgel()?.reward ?? null)
+        : (onOpenFreeSurpriseBox?.() ?? null);
+      if (exitLockRef.current) return;
       if (reward) {
         setFreeBoxReward(reward);
         setFreeBoxState('reward');
@@ -662,6 +685,20 @@ export function GameOverModal({
       }
     }, 500);
   };
+
+  const handleExitWithDiscardGuard = (exitAction: () => void) => {
+    if (exitLockRef.current) return;
+    exitLockRef.current = true;
+    setIsExiting(true);
+    if (freeBoxTimerRef.current !== null) {
+      window.clearTimeout(freeBoxTimerRef.current);
+      freeBoxTimerRef.current = null;
+    }
+    setFreeBoxState('idle');
+    setFreeBoxReward(null);
+    exitAction();
+  };
+
   return (
     <div className="absolute inset-0 z-30 flex items-center justify-center bg-black/35 p-3.5 overflow-y-auto">
       <div
@@ -748,8 +785,8 @@ export function GameOverModal({
           </div>
         )}
 
-        {/* Free Surprise Box Earned / Banked */}
-        {(collectedBoxesThisRun > 0 || freeBoxReward !== null) && (
+        {/* Run-Collected Unopened Agelgels (Open or Discard on Exit) */}
+        {(remainingRunAgelgels > 0 || freeBoxReward !== null) && (
           <div
             data-testid="gameover-free-box-card"
             className="rounded-2xl bg-[#331807] border border-[#f59e0b]/80 p-3 mb-4 space-y-2 text-center"
@@ -761,8 +798,8 @@ export function GameOverModal({
                   className="w-5 h-5 shrink-0"
                 />
                 <span>
-                  {freeBoxesAvailable > 0
-                    ? formatText(t.freeSurpriseBoxesAvailable, { count: freeBoxesAvailable })
+                  {remainingRunAgelgels > 0
+                    ? formatText(t.freeSurpriseBoxesAvailable, { count: remainingRunAgelgels })
                     : t.agelgelFullTitle}
                 </span>
               </span>
@@ -806,21 +843,29 @@ export function GameOverModal({
               );
             })()}
 
-            {freeBoxesAvailable > 0 && onOpenFreeSurpriseBox && (
-              <button
-                type="button"
-                data-testid="gameover-open-free-box-btn"
-                disabled={freeBoxState === 'opening'}
-                onClick={handleOpenGameOverFreeBox}
-                className="w-full py-2 px-3 rounded-xl bg-gradient-to-r from-[#d97706] via-[#f59e0b] to-[#fbbf24] hover:from-[#b45309] hover:to-[#f59e0b] disabled:opacity-60 text-[#231208] font-extrabold text-xs flex items-center justify-center gap-1.5 shadow-md cursor-pointer"
-              >
-                <AgelgelSvgIcon isOpen={freeBoxState === 'opening'} className="w-4 h-4 shrink-0" />
-                <span>
-                  {freeBoxState === 'opening'
-                    ? t.opening
-                    : formatText(t.openFreeSurpriseBox, { count: freeBoxesAvailable })}
-                </span>
-              </button>
+            {remainingRunAgelgels > 0 && (onOpenRunAgelgel || onOpenFreeSurpriseBox) && (
+              <>
+                <button
+                  type="button"
+                  data-testid="gameover-open-free-box-btn"
+                  disabled={freeBoxState === 'opening' || isExiting}
+                  onClick={handleOpenGameOverFreeBox}
+                  className="w-full py-2 px-3 rounded-xl bg-gradient-to-r from-[#d97706] via-[#f59e0b] to-[#fbbf24] hover:from-[#b45309] hover:to-[#f59e0b] disabled:opacity-60 text-[#231208] font-extrabold text-xs flex items-center justify-center gap-1.5 shadow-md cursor-pointer"
+                >
+                  <AgelgelSvgIcon isOpen={freeBoxState === 'opening'} className="w-4 h-4 shrink-0" />
+                  <span>
+                    {freeBoxState === 'opening'
+                      ? t.opening
+                      : formatText(t.openRunAgelgels, { count: remainingRunAgelgels })}
+                  </span>
+                </button>
+                <p
+                  data-testid="gameover-agelgel-discard-warning"
+                  className="text-[11px] font-semibold text-[#fbbf24]/95 leading-snug"
+                >
+                  {t.unopenedAgelgelsLostWarning}
+                </p>
+              </>
             )}
           </div>
         )}
@@ -858,21 +903,31 @@ export function GameOverModal({
           <button
             type="button"
             data-start="true"
-            onClick={onRestart}
-            className="flex-1 py-3 rounded-xl bg-[#f59e0b] hover:bg-[#fbbf24] text-[#231208] font-laser uppercase text-lg leading-none flex items-center justify-center gap-2 cursor-pointer"
+            disabled={isExiting}
+            onClick={() => handleExitWithDiscardGuard(onRestart)}
+            className="flex-1 py-3 rounded-xl bg-[#f59e0b] hover:bg-[#fbbf24] disabled:opacity-60 text-[#231208] font-laser uppercase text-lg leading-none flex items-center justify-center gap-2 cursor-pointer"
           >
             <RotateCcw className="w-5 h-5" />
             {t.runAgain}
           </button>
           <button
             type="button"
-            onClick={onMainMenu}
-            className="px-4 py-3 rounded-xl bg-[#1a0d05] hover:bg-[#2b1609] border border-[#78350f] text-[#fde68a] font-bold text-sm flex items-center justify-center gap-1.5 cursor-pointer"
+            disabled={isExiting}
+            onClick={() => handleExitWithDiscardGuard(onMainMenu)}
+            className="px-4 py-3 rounded-xl bg-[#1a0d05] hover:bg-[#2b1609] disabled:opacity-60 border border-[#78350f] text-[#fde68a] font-bold text-sm flex items-center justify-center gap-1.5 cursor-pointer"
           >
             <Home className="w-4 h-4" />
             {t.menu}
           </button>
         </div>
+        {remainingRunAgelgels > 0 && (
+          <div
+            data-testid="gameover-exit-discard-note"
+            className="mt-2 text-center text-[11px] font-semibold text-[#fca5a5]"
+          >
+            {formatText(t.leaveDiscardsAgelgelsSub, { count: remainingRunAgelgels })}
+          </div>
+        )}
       </div>
     </div>
   );

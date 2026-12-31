@@ -142,9 +142,14 @@ import {
   applyRunToProfile,
   createDefaultProfile,
   deductBankedRekebots,
+  discardRunUnopenedAgelgels,
+  initRunUnopenedAgelgels,
   openFreeSurpriseBox,
+  openRunUnopenedAgelgel,
   purchaseProfileUpgrade,
   purchaseSurpriseBox,
+  reconcileCloudAndLocalProfiles,
+  resetProgressProfile,
   sanitizeProfilePayload,
   upgradePowerUp,
 } from '../services/progression';
@@ -1307,7 +1312,7 @@ test('Surprise Box cadence intervals drop from 5000m to 1000m across tiers 0-5 a
   });
   assert.equal(withoutBox.collectibles.some((c) => c.kind === 'surprise_box'), false);
 
-  const withBox = generateTrackPattern(5000, Math.random, false, 18, 60, {
+  const withBox = generateTrackPattern(5000, () => 0.5, false, 18, 60, {
     spawnSurpriseBox: true,
   });
   const box = withBox.collectibles.find((c) => c.kind === 'surprise_box');
@@ -1363,8 +1368,8 @@ test('Upgrades economy, atomic deduction, free Surprise Box tokens, server/clien
   assert.equal(boxUpgrade.updatedProfile.totalSini, 0);
   profile = boxUpgrade.updatedProfile;
 
-  // Collecting Surprise Boxes in a run credits freeSurpriseBoxes
-  const runResult = applyRunToProfile(profile, {
+  // Collecting Agelgels in a run tracks runUnopenedAgelgels separately without banking into persistent freeSurpriseBoxes
+  const runPayload = {
     distance: 2500,
     multiplierLevel: 1,
     coinsCollected: 40,
@@ -1378,19 +1383,40 @@ test('Upgrades economy, atomic deduction, free Surprise Box tokens, server/clien
     activePowerUp: { type: null, remaining: 0, duration: 0 },
     hasShield: false,
     funnyQuip: null,
-  });
+  };
+  const runResult = applyRunToProfile(profile, runPayload);
   profile = runResult.updatedProfile;
-  assert.equal(profile.freeSurpriseBoxes, 2);
+  assert.equal(profile.freeSurpriseBoxes, 0);
 
-  // Opening a free Surprise Box spends 1 token and 0 Sini
-  const siniBeforeFreeOpen = profile.totalSini;
-  const freeOpen = openFreeSurpriseBox(profile, () => 0.1);
+  // Run-scoped Agelgels open one by one on Game Over without touching persistent freeSurpriseBoxes
+  let runUnopened = initRunUnopenedAgelgels(runPayload);
+  assert.equal(runUnopened, 2);
+  const siniBeforeRunOpen = profile.totalSini;
+  const rekebotsBeforeRunOpen = profile.totalRekebots;
+  const runOpen = openRunUnopenedAgelgel(profile, runUnopened, () => 0.1);
+  assert.equal(runOpen.success, true);
+  assert.ok(runOpen.reward);
+  assert.equal(runOpen.remainingAgelgels, 1);
+  runUnopened = runOpen.remainingAgelgels;
+  profile = runOpen.updatedProfile;
+  assert.equal(profile.freeSurpriseBoxes, 0);
+  if (runOpen.reward?.type === 'sini') {
+    assert.equal(profile.totalSini, siniBeforeRunOpen + runOpen.reward.amount);
+  } else if (runOpen.reward?.type === 'rekebot') {
+    assert.equal(profile.totalRekebots, rekebotsBeforeRunOpen + runOpen.reward.amount);
+  }
+
+  // Persistent freeSurpriseBoxes (e.g., from mission set rewards) open independently via openFreeSurpriseBox
+  const profileWithMissionBox = sanitizeProfilePayload({ ...profile, freeSurpriseBoxes: 2 });
+  const siniBeforeFreeOpen = profileWithMissionBox.totalSini;
+  const freeOpen = openFreeSurpriseBox(profileWithMissionBox, () => 0.1);
   assert.equal(freeOpen.success, true);
   assert.ok(freeOpen.reward);
   assert.equal(freeOpen.updatedProfile.freeSurpriseBoxes, 1);
   if (freeOpen.reward?.type === 'sini') {
     assert.equal(freeOpen.updatedProfile.totalSini, siniBeforeFreeOpen + freeOpen.reward.amount);
   }
+  profile = sanitizeProfilePayload({ ...freeOpen.updatedProfile, freeSurpriseBoxes: 0 });
 
   // Client & Server sanitization preserve and clamp upgrade tiers & freeSurpriseBoxes
   const sanitizedClient = sanitizeProfilePayload({
@@ -1412,7 +1438,7 @@ test('Upgrades economy, atomic deduction, free Surprise Box tokens, server/clien
   assert.equal(sanitizedServer.upgrades?.powerUpAbundanceTier, 3);
   assert.equal(sanitizedServer.freeSurpriseBoxes, 2);
 
-  // Translations cover tabUpgrades and upgrade titles across all locales (including en, am, es, ar)
+  // Translations cover tabUpgrades, upgrade titles, and run Agelgel discard warnings across all 8 locales
   for (const opt of LANGUAGE_OPTIONS) {
     const dict = TRANSLATIONS[opt.code];
     assert.ok(dict.tabUpgrades.trim().length > 0);
@@ -1422,7 +1448,85 @@ test('Upgrades economy, atomic deduction, free Surprise Box tokens, server/clien
     assert.ok(dict.upgradeAbundanceTagline.trim().length > 0);
     assert.ok(dict.upgradeAbundancePrompt.trim().length > 0);
     assert.ok(dict.openFreeSurpriseBox.trim().length > 0);
+    assert.ok(dict.openRunAgelgels.trim().length > 0);
+    assert.ok(dict.unopenedAgelgelsLostWarning.trim().length > 0);
+    assert.ok(dict.leaveDiscardsAgelgelsSub.trim().length > 0);
   }
+});
+
+test('Unopened run-collected Agelgels discard cleanly on Game Over exit without corrupting synced inventory or reset state', async () => {
+  const baseProfile = sanitizeProfilePayload({
+    ...createDefaultProfile('local_runner', 'Agelgel Runner'),
+    totalSini: 400,
+    totalRekebots: 5,
+    freeSurpriseBoxes: 1, // e.g., earned earlier from a completed Mission Set
+  });
+
+  // Collect 2 run Agelgels during gameplay (including surviving Save Me)
+  const endedRun = {
+    distance: 1800,
+    multiplierLevel: 1,
+    coinsCollected: 60,
+    rekebotsCollected: 2,
+    surpriseBoxesCollected: 2,
+    powerupsCollected: 1,
+    score: 1866,
+    jumpsCount: 8,
+    slidesCount: 4,
+    revivesUsed: 1,
+    rekebotsSpentInRun: 1,
+    speed: 17,
+    activePowerUp: { type: null, remaining: 0, duration: 0 },
+    hasShield: false,
+    funnyQuip: null,
+  };
+
+  const applied = applyRunToProfile(baseProfile, endedRun, 1);
+  let profile = applied.updatedProfile;
+  // Persistent inventory keeps its pre-existing 1 mission box, NOT the 2 road pickups
+  assert.equal(profile.freeSurpriseBoxes, 1);
+  assert.equal(profile.totalSini, 460);
+  assert.equal(profile.totalRekebots, 6);
+
+  // Case A: Player opens 1 of 2 on Game Over, then leaves -> 1 reward kept, 1 discarded
+  let runUnopened = initRunUnopenedAgelgels(endedRun);
+  assert.equal(runUnopened, 2);
+  const firstOpen = openRunUnopenedAgelgel(profile, runUnopened, () => 0.25);
+  assert.equal(firstOpen.success, true);
+  assert.equal(firstOpen.remainingAgelgels, 1);
+  profile = firstOpen.updatedProfile;
+  runUnopened = firstOpen.remainingAgelgels;
+  // Persistent mission box remains intact
+  assert.equal(profile.freeSurpriseBoxes, 1);
+
+  const siniAfterOneOpen = profile.totalSini;
+  const rekebotsAfterOneOpen = profile.totalRekebots;
+
+  // Player leaves Game Over via Run Again / Main Menu / dismissal -> remaining 1 is discarded
+  runUnopened = discardRunUnopenedAgelgels();
+  assert.equal(runUnopened, 0);
+
+  // Trying to open after discard/exit is rejected and grants nothing
+  const postDiscardOpen = openRunUnopenedAgelgel(profile, runUnopened, () => 0.5);
+  assert.equal(postDiscardOpen.success, false);
+  assert.equal(postDiscardOpen.remainingAgelgels, 0);
+  assert.equal(postDiscardOpen.updatedProfile.totalSini, siniAfterOneOpen);
+  assert.equal(postDiscardOpen.updatedProfile.totalRekebots, rekebotsAfterOneOpen);
+  assert.equal(postDiscardOpen.updatedProfile.freeSurpriseBoxes, 1);
+
+  // Cross-device reconciliation preserves rewards from opened Agelgel without resurrecting discarded pickups
+  const { merged } = reconcileCloudAndLocalProfiles(
+    { ...baseProfile, uid: 'tg_999', updatedAtMs: 1000 },
+    { ...profile, uid: 'tg_999', updatedAtMs: 2000 },
+  );
+  assert.equal(merged.freeSurpriseBoxes, 1);
+  assert.equal(merged.totalSini, siniAfterOneOpen);
+  assert.equal(merged.totalRekebots, rekebotsAfterOneOpen);
+
+  // Reset All Progress resets persistent freeSurpriseBoxes and runUnopenedAgelgels cleanly to 0
+  const wiped = await resetProgressProfile('local_runner', 'Agelgel Runner');
+  assert.equal(wiped.freeSurpriseBoxes, 0);
+  assert.equal(discardRunUnopenedAgelgels(), 0);
 });
 
 test('Power-Up Abundance adds +5% road spawn chance per tier (14% to 39%) with Gasha Shield reduced by 50% and persists cleanly', () => {
