@@ -87,6 +87,7 @@ import {
   evaluateSiniFlightBezier,
   evaluateSiniPopScale,
   generateTrackPattern,
+  getActivePowerUpTypes,
   getBaseSpeedForDistance,
   getObstacleDensityMultiplier,
   getObstacleSpacingForSpeed,
@@ -107,6 +108,7 @@ import {
   resolveBajajHitOutcome,
   resolveEffectiveRunSpeed,
   resolvePostCountdownInvulnerability,
+  resolvePowerUpReplacement,
   resolveUnshieldedObstacleHit,
   SAVE_ME_FLOG_DELAY_SECONDS,
   shiftLane,
@@ -1333,6 +1335,12 @@ export function mountBunaWorld(
     if (reused) {
       reused.visible = true;
       reused.rotation.set(0, 0, 0);
+      reused.scale.setScalar(1);
+      const haloRing = reused.userData.haloRing as THREE.Mesh | undefined;
+      if (haloRing) {
+        haloRing.rotation.z = 0;
+        haloRing.scale.setScalar(1);
+      }
       return reused;
     }
     const created = createPowerUpMesh(pType, textures);
@@ -1367,6 +1375,13 @@ export function mountBunaWorld(
         scene.remove(col.mesh);
       }
       return;
+    }
+    col.mesh.rotation.set(0, 0, 0);
+    col.mesh.scale.setScalar(1);
+    const haloRing = col.mesh.userData.haloRing as THREE.Mesh | undefined;
+    if (haloRing) {
+      haloRing.rotation.z = 0;
+      haloRing.scale.setScalar(1);
     }
     const pType = col.powerUpType ?? 'buna_magnet';
     let pool = powerUpPools.get(pType);
@@ -1565,6 +1580,7 @@ export function mountBunaWorld(
   let prevX = 0;
 
   function beginGameOverDrag() {
+    powerUpStack = createInitialPowerUpStack();
     pendingSaveMeAfterFlog = false;
     gameOverDragElapsed = 0;
     // Snappy street haul so players visibly watch Auntie drag them all the way into the kitchen
@@ -1624,9 +1640,7 @@ export function mountBunaWorld(
     const surpriseInterval = getSurpriseBoxIntervalMeters(upgradeState.surpriseBoxCadenceTier);
     const shouldSpawnSurpriseBox = spawnTrackDist - lastSurpriseBoxDistanceMeters >= surpriseInterval;
     const currentBaseSpeed = getBaseSpeedForDistance(distanceMeters);
-    const activePowerUpTypes = powerUpStack.slots
-      .filter((slot) => slot.remaining > 0)
-      .map((slot) => slot.type);
+    const activePowerUpTypes = getActivePowerUpTypes(powerUpStack);
     const pattern = generateTrackPattern(
       distanceMeters,
       Math.random,
@@ -1657,6 +1671,13 @@ export function mountBunaWorld(
       });
     }
     for (const colSpec of pattern.collectibles) {
+      if (
+        colSpec.kind === 'powerup' &&
+        colSpec.powerUpType &&
+        hasActivePowerUp(powerUpStack, colSpec.powerUpType)
+      ) {
+        continue;
+      }
       const mesh = acquireCollectibleMesh(
         colSpec.kind,
         colSpec.powerUpType,
@@ -1691,6 +1712,40 @@ export function mountBunaWorld(
       });
     }
     nextSpawnZ -= getObstacleSpacingForSpeed(currentBaseSpeed, distanceMeters, runElapsedSeconds);
+  }
+
+  function reconcileAheadPowerUpPickups() {
+    const activeTypes = getActivePowerUpTypes(powerUpStack);
+    if (activeTypes.length === 0) return;
+
+    for (let i = activeCollectibles.length - 1; i >= 0; i--) {
+      const col = activeCollectibles[i];
+      if (col.kind !== 'powerup' || col.collected) continue;
+      const currentType = col.powerUpType ?? 'buna_magnet';
+      const decision = resolvePowerUpReplacement(currentType, activeTypes, Math.random);
+      if (decision.action === 'keep') continue;
+
+      if (decision.action === 'clear') {
+        col.collected = true;
+        releaseCollectibleMesh(col);
+        activeCollectibles.splice(i, 1);
+        continue;
+      }
+
+      const oldX = col.mesh.position.x;
+      const oldY = col.mesh.position.y;
+      const oldZ = col.z;
+      releaseCollectibleMesh(col);
+      const swappedMesh = acquireCollectibleMesh('powerup', decision.nextType);
+      swappedMesh.position.set(oldX, oldY, oldZ);
+      const shadow = swappedMesh.userData.shadow as THREE.Mesh | undefined;
+      if (shadow) {
+        shadow.position.y = 0.025 - oldY;
+      }
+      col.mesh = swappedMesh;
+      col.powerUpType = decision.nextType;
+      col.collected = false;
+    }
   }
 
   function clearSiniEffects() {
@@ -3501,6 +3556,7 @@ export function mountBunaWorld(
 
         // Move & check collectibles
         const runnerChestY = physics.y + 0.88;
+        let needsPowerUpReconcile = false;
         for (let i = activeCollectibles.length - 1; i >= 0; i--) {
           const col = activeCollectibles[i];
 
@@ -3750,6 +3806,7 @@ export function mountBunaWorld(
                   }
                   const duration = getPowerUpDuration(pType, powerUpLevels[pType] ?? 0);
                   powerUpStack = activatePowerUpInStack(powerUpStack, pType, duration);
+                  needsPowerUpReconcile = true;
                   audioManager.playPowerupStart();
                   emitParticles(col.mesh.position.x, col.mesh.position.y, col.z, 0x38bdf8, 14);
                 }
@@ -3762,6 +3819,9 @@ export function mountBunaWorld(
             releaseCollectibleMesh(col);
             activeCollectibles.splice(i, 1);
           }
+        }
+        if (needsPowerUpReconcile) {
+          reconcileAheadPowerUpPickups();
         }
       }
 

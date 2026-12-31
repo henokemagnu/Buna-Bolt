@@ -32,6 +32,7 @@ import {
   getDifficultyTierForRunTime,
   getDistanceMilestoneTier,
   getDrainBarColorChannels,
+  getActivePowerUpTypes,
   getObstacleDensityMultiplier,
   getObstacleSpacingForSpeed,
   getPrimaryActivePowerUp,
@@ -57,8 +58,10 @@ import {
   REKEBOT_AIR_Y,
   resolveBajajHitOutcome,
   resolveEffectiveRunSpeed,
+  resolvePowerUpReplacement,
   resolveUnshieldedObstacleHit,
   shiftLane,
+  shouldFreezeSimulationForState,
   getSiniAbundanceMultiplier,
   getSiniSpawnChance,
   SINI_ABUNDANCE_STEP_METERS,
@@ -1770,6 +1773,64 @@ test('Active elapsing power-ups are excluded from spawning while preserving weig
   assert.ok(Math.abs(totalDrops / 2000 - 0.39) < 0.03, `Expected ~39% drop rate, got ${totalDrops / 2000}`);
   assert.ok(Math.abs(magnetDrops / totalDrops - 5 / 7) < 0.06, `Expected ~71.4% magnet share, got ${magnetDrops / totalDrops}`);
   assert.ok(Math.abs(shieldDrops / totalDrops - 2 / 7) < 0.06, `Expected ~28.6% shield share, got ${shieldDrops / totalDrops}`);
+});
+
+test('Ahead-track power-up reconciliation swaps matching active pickups, clears on 3-slot lock, and re-enables immediately on expiry', () => {
+  // 1. Stack tracking reflects only remaining > 0 slots and clears immediately on tick expiry or consume
+  let stack = createInitialPowerUpStack();
+  assert.deepEqual(getActivePowerUpTypes(stack), []);
+
+  stack = activatePowerUpInStack(stack, 'jebena_boost', 4.0);
+  assert.deepEqual(getActivePowerUpTypes(stack), ['jebena_boost']);
+
+  // Ahead-track Jebena pickup swaps into eligible Magnet or Shield; non-matching ahead pickup stays untouched
+  assert.deepEqual(
+    resolvePowerUpReplacement('jebena_boost', getActivePowerUpTypes(stack), () => 0.1),
+    { action: 'swap', nextType: 'buna_magnet' },
+  );
+  assert.deepEqual(
+    resolvePowerUpReplacement('jebena_boost', getActivePowerUpTypes(stack), () => 0.9),
+    { action: 'swap', nextType: 'teff_shield' },
+  );
+  assert.deepEqual(
+    resolvePowerUpReplacement('buna_magnet', getActivePowerUpTypes(stack), () => 0.5),
+    { action: 'keep' },
+  );
+
+  // 2. Two active buffs -> matching ahead pickups swap cleanly to the lone remaining type
+  stack = activatePowerUpInStack(stack, 'buna_magnet', 6.0);
+  assert.deepEqual(
+    resolvePowerUpReplacement('buna_magnet', getActivePowerUpTypes(stack), () => 0.2),
+    { action: 'swap', nextType: 'teff_shield' },
+  );
+
+  // 3. All three active simultaneously -> ahead matching pickups are cleared leaving the lane open
+  stack = activatePowerUpInStack(stack, 'teff_shield', 5.0);
+  assert.equal(getActivePowerUpTypes(stack).length, 3);
+  assert.deepEqual(
+    resolvePowerUpReplacement('jebena_boost', getActivePowerUpTypes(stack), () => 0.2),
+    { action: 'clear' },
+  );
+
+  // 4. Simulation freeze during Pause / Save Me! / 3-2-1 Resuming keeps timers intact without expiring or drifting
+  assert.equal(shouldFreezeSimulationForState('paused'), true);
+  assert.equal(shouldFreezeSimulationForState('saveme'), true);
+  assert.equal(shouldFreezeSimulationForState('resuming'), true);
+
+  // 5. Immediate re-eligibility when Jebena Nitro timer reaches zero (0s cooldown buffer)
+  const ticked = tickPowerUpStack(stack, 4.0);
+  assert.ok(ticked.expiredTypes.includes('jebena_boost'));
+  const activeAfterExpiry = getActivePowerUpTypes(ticked.next);
+  assert.equal(activeAfterExpiry.includes('jebena_boost'), false);
+  assert.deepEqual(
+    resolvePowerUpReplacement('buna_magnet', activeAfterExpiry, () => 0.2),
+    { action: 'swap', nextType: 'jebena_boost' },
+  );
+
+  // 6. Shield absorption immediately frees teff_shield eligibility; fresh reset clears all locks
+  const afterShieldHit = consumePowerUpInStack(ticked.next, 'teff_shield');
+  assert.deepEqual(getActivePowerUpTypes(afterShieldHit), ['buna_magnet']);
+  assert.deepEqual(getActivePowerUpTypes(createInitialPowerUpStack()), []);
 });
 
 test('Sefed (ሰፌድ) shrinks smoothly during its final 1 second and updates labels across all 8 locales', () => {

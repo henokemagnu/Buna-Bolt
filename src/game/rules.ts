@@ -1002,6 +1002,30 @@ export function consumePowerUpInStack(
   };
 }
 
+export function getActivePowerUpTypes(stack: PowerUpStackState): PowerUpType[] {
+  return stack.slots.filter((slot) => slot.remaining > 0).map((slot) => slot.type);
+}
+
+export type PowerUpReplacementDecision =
+  | { action: 'keep' }
+  | { action: 'swap'; nextType: PowerUpType }
+  | { action: 'clear' };
+
+export function resolvePowerUpReplacement(
+  currentType: PowerUpType,
+  activePowerUpTypes: readonly PowerUpType[],
+  rng: () => number = Math.random,
+): PowerUpReplacementDecision {
+  if (!activePowerUpTypes.includes(currentType)) {
+    return { action: 'keep' };
+  }
+  const nextType = pickPowerUpType(rng, activePowerUpTypes);
+  if (nextType === null) {
+    return { action: 'clear' };
+  }
+  return { action: 'swap', nextType };
+}
+
 export function tickPowerUpStack(
   stack: PowerUpStackState,
   dt: number,
