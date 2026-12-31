@@ -70,6 +70,15 @@ function makeStubWorldTextures(): WorldTextures {
     abebeStreetShoeLeatherMap: c,
     abebeStreetShoeTongueMap: c,
     abebeStreetShoeSoleMap: c,
+    abebePlumLinenMap: c,
+    abebePlumLinenBump: d,
+    abebePlumTibebMap: c,
+    abebePlumTibebBump: d,
+    abebePlumStoleMap: c,
+    abebePlumShoeLeatherMap: c,
+    abebePlumShoeSuedeMap: c,
+    abebePlumShoeTongueMap: c,
+    abebePlumShoeSoleMap: c,
     sefedPowerUpMap: c,
     sefedPowerUpBump: d,
   } as unknown as WorldTextures;
@@ -99,6 +108,11 @@ test('Outfit catalog defines 3 outfits per runner with 0 / 30 / 80 Rekebots pric
   assert.equal(abebeStreetwear.name, 'Tibeb Streetwear');
   assert.equal(abebeStreetwear.costRekebots, 30);
   assert.ok(abebeStreetwear.accessories.includes('tibeb_streetwear'));
+
+  const abebeRoyalPlum = getOutfitDefinition('abebe', 'outfit_3');
+  assert.equal(abebeRoyalPlum.name, 'Royal Plum');
+  assert.equal(abebeRoyalPlum.costRekebots, 80);
+  assert.ok(abebeRoyalPlum.accessories.includes('royal_plum_stole'));
 });
 
 test('unlockRunnerOutfit enforces character unlock, Rekebot cost, and double-tap protection', () => {
@@ -286,6 +300,34 @@ test('Abebe Tibeb Streetwear outfit mounts hoodie, hood down, matching cuffs, ch
   assert.ok(names.has('outfit_acc_street_hem_tibeb'), 'Hoodie bottom hem tibeb should exist');
   assert.equal(cuffCount, 2, 'Matching full-length sleeves should have 2 tibeb wrist cuffs');
   assert.equal(cargoPocketCount, 2, 'Both cargo trouser legs should have thigh cargo pockets');
+});
+
+test('Abebe Royal Plum outfit mounts mandarin collar Henley, chest band, cuffs, belt loops, one-shoulder stole, and cuffed trousers', () => {
+  const textures = makeStubWorldTextures();
+  const abebeChar = RUNNER_CHARACTERS.find((c) => c.id === 'abebe');
+  assert.ok(abebeChar);
+
+  const rig = createRunnerRig(abebeChar, textures, 'outfit_3');
+  const names = new Set<string>();
+  let sleeveCuffCount = 0;
+  let ankleCuffCount = 0;
+  rig.root.traverse((obj) => {
+    if (obj.name) names.add(obj.name);
+    if (obj.name === 'outfit_acc_plum_cuffs') sleeveCuffCount++;
+    if (obj.name === 'outfit_acc_plum_ankle_cuffs') ankleCuffCount++;
+  });
+
+  assert.equal(rig.tunicSkirtPivot, null, 'Royal Plum outfit should use tailored trousers rather than tunic skirt');
+  assert.ok(rig.netelaTailPivot !== null, 'One-shoulder draped stole should mount damped trailing tail pivot');
+  assert.ok(names.has('outfit_acc_plum_collar'), 'Mandarin collar group should exist');
+  assert.ok(names.has('outfit_acc_plum_placket'), 'Buttoned Henley tibeb placket should exist');
+  assert.ok(names.has('outfit_acc_plum_chest_band'), 'Horizontal chest pocket tibeb band should exist');
+  assert.ok(names.has('outfit_acc_plum_belt_loops'), 'Tibeb belt loops group should exist');
+  assert.ok(names.has('outfit_acc_plum_stole'), 'One-shoulder draped tibeb stole should exist');
+  assert.equal(sleeveCuffCount, 2, 'Short sleeves should have 2 turned-up tibeb cuffs');
+  assert.equal(ankleCuffCount, 2, 'Both trouser legs should have tailored ankle cuffs');
+  assert.ok(rig.pocketAnchor.parent === rig.hips, 'Pocket anchor must remain aligned on hips');
+  assert.ok(rig.palmBeanCluster.parent === rig.rightWrist, 'Coffee bean cluster must remain on right wrist');
 });
 
 test('clampWardrobeHeadLabelPosition prevents clipping under top ME bar and keeps label clear of vertical outfit rail', () => {

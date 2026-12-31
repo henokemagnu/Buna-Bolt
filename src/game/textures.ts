@@ -70,6 +70,15 @@ export interface WorldTextures {
   abebeStreetShoeLeatherMap: THREE.CanvasTexture;
   abebeStreetShoeTongueMap: THREE.CanvasTexture;
   abebeStreetShoeSoleMap: THREE.CanvasTexture;
+  abebePlumLinenMap: THREE.CanvasTexture;
+  abebePlumLinenBump: THREE.CanvasTexture;
+  abebePlumTibebMap: THREE.CanvasTexture;
+  abebePlumTibebBump: THREE.CanvasTexture;
+  abebePlumStoleMap: THREE.CanvasTexture;
+  abebePlumShoeLeatherMap: THREE.CanvasTexture;
+  abebePlumShoeSuedeMap: THREE.CanvasTexture;
+  abebePlumShoeTongueMap: THREE.CanvasTexture;
+  abebePlumShoeSoleMap: THREE.CanvasTexture;
   wovenArchMaps: [
     THREE.CanvasTexture,
     THREE.CanvasTexture,
@@ -2223,6 +2232,290 @@ export function createWorldTextures(maxAnisotropy: number, textureScale = 1): Wo
   abebeStreetShoeSoleMap.wrapS = THREE.RepeatWrapping;
   abebeStreetShoeSoleMap.wrapT = THREE.ClampToEdgeWrapping;
 
+  // 13c. Abebe Royal Plum (Outfit 3) Reference-Matched Plum Linen, Tibeb Trim, Stole & Plum Low-Tops
+  const { canvas: plLinenCanvas, ctx: plfCtx } = makeCanvas(256, 256);
+  const { canvas: plLinenBmpCanvas, ctx: plfbCtx } = makeCanvas(256, 256);
+  plfCtx.fillStyle = '#4c2358';
+  plfCtx.fillRect(0, 0, 256, 256);
+  plfbCtx.fillStyle = '#808080';
+  plfbCtx.fillRect(0, 0, 256, 256);
+  // Crisp linen-cotton slub warp & weft threads
+  for (let y = 0; y < 256; y += 2) {
+    const slub = (y * 17) % 11 === 0;
+    plfCtx.fillStyle = slub
+      ? 'rgba(136, 84, 152, 0.14)'
+      : y % 4 === 0
+        ? 'rgba(255, 232, 255, 0.038)'
+        : 'rgba(24, 8, 34, 0.14)';
+    plfCtx.fillRect(0, y, 256, 1);
+    plfbCtx.fillStyle = y % 4 === 0 ? 'rgba(156,156,156,0.22)' : 'rgba(104,104,104,0.22)';
+    plfbCtx.fillRect(0, y, 256, 1);
+  }
+  for (let x = 0; x < 256; x += 2) {
+    const slub = (x * 13) % 9 === 0;
+    plfCtx.fillStyle = slub
+      ? 'rgba(128, 76, 144, 0.11)'
+      : x % 4 === 0
+        ? 'rgba(240, 210, 250, 0.028)'
+        : 'rgba(28, 10, 38, 0.11)';
+    plfCtx.fillRect(x, 0, 1, 256);
+  }
+  for (let i = 0; i < 2200; i++) {
+    const lx = shoeRand(i * 2.7 + 11) * 256;
+    const ly = shoeRand(i * 4.3 + 23) * 256;
+    const light = i % 3 !== 0;
+    plfCtx.fillStyle = light ? 'rgba(164, 112, 180, 0.06)' : 'rgba(22, 7, 32, 0.12)';
+    plfCtx.fillRect(lx, ly, 2, 1.2);
+    plfbCtx.fillStyle = light ? 'rgba(148, 148, 148, 0.2)' : 'rgba(110, 110, 110, 0.2)';
+    plfbCtx.fillRect(lx, ly, 2, 1.2);
+  }
+  const abebePlumLinenMap = tuneTex(new THREE.CanvasTexture(plLinenCanvas), true);
+  abebePlumLinenMap.wrapS = THREE.RepeatWrapping;
+  abebePlumLinenMap.wrapT = THREE.RepeatWrapping;
+  const abebePlumLinenBump = tuneTex(new THREE.CanvasTexture(plLinenBmpCanvas), false);
+  abebePlumLinenBump.wrapS = THREE.RepeatWrapping;
+  abebePlumLinenBump.wrapT = THREE.RepeatWrapping;
+
+  // Royal Plum woven tibeb border (antique gold, magenta/wine, deep cobalt-indigo, rust & warm cream)
+  const { canvas: plTibebCanvas, ctx: pltCtx } = makeCanvas(256, 128);
+  const { canvas: plTibebBmpCanvas, ctx: pltbCtx } = makeCanvas(256, 128);
+  pltCtx.fillStyle = '#472053';
+  pltCtx.fillRect(0, 0, 256, 128);
+  pltbCtx.fillStyle = '#686868';
+  pltbCtx.fillRect(0, 0, 256, 128);
+
+  // Subtle woven plum base warp texture
+  for (let y = 0; y < 128; y += 3) {
+    pltCtx.fillStyle = y % 6 === 0 ? 'rgba(245, 224, 186, 0.05)' : 'rgba(24, 8, 34, 0.18)';
+    pltCtx.fillRect(0, y, 256, 1.5);
+  }
+
+  // Outer selvedge cream/gold/rust pinstripe rails
+  for (const [yCream, yGold, yRust] of [
+    [6, 12, 18],
+    [118, 112, 106],
+  ] as const) {
+    pltCtx.fillStyle = '#ebdcb8';
+    pltCtx.fillRect(0, yCream, 256, 3.5);
+    pltCtx.fillStyle = '#d2a657';
+    pltCtx.fillRect(0, yGold, 256, 3.5);
+    pltCtx.fillStyle = '#a44b32';
+    pltCtx.fillRect(0, yRust, 256, 2.5);
+
+    pltbCtx.fillStyle = '#c2c2c2';
+    pltbCtx.fillRect(0, yCream, 256, 3.5);
+    pltbCtx.fillRect(0, yGold, 256, 3.5);
+  }
+
+  // Delicate cream tooth border lines framing the central geometric diamond band
+  pltCtx.fillStyle = '#d2a657';
+  pltCtx.fillRect(0, 25, 256, 2.5);
+  pltCtx.fillRect(0, 100, 256, 2.5);
+  for (let x = 0; x < 256; x += 12) {
+    pltCtx.fillStyle = '#ebdcb8';
+    pltCtx.fillRect(x + 2, 21, 5, 3);
+    pltCtx.fillRect(x + 2, 104, 5, 3);
+  }
+
+  // Alternating Ethiopian stepped geometric diamond medallions (indigo-cobalt & magenta-wine with gold/cream steps)
+  for (let i = 0; i < 4; i++) {
+    const cx = 32 + i * 64;
+    const cy = 64;
+    const isCobaltLead = i % 2 === 0;
+    const outerFill = isCobaltLead ? '#3e467a' : '#9c3370';
+    const innerFill = isCobaltLead ? '#9c3370' : '#3e467a';
+
+    const fillPlumDiamond = (
+      ctx: CanvasRenderingContext2D,
+      rx: number,
+      ry: number,
+      color: string,
+    ) => {
+      ctx.fillStyle = color;
+      ctx.beginPath();
+      ctx.moveTo(cx, cy - ry);
+      ctx.lineTo(cx + rx, cy);
+      ctx.lineTo(cx, cy + ry);
+      ctx.lineTo(cx - rx, cy);
+      ctx.closePath();
+      ctx.fill();
+    };
+
+    fillPlumDiamond(pltCtx, 30, 34, '#d2a657');
+    fillPlumDiamond(pltCtx, 25, 28, '#ebdcb8');
+    fillPlumDiamond(pltCtx, 21, 24, outerFill);
+    fillPlumDiamond(pltCtx, 14, 16, '#d2a657');
+    fillPlumDiamond(pltCtx, 10, 11.5, innerFill);
+    fillPlumDiamond(pltCtx, 4.5, 5, '#ebdcb8');
+
+    fillPlumDiamond(pltbCtx, 30, 34, '#d6d6d6');
+    fillPlumDiamond(pltbCtx, 21, 24, '#a8a8a8');
+    fillPlumDiamond(pltbCtx, 14, 16, '#ededed');
+
+    // Rust & gold chevron side-locks between medallions
+    for (const sx of [-32, 32] as const) {
+      pltCtx.fillStyle = '#a44b32';
+      pltCtx.beginPath();
+      pltCtx.moveTo(cx + sx, cy - 20);
+      pltCtx.lineTo(cx + sx * 0.56, cy);
+      pltCtx.lineTo(cx + sx, cy + 20);
+      pltCtx.closePath();
+      pltCtx.fill();
+
+      pltCtx.fillStyle = '#ebdcb8';
+      pltCtx.fillRect(cx + sx * 0.72 - 2, cy - 2, 4, 4);
+    }
+  }
+  // Fine loom weave over tibeb band
+  pltCtx.strokeStyle = 'rgba(245, 224, 186, 0.14)';
+  pltCtx.lineWidth = 1;
+  for (let x = 2; x < 256; x += 4) {
+    pltCtx.beginPath();
+    pltCtx.moveTo(x, 4);
+    pltCtx.lineTo(x, 124);
+    pltCtx.stroke();
+  }
+  const abebePlumTibebMap = tuneTex(new THREE.CanvasTexture(plTibebCanvas), true);
+  abebePlumTibebMap.wrapS = THREE.RepeatWrapping;
+  abebePlumTibebMap.wrapT = THREE.ClampToEdgeWrapping;
+  const abebePlumTibebBump = tuneTex(new THREE.CanvasTexture(plTibebBmpCanvas), false);
+  abebePlumTibebBump.wrapS = THREE.RepeatWrapping;
+  abebePlumTibebBump.wrapT = THREE.ClampToEdgeWrapping;
+
+  // Woven plum-and-gold stole fabric map (plum body edges + pinstripe rails + center geometric tibeb lattice)
+  const { canvas: plStoleCanvas, ctx: plsCtx } = makeCanvas(256, 256);
+  plsCtx.drawImage(plLinenCanvas, 0, 0);
+  // Subtle plum-gold pinstripe flanks
+  for (const px of [18, 28, 38, 214, 224, 234]) {
+    plsCtx.fillStyle = px === 28 || px === 224 ? '#d2a657' : 'rgba(235, 220, 184, 0.48)';
+    plsCtx.fillRect(px, 0, 2.5, 256);
+  }
+  // Central repeating gold/magenta/indigo diamond weave running vertically down stole
+  plsCtx.fillStyle = '#3b1847';
+  plsCtx.fillRect(58, 0, 140, 256);
+  plsCtx.fillStyle = '#d2a657';
+  plsCtx.fillRect(58, 0, 5, 256);
+  plsCtx.fillRect(193, 0, 5, 256);
+  plsCtx.fillStyle = '#a44b32';
+  plsCtx.fillRect(67, 0, 3, 256);
+  plsCtx.fillRect(186, 0, 3, 256);
+  for (let row = 0; row < 4; row++) {
+    const cy = 32 + row * 64;
+    const cx = 128;
+    const cOuter = row % 2 === 0 ? '#9c3370' : '#3e467a';
+    const cInner = row % 2 === 0 ? '#3e467a' : '#d2a657';
+    const drawSD = (rx: number, ry: number, col: string) => {
+      plsCtx.fillStyle = col;
+      plsCtx.beginPath();
+      plsCtx.moveTo(cx, cy - ry);
+      plsCtx.lineTo(cx + rx, cy);
+      plsCtx.lineTo(cx, cy + ry);
+      plsCtx.lineTo(cx - rx, cy);
+      plsCtx.closePath();
+      plsCtx.fill();
+    };
+    drawSD(48, 28, '#d2a657');
+    drawSD(40, 23, '#ebdcb8');
+    drawSD(34, 19, cOuter);
+    drawSD(22, 13, '#d2a657');
+    drawSD(14, 8, cInner);
+    drawSD(6, 4, '#ebdcb8');
+  }
+  const abebePlumStoleMap = tuneTex(new THREE.CanvasTexture(plStoleCanvas), true);
+  abebePlumStoleMap.wrapS = THREE.ClampToEdgeWrapping;
+  abebePlumStoleMap.wrapT = THREE.RepeatWrapping;
+
+  // Deep-plum tumbled leather sneaker upper for Royal Plum Low-Tops
+  const { canvas: plShoeCanvas, ctx: plshCtx } = makeCanvas(256, 256);
+  plshCtx.fillStyle = '#4a2359';
+  plshCtx.fillRect(0, 0, 256, 256);
+  for (let i = 0; i < 2200; i++) {
+    const lx = shoeRand(i * 1.9 + 7) * 256;
+    const ly = shoeRand(i * 3.3 + 11) * 256;
+    const lr = 1.0 + shoeRand(i * 4.1) * 1.6;
+    plshCtx.fillStyle = i % 2 === 0 ? 'rgba(170, 114, 188, 0.12)' : 'rgba(26, 10, 34, 0.2)';
+    plshCtx.beginPath();
+    plshCtx.arc(lx, ly, lr, 0, Math.PI * 2);
+    plshCtx.fill();
+  }
+  const abebePlumShoeLeatherMap = tuneTex(new THREE.CanvasTexture(plShoeCanvas), true);
+  abebePlumShoeLeatherMap.wrapS = THREE.RepeatWrapping;
+  abebePlumShoeLeatherMap.wrapT = THREE.RepeatWrapping;
+
+  // Matte deep-plum suede nap for toe mudguard & heel counter
+  const { canvas: plSuedeCanvas, ctx: plsuCtx } = makeCanvas(256, 256);
+  plsuCtx.fillStyle = '#3a1946';
+  plsuCtx.fillRect(0, 0, 256, 256);
+  for (let i = 0; i < 3400; i++) {
+    const sx = shoeRand(i * 2.3 + 17) * 256;
+    const sy = shoeRand(i * 3.7 + 29) * 256;
+    plsuCtx.fillStyle = i % 2 === 0 ? 'rgba(130, 74, 148, 0.11)' : 'rgba(22, 6, 30, 0.22)';
+    plsuCtx.fillRect(sx, sy, 2, 2);
+  }
+  const abebePlumShoeSuedeMap = tuneTex(new THREE.CanvasTexture(plSuedeCanvas), true);
+  abebePlumShoeSuedeMap.wrapS = THREE.RepeatWrapping;
+  abebePlumShoeSuedeMap.wrapT = THREE.RepeatWrapping;
+
+  // Deep-plum sneaker tongue with woven antique-gold/magenta tibeb crest patch
+  const { canvas: plTongueCanvas, ctx: pltgCtx } = makeCanvas(256, 256);
+  pltgCtx.drawImage(plShoeCanvas, 0, 0);
+  pltgCtx.strokeStyle = 'rgba(210, 166, 87, 0.45)';
+  pltgCtx.lineWidth = 2;
+  pltgCtx.beginPath();
+  pltgCtx.roundRect(16, 16, 224, 224, 26);
+  pltgCtx.stroke();
+  // Woven gold/plum/cobalt tibeb crest tab at top of tongue
+  pltgCtx.fillStyle = '#381744';
+  pltgCtx.fillRect(58, 36, 140, 88);
+  pltgCtx.strokeStyle = '#d2a657';
+  pltgCtx.lineWidth = 4;
+  pltgCtx.strokeRect(58, 36, 140, 88);
+  for (const [cx, fillCol] of [
+    [94, '#9c3370'],
+    [128, '#3e467a'],
+    [162, '#9c3370'],
+  ] as const) {
+    pltgCtx.fillStyle = '#d2a657';
+    pltgCtx.beginPath();
+    pltgCtx.moveTo(cx, 54);
+    pltgCtx.lineTo(cx + 18, 80);
+    pltgCtx.lineTo(cx, 106);
+    pltgCtx.lineTo(cx - 18, 80);
+    pltgCtx.closePath();
+    pltgCtx.fill();
+    pltgCtx.fillStyle = fillCol;
+    pltgCtx.beginPath();
+    pltgCtx.moveTo(cx, 62);
+    pltgCtx.lineTo(cx + 11, 80);
+    pltgCtx.lineTo(cx, 98);
+    pltgCtx.lineTo(cx - 11, 80);
+    pltgCtx.closePath();
+    pltgCtx.fill();
+  }
+  const abebePlumShoeTongueMap = tuneTex(new THREE.CanvasTexture(plTongueCanvas), true);
+
+  // Deep-plum low-top rubber cupsole sidewall
+  const { canvas: plSoleCanvas, ctx: plslCtx } = makeCanvas(512, 128);
+  plslCtx.fillStyle = '#3c1b48';
+  plslCtx.fillRect(0, 0, 512, 128);
+  plslCtx.fillStyle = '#572d66';
+  plslCtx.fillRect(0, 12, 512, 4);
+  plslCtx.fillStyle = '#291032';
+  plslCtx.fillRect(0, 26, 512, 4);
+  plslCtx.strokeStyle = 'rgba(104, 62, 120, 0.45)';
+  plslCtx.lineWidth = 2;
+  for (let x = 16; x < 512; x += 48) {
+    plslCtx.beginPath();
+    plslCtx.moveTo(x, 46);
+    plslCtx.lineTo(x + 24, 46);
+    plslCtx.lineTo(x + 12, 84);
+    plslCtx.closePath();
+    plslCtx.stroke();
+  }
+  const abebePlumShoeSoleMap = tuneTex(new THREE.CanvasTexture(plSoleCanvas), true);
+  abebePlumShoeSoleMap.wrapS = THREE.RepeatWrapping;
+  abebePlumShoeSoleMap.wrapT = THREE.ClampToEdgeWrapping;
+
   // 14. Procedural Ethiopian Woven Arch Textures (4 watermark-free variants + shared coil bump + radial medallions)
   const drawSefedDisc = (
     ctx: CanvasRenderingContext2D,
@@ -2755,6 +3048,15 @@ export function createWorldTextures(maxAnisotropy: number, textureScale = 1): Wo
     abebeStreetShoeLeatherMap,
     abebeStreetShoeTongueMap,
     abebeStreetShoeSoleMap,
+    abebePlumLinenMap,
+    abebePlumLinenBump,
+    abebePlumTibebMap,
+    abebePlumTibebBump,
+    abebePlumStoleMap,
+    abebePlumShoeLeatherMap,
+    abebePlumShoeSuedeMap,
+    abebePlumShoeTongueMap,
+    abebePlumShoeSoleMap,
     wovenArchMaps,
     wovenArchMedallionMaps,
     wovenArchCoilBump,

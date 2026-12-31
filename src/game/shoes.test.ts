@@ -48,6 +48,15 @@ function makeStubWorldTextures(): WorldTextures {
     abebeStreetShoeLeatherMap: c,
     abebeStreetShoeTongueMap: c,
     abebeStreetShoeSoleMap: c,
+    abebePlumLinenMap: c,
+    abebePlumLinenBump: d,
+    abebePlumTibebMap: c,
+    abebePlumTibebBump: d,
+    abebePlumStoleMap: c,
+    abebePlumShoeLeatherMap: c,
+    abebePlumShoeSuedeMap: c,
+    abebePlumShoeTongueMap: c,
+    abebePlumShoeSoleMap: c,
     sefedPowerUpMap: c,
     sefedPowerUpBump: d,
   } as unknown as WorldTextures;
@@ -134,6 +143,42 @@ test('Abebe outfit_2 high-top streetwear sneakers preserve -0.118m sole bounds a
 
     // High-top ankle cuff + tibeb rim + tongue extension live cleanly on cuffLagPivot
     assert.ok(legRig.cuffLagPivot && legRig.cuffLagPivot.children.length >= 3);
+  }
+});
+
+test('Abebe outfit_3 Royal Plum low-top sneakers preserve -0.118m sole bounds and tailored ankle cuffs', () => {
+  const textures = makeStubWorldTextures();
+  const abebeChar = RUNNER_CHARACTERS.find((c) => c.id === 'abebe');
+  assert.ok(abebeChar, 'abebe character should exist');
+
+  const rig = createRunnerRig(abebeChar, textures, 'outfit_3');
+  rig.root.updateMatrixWorld(true);
+
+  for (const legRig of [rig.leftLegRig, rig.rightLegRig]) {
+    assert.equal(legRig.soleBottomOffset, -0.118);
+    assert.equal(legRig.ballLocalZ, 0.102);
+
+    legRig.midsoleGroup.updateMatrixWorld(true);
+    const invAnkle = new THREE.Matrix4().copy(legRig.ankle.matrixWorld).invert();
+    const shoeBox = new THREE.Box3();
+    legRig.midsoleGroup.traverse((obj) => {
+      if (!(obj instanceof THREE.Mesh)) return;
+      obj.geometry.computeBoundingBox();
+      const bb = obj.geometry.boundingBox;
+      if (!bb) return;
+      const toAnkle = new THREE.Matrix4().multiplyMatrices(invAnkle, obj.matrixWorld);
+      shoeBox.union(bb.clone().applyMatrix4(toAnkle));
+    });
+
+    assert.ok(
+      Math.abs(shoeBox.min.y - -0.118) <= 0.003,
+      `Royal Plum low-top min.y (${shoeBox.min.y.toFixed(4)}) must remain -0.118`,
+    );
+    assert.ok(
+      shoeBox.max.y >= 0.04 && shoeBox.max.y <= 0.065,
+      `Royal Plum low-top max.y (${shoeBox.max.y.toFixed(4)}) must fit cleanly`,
+    );
+    assert.ok(legRig.cuffLagPivot && legRig.cuffLagPivot.children.length >= 2);
   }
 });
 

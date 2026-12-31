@@ -2108,6 +2108,28 @@ function OutfitSwatchIcon({
           <rect x="1.5" y="22" width="2.8" height="6" fill="#d4ad54" />
           <rect x="23.7" y="22" width="2.8" height="6" fill="#d4ad54" />
         </>
+      ) : outfit.accessories.includes('royal_plum_stole') ? (
+        <>
+          <rect width="28" height="28" rx="6" fill="#4b2458" />
+          <rect x="0" y="19" width="28" height="9" fill="#3a1946" />
+          {/* Mandarin collar & center Henley tibeb placket */}
+          <rect x="12.2" y="2" width="3.6" height="12.5" fill="#d2a657" />
+          <rect x="13" y="3" width="2" height="10.5" fill="#9c3370" />
+          {/* Horizontal chest pocket tibeb band */}
+          <rect x="15.8" y="8.5" width="10" height="3.2" fill="#ebdcb8" />
+          <rect x="16.4" y="9.2" width="8.8" height="1.8" fill="#3e467a" />
+          {/* One-shoulder draped tibeb stole on left */}
+          <rect x="4" y="1.5" width="5.2" height="18" rx="1" fill="#381744" />
+          <rect x="4.6" y="1.5" width="1" height="17.5" fill="#d2a657" />
+          <rect x="7.6" y="1.5" width="1" height="17.5" fill="#d2a657" />
+          <polygon points="6.6,5.5 8.1,8 6.6,10.5 5.1,8" fill="#9c3370" />
+          <polygon points="6.6,11.5 8.1,14 6.6,16.5 5.1,14" fill="#d2a657" />
+          {/* Trouser outer-seam tibeb stripes */}
+          <rect x="1.5" y="19" width="2.8" height="9" fill="#d2a657" />
+          <rect x="2.2" y="19" width="1.4" height="9" fill="#9c3370" />
+          <rect x="23.7" y="19" width="2.8" height="9" fill="#d2a657" />
+          <rect x="24.4" y="19" width="1.4" height="9" fill="#3e467a" />
+        </>
       ) : (
         <>
           <rect width="28" height="28" rx="6" fill={toHexColor(outfit.shirtColor)} />

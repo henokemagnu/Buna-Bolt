@@ -24,7 +24,8 @@ export type OutfitAccessoryKind =
   | 'backwards_cap'
   | 'wristguards'
   | 'sport_visor'
-  | 'tibeb_streetwear';
+  | 'tibeb_streetwear'
+  | 'royal_plum_stole';
 
 export interface RunnerOutfitDefinition {
   id: RunnerOutfitId;
