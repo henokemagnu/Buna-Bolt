@@ -30,6 +30,7 @@ import {
   type BunaBoltSessionRecord,
 } from './services/userStore';
 import { audioManager, type MusicSlotStatus } from './game/audio';
+import { clearOutfitThumbnailCache } from './game/outfitThumbnails';
 import {
   loadGraphicsQualityPreference,
   saveGraphicsQualityPreference,
@@ -959,6 +960,7 @@ function BunaBoltApp() {
     return () => {
       clearMissionToastState();
       clearMilestoneToastState();
+      clearOutfitThumbnailCache();
       controller.dispose();
       worldRef.current = null;
       setWorldReady(false);

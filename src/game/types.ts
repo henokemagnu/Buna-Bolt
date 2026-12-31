@@ -27,6 +27,17 @@ export type OutfitAccessoryKind =
   | 'tibeb_streetwear'
   | 'royal_plum_stole';
 
+export type OutfitThumbnailVariant =
+  | 'shemma_tunic'
+  | 'tibeb_hoodie_cargo'
+  | 'royal_plum_henley'
+  | 'mercato_tibeb'
+  | 'addis_indigo_crown'
+  | 'sunrise_gala_tiara'
+  | 'bole_emerald_sport'
+  | 'midnight_roast_cap'
+  | 'yirgacheffe_pro_visor';
+
 export interface RunnerOutfitDefinition {
   id: RunnerOutfitId;
   name: string;
@@ -37,6 +48,8 @@ export interface RunnerOutfitDefinition {
   hatColor: number;
   accessoryColor: number;
   accessories: readonly OutfitAccessoryKind[];
+  thumbnailVariant: OutfitThumbnailVariant;
+  thumbnailBackdrop: 'dark_roast' | 'warm_cream';
 }
 
 export interface RunnerCharacter {

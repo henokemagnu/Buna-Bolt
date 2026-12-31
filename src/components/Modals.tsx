@@ -61,6 +61,10 @@ import {
   isOutfitUnlocked,
 } from '../game/outfits';
 import {
+  getOutfitThumbnailDataUrl,
+  prewarmOutfitThumbnails,
+} from '../game/outfitThumbnails';
+import {
   RUNNER_CHARACTERS,
   type LeaderboardEntry,
   type MissionDefinition,
@@ -2087,60 +2091,64 @@ const SURPRISE_BOX_TEASERS: readonly string[] = [
   "Spend 300 Sini on an Agelgel. Pretend you're totally responsible.",
 ];
 
-function OutfitSwatchIcon({
+function OutfitThumbnailPreview({
+  runnerId,
   outfit,
   className,
 }: {
+  runnerId: RunnerId;
   outfit: ReturnType<typeof getOutfitDefinition>;
   className: string;
 }) {
+  const thumbnailUrl = React.useMemo(
+    () => getOutfitThumbnailDataUrl(runnerId, outfit.id),
+    [runnerId, outfit.id],
+  );
+  const backdropClass =
+    outfit.thumbnailBackdrop === 'warm_cream' ? 'bg-[#ebd9bc]' : 'bg-[#1f1008]';
+
   return (
-    <svg viewBox="0 0 28 28" aria-hidden="true" className={className}>
-      {outfit.accessories.includes('tibeb_streetwear') ? (
-        <>
-          <rect width="28" height="28" rx="6" fill="#18171c" />
-          <rect x="3" y="8" width="12" height="3.2" fill="#d4ad54" />
-          <rect x="4" y="8.8" width="10" height="1.6" fill="#8c1d23" />
-          <rect x="15.5" y="2" width="4" height="19" fill="#d4ad54" />
-          <rect x="16.5" y="3" width="2" height="17" fill="#3d4d2a" />
-          <rect x="2" y="18.5" width="24" height="3" fill="#d4ad54" />
-          <rect x="2" y="19.3" width="24" height="1.4" fill="#8c1d23" />
-          <rect x="1.5" y="22" width="2.8" height="6" fill="#d4ad54" />
-          <rect x="23.7" y="22" width="2.8" height="6" fill="#d4ad54" />
-        </>
-      ) : outfit.accessories.includes('royal_plum_stole') ? (
-        <>
-          <rect width="28" height="28" rx="6" fill="#4b2458" />
-          <rect x="0" y="19" width="28" height="9" fill="#3a1946" />
-          {/* Mandarin collar & center Henley tibeb placket */}
-          <rect x="12.2" y="2" width="3.6" height="12.5" fill="#d2a657" />
-          <rect x="13" y="3" width="2" height="10.5" fill="#9c3370" />
-          {/* Horizontal chest pocket tibeb band */}
-          <rect x="15.8" y="8.5" width="10" height="3.2" fill="#ebdcb8" />
-          <rect x="16.4" y="9.2" width="8.8" height="1.8" fill="#3e467a" />
-          {/* One-shoulder draped tibeb stole on left */}
-          <rect x="4" y="1.5" width="5.2" height="18" rx="1" fill="#381744" />
-          <rect x="4.6" y="1.5" width="1" height="17.5" fill="#d2a657" />
-          <rect x="7.6" y="1.5" width="1" height="17.5" fill="#d2a657" />
-          <polygon points="6.6,5.5 8.1,8 6.6,10.5 5.1,8" fill="#9c3370" />
-          <polygon points="6.6,11.5 8.1,14 6.6,16.5 5.1,14" fill="#d2a657" />
-          {/* Trouser outer-seam tibeb stripes */}
-          <rect x="1.5" y="19" width="2.8" height="9" fill="#d2a657" />
-          <rect x="2.2" y="19" width="1.4" height="9" fill="#9c3370" />
-          <rect x="23.7" y="19" width="2.8" height="9" fill="#d2a657" />
-          <rect x="24.4" y="19" width="1.4" height="9" fill="#3e467a" />
-        </>
+    <div
+      className={`relative overflow-hidden flex items-center justify-center p-0.5 ${backdropClass} ${className}`}
+    >
+      {thumbnailUrl ? (
+        <img
+          src={thumbnailUrl}
+          alt=""
+          aria-hidden="true"
+          draggable={false}
+          className="w-full h-full object-contain pointer-events-none select-none"
+        />
       ) : (
-        <>
-          <rect width="28" height="28" rx="6" fill={toHexColor(outfit.shirtColor)} />
-          <rect x="0" y="18" width="28" height="10" fill={toHexColor(outfit.pantsColor)} />
-          <polygon points="0,16 28,9 28,15 0,21" fill={toHexColor(outfit.accentColor)} />
-          {outfit.accessories.length > 0 && (
-            <circle cx="21" cy="7" r="3.1" fill={toHexColor(outfit.accessoryColor)} />
-          )}
-        </>
+        <svg
+          viewBox="0 0 36 36"
+          aria-hidden="true"
+          className="w-full h-full pointer-events-none select-none"
+        >
+          {/* Fallback garment silhouette when Canvas 2D is unavailable */}
+          <path
+            d="M12 20h12l1.5 11H20l-2-7-2 7h-5.5L12 20Z"
+            fill={toHexColor(outfit.pantsColor)}
+            stroke="#1a0d05"
+            strokeWidth="1.2"
+          />
+          <path
+            d="M13 6h10l5 6-3 3-2-2v8H13v-8l-2 2-3-3 5-6Z"
+            fill={toHexColor(outfit.shirtColor)}
+            stroke="#1a0d05"
+            strokeWidth="1.2"
+          />
+          <path
+            d="M14 9l8 9"
+            stroke={toHexColor(outfit.accentColor)}
+            strokeWidth="2.4"
+            strokeLinecap="round"
+          />
+          <rect x="10.5" y="31.5" width="6" height="2.6" rx="1" fill={toHexColor(outfit.accentColor)} />
+          <rect x="19.5" y="31.5" width="6" height="2.6" rx="1" fill={toHexColor(outfit.accentColor)} />
+        </svg>
       )}
-    </svg>
+    </div>
   );
 }
 
@@ -2209,6 +2217,12 @@ export function MeModal({
       }
     };
   }, []);
+
+  useEffect(() => {
+    if (activeTab === 'characters') {
+      prewarmOutfitThumbnails();
+    }
+  }, [activeTab]);
 
   const openPrompt = (prompt: PurchasePromptState) => {
     clearPromptTimer();
@@ -2599,15 +2613,16 @@ export function MeModal({
                       audioManager.playMenuClick();
                       setPreviewOutfitId(outfit.id);
                     }}
-                    className={`relative w-12 h-12 rounded-2xl p-1.5 border-2 transition-all flex items-center justify-center cursor-pointer active:scale-95 ${
+                    className={`relative w-12 h-12 rounded-2xl p-1 border-2 transition-all flex items-center justify-center cursor-pointer active:scale-95 ${
                       isPreview
                         ? 'bg-[#3a1d0e]/95 border-[#facc15] ring-2 ring-[#facc15]/45 shadow-[0_0_14px_rgba(250,204,21,0.35)] scale-105'
                         : 'bg-[#1a0d05]/92 border-[#78350f]/85 hover:border-[#d97706] shadow-md'
                     }`}
                   >
-                    <OutfitSwatchIcon
+                    <OutfitThumbnailPreview
+                      runnerId={char.id}
                       outfit={outfit}
-                      className="w-8 h-8 rounded-xl shrink-0 border border-[#78350f]/75"
+                      className="w-9 h-9 rounded-xl shrink-0 border border-[#78350f]/80"
                     />
 
                     {/* Subtle Corner Status Badge */}
@@ -2710,7 +2725,8 @@ export function MeModal({
               className="flex items-center justify-between gap-3"
             >
               <div className="flex items-center gap-2.5 min-w-0">
-                <OutfitSwatchIcon
+                <OutfitThumbnailPreview
+                  runnerId={char.id}
                   outfit={previewOutfit}
                   className="w-10 h-10 rounded-xl shrink-0 border border-[#78350f]"
                 />
@@ -3580,15 +3596,11 @@ export function MeModal({
                 >
                   {isConfirm ? (
                     purchasePrompt.target.kind === 'character' ? (
-                      <svg
-                        viewBox="0 0 28 28"
-                        aria-hidden="true"
-                        className="w-10 h-10 rounded-lg border border-[#78350f]"
-                      >
-                        <rect width="28" height="28" rx="6" fill={toHexColor(purchasePrompt.target.shirtColor)} />
-                        <rect x="0" y="18" width="28" height="10" fill={toHexColor(purchasePrompt.target.pantsColor)} />
-                        <rect x="0" y="13" width="28" height="5" fill={toHexColor(purchasePrompt.target.accentColor)} />
-                      </svg>
+                      <OutfitThumbnailPreview
+                        runnerId={purchasePrompt.target.runnerId}
+                        outfit={getOutfitDefinition(purchasePrompt.target.runnerId, 'default')}
+                        className="w-10 h-10 rounded-xl shrink-0 border border-[#78350f]"
+                      />
                     ) : purchasePrompt.target.kind === 'powerup' ? (
                       <PowerUpSvgIcon type={purchasePrompt.target.type} className="w-9 h-9" />
                     ) : purchasePrompt.target.kind === 'upgrade' ? (

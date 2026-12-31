@@ -13,6 +13,13 @@ import {
   OUTFIT_3_COST_REKEBOTS,
   VALID_RUNNER_IDS,
 } from './outfits';
+import {
+  clearOutfitThumbnailCache,
+  getOutfitThumbnailCacheSize,
+  getOutfitThumbnailDataUrl,
+  OUTFIT_THUMBNAIL_SIZE,
+  prewarmOutfitThumbnails,
+} from './outfitThumbnails';
 import { RUNNER_CHARACTERS } from './types';
 import type { WorldTextures } from './textures';
 import {
@@ -354,4 +361,124 @@ test('clampWardrobeHeadLabelPosition prevents clipping under top ME bar and keep
   const clippedLeft = clampWardrobeHeadLabelPosition(-20, 260, bounds);
   assert.equal(clippedLeft.x, 78);
 });
+
+test('All 9 runner outfits specify distinct thumbnail variants and prewarm/cache/dispose cleanly', () => {
+  clearOutfitThumbnailCache();
+  assert.equal(getOutfitThumbnailCacheSize(), 0);
+
+  const seenVariants = new Set<string>();
+  for (const runnerId of VALID_RUNNER_IDS) {
+    for (const outfit of getRunnerOutfits(runnerId)) {
+      assert.ok(outfit.thumbnailVariant, `${runnerId}/${outfit.id} must define thumbnailVariant`);
+      assert.ok(
+        outfit.thumbnailBackdrop === 'dark_roast' || outfit.thumbnailBackdrop === 'warm_cream',
+        `${runnerId}/${outfit.id} must define valid thumbnailBackdrop`,
+      );
+      assert.equal(
+        seenVariants.has(outfit.thumbnailVariant),
+        false,
+        `Duplicate thumbnailVariant ${outfit.thumbnailVariant}`,
+      );
+      seenVariants.add(outfit.thumbnailVariant);
+    }
+  }
+  assert.equal(seenVariants.size, 9);
+
+  // Safe no-op when document is unavailable (SSR / Node tests)
+  assert.equal(getOutfitThumbnailDataUrl('abebe', 'outfit_3'), null);
+  assert.equal(getOutfitThumbnailCacheSize(), 0);
+
+  // Mock Canvas 2D environment to verify baking, caching, and scratch canvas zeroing
+  const createdCanvases: Array<{ width: number; height: number; calls: number }> = [];
+  const originalDocument = (globalThis as { document?: unknown }).document;
+  const noop = () => {};
+  const stubGradient = { addColorStop: noop };
+
+  (globalThis as { document?: unknown }).document = {
+    createElement: (tag: string) => {
+      assert.equal(tag, 'canvas');
+      const record = { width: 0, height: 0, calls: 0 };
+      createdCanvases.push(record);
+      return {
+        get width() {
+          return record.width;
+        },
+        set width(val: number) {
+          record.width = val;
+        },
+        get height() {
+          return record.height;
+        },
+        set height(val: number) {
+          record.height = val;
+        },
+        getContext: (kind: string) => {
+          assert.equal(kind, '2d');
+          return {
+            clearRect: () => { record.calls++; },
+            fillRect: () => { record.calls++; },
+            strokeRect: () => { record.calls++; },
+            beginPath: noop,
+            closePath: noop,
+            moveTo: noop,
+            lineTo: noop,
+            quadraticCurveTo: noop,
+            arc: noop,
+            ellipse: noop,
+            fill: () => { record.calls++; },
+            stroke: () => { record.calls++; },
+            save: noop,
+            restore: noop,
+            scale: noop,
+            translate: noop,
+            rotate: noop,
+            createRadialGradient: () => stubGradient,
+            createLinearGradient: () => stubGradient,
+          };
+        },
+        toDataURL: (mime: string) => {
+          assert.equal(mime, 'image/png');
+          assert.equal(record.width, OUTFIT_THUMBNAIL_SIZE);
+          assert.equal(record.height, OUTFIT_THUMBNAIL_SIZE);
+          return `data:image/png;base64,thumb_${createdCanvases.length}`;
+        },
+      };
+    },
+  };
+
+  try {
+    const firstUrl = getOutfitThumbnailDataUrl('abebe', 'outfit_3');
+    assert.ok(firstUrl?.startsWith('data:image/png;base64,'));
+    assert.equal(createdCanvases.length, 1);
+    assert.equal(createdCanvases[0].width, 0, 'Temporary canvas width must be zeroed after bake');
+    assert.equal(createdCanvases[0].height, 0, 'Temporary canvas height must be zeroed after bake');
+    assert.ok(createdCanvases[0].calls > 0);
+    assert.equal(getOutfitThumbnailCacheSize(), 1);
+
+    // Second lookup must return cached URL without allocating a new canvas
+    const cachedUrl = getOutfitThumbnailDataUrl('abebe', 'outfit_3');
+    assert.equal(cachedUrl, firstUrl);
+    assert.equal(createdCanvases.length, 1);
+
+    // Prewarming all runners populates remaining 8 entries (9 total)
+    prewarmOutfitThumbnails();
+    assert.equal(getOutfitThumbnailCacheSize(), 9);
+    assert.equal(createdCanvases.length, 9);
+
+    for (const canvasRecord of createdCanvases) {
+      assert.equal(canvasRecord.width, 0);
+      assert.equal(canvasRecord.height, 0);
+    }
+
+    clearOutfitThumbnailCache();
+    assert.equal(getOutfitThumbnailCacheSize(), 0);
+  } finally {
+    if (originalDocument === undefined) {
+      delete (globalThis as { document?: unknown }).document;
+    } else {
+      (globalThis as { document?: unknown }).document = originalDocument;
+    }
+  }
+});
+
 

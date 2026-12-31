@@ -23,6 +23,8 @@ export const RUNNER_OUTFITS: Record<RunnerId, readonly RunnerOutfitDefinition[]>
       hatColor: 0x14532d,
       accessoryColor: 0xe0b248,
       accessories: [],
+      thumbnailVariant: 'shemma_tunic',
+      thumbnailBackdrop: 'dark_roast',
     },
     {
       id: 'outfit_2',
@@ -34,6 +36,8 @@ export const RUNNER_OUTFITS: Record<RunnerId, readonly RunnerOutfitDefinition[]>
       hatColor: 0x1a191d,
       accessoryColor: 0x8c1d23,
       accessories: ['tibeb_streetwear'],
+      thumbnailVariant: 'tibeb_hoodie_cargo',
+      thumbnailBackdrop: 'warm_cream',
     },
     {
       id: 'outfit_3',
@@ -45,6 +49,8 @@ export const RUNNER_OUTFITS: Record<RunnerId, readonly RunnerOutfitDefinition[]>
       hatColor: 0x4b2458,
       accessoryColor: 0x9c3370,
       accessories: ['royal_plum_stole'],
+      thumbnailVariant: 'royal_plum_henley',
+      thumbnailBackdrop: 'warm_cream',
     },
   ],
   selam: [
@@ -58,6 +64,8 @@ export const RUNNER_OUTFITS: Record<RunnerId, readonly RunnerOutfitDefinition[]>
       hatColor: 0xeab308,
       accessoryColor: 0xf59e0b,
       accessories: [],
+      thumbnailVariant: 'mercato_tibeb',
+      thumbnailBackdrop: 'dark_roast',
     },
     {
       id: 'outfit_2',
@@ -69,6 +77,8 @@ export const RUNNER_OUTFITS: Record<RunnerId, readonly RunnerOutfitDefinition[]>
       hatColor: 0x38bdf8,
       accessoryColor: 0xfbbf24,
       accessories: ['braided_crown', 'anklet_bangles'],
+      thumbnailVariant: 'addis_indigo_crown',
+      thumbnailBackdrop: 'warm_cream',
     },
     {
       id: 'outfit_3',
@@ -80,6 +90,8 @@ export const RUNNER_OUTFITS: Record<RunnerId, readonly RunnerOutfitDefinition[]>
       hatColor: 0xfacc15,
       accessoryColor: 0xfde047,
       accessories: ['gala_tiara', 'anklet_bangles', 'wristguards'],
+      thumbnailVariant: 'sunrise_gala_tiara',
+      thumbnailBackdrop: 'warm_cream',
     },
   ],
   dawit: [
@@ -93,6 +105,8 @@ export const RUNNER_OUTFITS: Record<RunnerId, readonly RunnerOutfitDefinition[]>
       hatColor: 0x1f2937,
       accessoryColor: 0xfacc15,
       accessories: [],
+      thumbnailVariant: 'bole_emerald_sport',
+      thumbnailBackdrop: 'warm_cream',
     },
     {
       id: 'outfit_2',
@@ -104,6 +118,8 @@ export const RUNNER_OUTFITS: Record<RunnerId, readonly RunnerOutfitDefinition[]>
       hatColor: 0xb91c1c,
       accessoryColor: 0xef4444,
       accessories: ['backwards_cap', 'wristguards'],
+      thumbnailVariant: 'midnight_roast_cap',
+      thumbnailBackdrop: 'warm_cream',
     },
     {
       id: 'outfit_3',
@@ -115,6 +131,8 @@ export const RUNNER_OUTFITS: Record<RunnerId, readonly RunnerOutfitDefinition[]>
       hatColor: 0x0284c7,
       accessoryColor: 0x38bdf8,
       accessories: ['backwards_cap', 'sport_visor', 'wristguards'],
+      thumbnailVariant: 'yirgacheffe_pro_visor',
+      thumbnailBackdrop: 'dark_roast',
     },
   ],
 };
