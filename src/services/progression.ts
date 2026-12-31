@@ -402,18 +402,48 @@ interface CachedLeaderboardPayload {
   entries: LeaderboardEntry[];
 }
 
+const CLIENT_SYNTHETIC_FIXTURE_ID_RE = /^(?:tg_sync_|tg_unit_test_|tg_pb_dedupe_|tg_test_)/i;
+const CLIENT_SYNTHETIC_FIXTURE_NAMES = new Set([
+  'multidevice runner',
+  'reset tester',
+  'unit runner',
+  'pb runner',
+]);
+
+function isValidProductionLeaderboardEntry(entry: unknown): entry is LeaderboardEntry {
+  if (!entry || typeof entry !== 'object') return false;
+  const candidate = entry as Partial<LeaderboardEntry>;
+  const uid = typeof candidate.userId === 'string' ? candidate.userId.trim() : '';
+  const name = typeof candidate.runnerName === 'string' ? candidate.runnerName.trim() : '';
+  if (!uid || !Number.isFinite(candidate.score) || (candidate.score ?? 0) <= 0) {
+    return false;
+  }
+  if (CLIENT_SYNTHETIC_FIXTURE_ID_RE.test(uid)) {
+    return false;
+  }
+  if (name && CLIENT_SYNTHETIC_FIXTURE_NAMES.has(name.toLowerCase())) {
+    return false;
+  }
+  return true;
+}
+
+function sanitizePublicLeaderboardEntries(entries: unknown): LeaderboardEntry[] {
+  if (!Array.isArray(entries)) return [];
+  return entries.filter(isValidProductionLeaderboardEntry).slice(0, LEADERBOARD_TOP_LIMIT);
+}
+
 export function loadCachedLeaderboard(_nowMs: number = Date.now()): LeaderboardEntry[] {
   const raw = safeReadJson<CachedLeaderboardPayload | { weekStartMs?: number; entries?: LeaderboardEntry[] } | LeaderboardEntry[]>(
     LEADERBOARD_CACHE_KEY,
   );
   if (!raw) return [];
   if (Array.isArray(raw)) {
-    return raw.slice(0, LEADERBOARD_TOP_LIMIT);
+    return sanitizePublicLeaderboardEntries(raw);
   }
   if (!Array.isArray(raw.entries)) {
     return [];
   }
-  return raw.entries.slice(0, LEADERBOARD_TOP_LIMIT);
+  return sanitizePublicLeaderboardEntries(raw.entries);
 }
 
 export function saveCachedLeaderboard(
@@ -423,7 +453,7 @@ export function saveCachedLeaderboard(
   if (!Array.isArray(entries)) return;
   const payload: CachedLeaderboardPayload = {
     version: 2,
-    entries: entries.slice(0, LEADERBOARD_TOP_LIMIT),
+    entries: sanitizePublicLeaderboardEntries(entries),
   };
   safeWriteJson(LEADERBOARD_CACHE_KEY, payload);
 }
@@ -899,7 +929,7 @@ export async function fetchGlobalLeaderboard(): Promise<LeaderboardEntry[]> {
     throw new Error('Unable to load global leaderboard.');
   }
   const data = (await resp.json()) as { entries?: LeaderboardEntry[] };
-  const entries = (Array.isArray(data.entries) ? data.entries : []).slice(0, LEADERBOARD_TOP_LIMIT);
+  const entries = sanitizePublicLeaderboardEntries(data.entries);
   saveCachedLeaderboard(entries);
   return entries;
 }
@@ -931,7 +961,7 @@ export async function syncBestScoreToLeaderboard(
     entries?: LeaderboardEntry[];
   };
   const entries = Array.isArray(data.entries)
-    ? data.entries.slice(0, LEADERBOARD_TOP_LIMIT)
+    ? sanitizePublicLeaderboardEntries(data.entries)
     : undefined;
   if (entries) {
     saveCachedLeaderboard(entries);
@@ -1013,7 +1043,9 @@ async function postLeaderboardPayload(
     entries?: LeaderboardEntry[];
   };
   if (Array.isArray(data.entries)) {
-    saveCachedLeaderboard(data.entries.slice(0, LEADERBOARD_TOP_LIMIT));
+    const cleanEntries = sanitizePublicLeaderboardEntries(data.entries);
+    saveCachedLeaderboard(cleanEntries);
+    return { ...data, entries: cleanEntries };
   }
   return data;
 }

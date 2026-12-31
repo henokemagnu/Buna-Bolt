@@ -1,5 +1,18 @@
 import assert from 'node:assert/strict';
+import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
 import test from 'node:test';
+
+const TEMP_STORE_PATH = path.join(os.tmpdir(), `buna-bolt-retention-test-${process.pid}.json`);
+process.env['BUNA_BOLT_STORE_PATH'] = TEMP_STORE_PATH;
+test.after(() => {
+  try {
+    if (fs.existsSync(TEMP_STORE_PATH)) fs.unlinkSync(TEMP_STORE_PATH);
+  } catch {
+    // Ignore cleanup errors
+  }
+});
 import {
   compareLeaderboardEntries,
   createServerDefaultProfile,

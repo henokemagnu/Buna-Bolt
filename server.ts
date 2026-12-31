@@ -27,12 +27,14 @@ import {
   createServerUserAccount,
   deletePersistedSessionsForUser,
   deleteServerAccountCompletely,
+  allowTestFixturesInLeaderboard,
   findServerUserByPhoneNumber,
   findServerUserByTelegramId,
   findServerUserByUsername,
   getOrInitServerProfile,
   hasProcessedWebhookUpdate,
   hashPasswordScrypt,
+  isSyntheticTestFixtureEntry,
   listServerLeaderboard,
   markWebhookUpdateProcessed,
   mergeLeaderboardEntries,
@@ -1489,12 +1491,15 @@ async function fetchPublicFirestoreLeaderboard(): Promise<LeaderboardEntry[]> {
     }>;
 
     const validRunners = new Set<RunnerId>(['abebe', 'selam', 'dawit']);
+    const validIdRe = /^[a-zA-Z0-9_-]{1,128}$/;
+    const includeFixtures = allowTestFixturesInLeaderboard();
     const parsed: LeaderboardEntry[] = [];
     for (const row of rows) {
       const fields = row.document?.fields;
       if (!fields) continue;
       const docId = row.document?.name?.split('/').pop() || '';
-      const rawChar = fields['characterId']?.stringValue || 'abebe';
+      const rawUserId = fields['userId']?.stringValue || docId;
+      const rawRunnerName = fields['runnerName']?.stringValue || '';
       const numField = (key: string, fallback = 0): number => {
         const f = fields[key];
         if (!f) return fallback;
@@ -1502,6 +1507,17 @@ async function fetchPublicFirestoreLeaderboard(): Promise<LeaderboardEntry[]> {
         const parsedNum = Number(val);
         return Number.isFinite(parsedNum) ? Math.max(0, Math.floor(parsedNum)) : fallback;
       };
+      const score = numField('score', 0);
+      if (!validIdRe.test(rawUserId) || score <= 0 || !rawRunnerName.trim()) {
+        continue;
+      }
+      if (
+        !includeFixtures &&
+        isSyntheticTestFixtureEntry({ userId: rawUserId, runnerName: rawRunnerName })
+      ) {
+        continue;
+      }
+      const rawChar = fields['characterId']?.stringValue || 'abebe';
       const updatedFromField = numField('updatedAtMs', 0);
       const updatedFromDoc = row.document?.updateTime ? Date.parse(row.document.updateTime) : 0;
       const updatedAtMs =
@@ -1511,11 +1527,11 @@ async function fetchPublicFirestoreLeaderboard(): Promise<LeaderboardEntry[]> {
             ? updatedFromDoc
             : 0;
       parsed.push({
-        userId: fields['userId']?.stringValue || docId,
-        runnerName: fields['runnerName']?.stringValue || 'Runner',
+        userId: rawUserId,
+        runnerName: rawRunnerName.trim(),
         photoUrl: sanitizeAvatarOrPresetUrl(fields['photoUrl']?.stringValue ?? null),
         country: validateOnboardingCountry(fields['country']?.stringValue ?? null),
-        score: numField('score', 0),
+        score,
         distance: numField('distance', 0),
         multiplier: Math.max(1, numField('multiplier', 1)),
         sini: numField('sini', 0),
@@ -1536,7 +1552,9 @@ async function fetchPublicFirestoreLeaderboard(): Promise<LeaderboardEntry[]> {
 async function getMergedPublicLeaderboardEntries(nowMs: number = Date.now()) {
   const localEntries = listServerLeaderboard(LEADERBOARD_TOP_LIMIT, nowMs);
   const publicEntries = await fetchPublicFirestoreLeaderboard();
-  const merged = mergeLeaderboardEntries(localEntries, publicEntries, LEADERBOARD_TOP_LIMIT, nowMs);
+  const includeFixtures = allowTestFixturesInLeaderboard();
+  const merged = mergeLeaderboardEntries(localEntries, publicEntries, LEADERBOARD_TOP_LIMIT, nowMs)
+    .filter((entry) => includeFixtures || !isSyntheticTestFixtureEntry(entry));
   return merged.map((entry) => ({
     userId: entry.userId,
     runnerName: entry.runnerName,

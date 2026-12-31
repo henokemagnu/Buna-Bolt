@@ -1,3 +1,6 @@
+import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import {
@@ -9,6 +12,7 @@ import {
   getPerUserPendingRunsKey,
   getQueuedPendingRuns,
   hasPendingSyncForUser,
+  loadCachedLeaderboard,
   loadLocalProfile,
   queuePendingProfileSync,
   queuePendingRunSubmission,
@@ -17,9 +21,20 @@ import {
 } from './progression';
 import {
   createServerDefaultProfile,
+  listServerLeaderboard,
   resetServerProfileAndScore,
   saveServerProfile,
 } from '../../server/store';
+
+const TEMP_STORE_PATH = path.join(os.tmpdir(), `buna-bolt-cross-device-test-${process.pid}.json`);
+process.env['BUNA_BOLT_STORE_PATH'] = TEMP_STORE_PATH;
+test.after(() => {
+  try {
+    if (fs.existsSync(TEMP_STORE_PATH)) fs.unlinkSync(TEMP_STORE_PATH);
+  } catch {
+    // Ignore cleanup errors
+  }
+});
 
 function installMockLocalStorage(): Map<string, string> {
   const backing = new Map<string, string>();
@@ -287,6 +302,50 @@ test('saveServerProfile enforces monotonic high scores, outfits, and upgrades ac
   assert.deepEqual(afterDeviceB.unlockedOutfits?.abebe.sort(), ['default', 'outfit_2']);
   assert.equal(afterDeviceB.upgrades?.multiplierSiniTier, 3);
   assert.equal(afterDeviceB.upgrades?.surpriseBoxCadenceTier, 2);
+
+  // Unregistered orphan profile writes MUST never appear on the global leaderboard.
+  assert.equal(
+    listServerLeaderboard(50).some((e) => e.userId === uid || e.runnerName === 'MultiDevice Runner'),
+    false,
+  );
+});
+
+test('loadCachedLeaderboard strips stale synthetic test fixtures from device cache', () => {
+  const backing = installMockLocalStorage();
+  backing.set(
+    'buna_bolt_leaderboard_cache_v1',
+    JSON.stringify({
+      version: 2,
+      entries: [
+        {
+          userId: 'tg_sync_monotonic_test_2',
+          runnerName: 'MultiDevice Runner',
+          score: 5200,
+          distance: 1400,
+          multiplier: 1,
+          sini: 0,
+          powerups: 0,
+          rekebots: 0,
+          characterId: 'abebe',
+        },
+        {
+          userId: 'tg_44556677',
+          runnerName: 'Selam K',
+          score: 1850,
+          distance: 620,
+          multiplier: 2,
+          sini: 30,
+          powerups: 1,
+          rekebots: 2,
+          characterId: 'selam',
+        },
+      ],
+    }),
+  );
+  const loaded = loadCachedLeaderboard();
+  assert.equal(loaded.length, 1);
+  assert.equal(loaded[0]?.userId, 'tg_44556677');
+  assert.equal(loaded[0]?.runnerName, 'Selam K');
 });
 
 test('Pending offline queues are isolated per Telegram user ID and cleared selectively', () => {

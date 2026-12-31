@@ -39,7 +39,37 @@ import {
 } from '../src/services/phoneFormat.ts';
 
 const VALID_RUNNERS: RunnerId[] = ['abebe', 'selam', 'dawit'];
-const STORE_PATH = path.resolve('.data/buna-bolt-store.json');
+const DEFAULT_STORE_PATH = path.resolve('.data/buna-bolt-store.json');
+
+export function resolveStorePath(): string {
+  const override = process.env['BUNA_BOLT_STORE_PATH']?.trim();
+  return override ? path.resolve(override) : DEFAULT_STORE_PATH;
+}
+
+const SYNTHETIC_FIXTURE_USER_ID_RE = /^(?:tg_sync_|tg_unit_test_|tg_pb_dedupe_|tg_test_)/i;
+const SYNTHETIC_FIXTURE_NAMES = new Set(['multidevice runner', 'reset tester', 'unit runner', 'pb runner']);
+
+export function isSyntheticTestFixtureEntry(entry: {
+  userId?: unknown;
+  runnerName?: unknown;
+}): boolean {
+  const uid = typeof entry.userId === 'string' ? entry.userId.trim() : '';
+  const name = typeof entry.runnerName === 'string' ? entry.runnerName.trim().toLowerCase() : '';
+  if (uid && SYNTHETIC_FIXTURE_USER_ID_RE.test(uid)) {
+    return true;
+  }
+  if (name && SYNTHETIC_FIXTURE_NAMES.has(name)) {
+    return true;
+  }
+  return false;
+}
+
+export function allowTestFixturesInLeaderboard(): boolean {
+  return (
+    process.env['NODE_ENV'] !== 'production' &&
+    process.env['BUNA_BOLT_ALLOW_TEST_FIXTURES'] === 'true'
+  );
+}
 
 export interface BunaBoltUserRecord {
   uid: string;
@@ -237,6 +267,7 @@ interface StoreData {
 const globalStore = globalThis as typeof globalThis & {
   __bunaBoltStore?: StoreData;
   __bunaBoltStoreLoaded?: boolean;
+  __bunaBoltStorePath?: string;
 };
 
 function sanitizeDisplayName(raw: unknown, maxLen: number): string {
@@ -336,11 +367,13 @@ export function sanitizeServerProfile(
 }
 
 function getStore(): StoreData {
-  if (!globalStore.__bunaBoltStoreLoaded) {
+  const storePath = resolveStorePath();
+  if (!globalStore.__bunaBoltStoreLoaded || globalStore.__bunaBoltStorePath !== storePath) {
     globalStore.__bunaBoltStoreLoaded = true;
+    globalStore.__bunaBoltStorePath = storePath;
     try {
-      if (fs.existsSync(STORE_PATH)) {
-        const raw = fs.readFileSync(STORE_PATH, 'utf8');
+      if (fs.existsSync(storePath)) {
+        const raw = fs.readFileSync(storePath, 'utf8');
         const parsed = JSON.parse(raw) as Partial<StoreData>;
         globalStore.__bunaBoltStore = {
           users: parsed.users && typeof parsed.users === 'object' ? parsed.users : {},
@@ -525,11 +558,12 @@ export function deletePersistedSessionsForUser(telegramId: string, uid?: string)
 
 function persistStore(throwOnError = false): void {
   const store = getStore();
-  const tmp = `${STORE_PATH}.tmp`;
+  const storePath = resolveStorePath();
+  const tmp = `${storePath}.tmp`;
   try {
-    fs.mkdirSync(path.dirname(STORE_PATH), { recursive: true });
+    fs.mkdirSync(path.dirname(storePath), { recursive: true });
     fs.writeFileSync(tmp, JSON.stringify(store), { encoding: 'utf8', mode: 0o600 });
-    fs.renameSync(tmp, STORE_PATH);
+    fs.renameSync(tmp, storePath);
   } catch (err) {
     try {
       if (fs.existsSync(tmp)) fs.unlinkSync(tmp);
@@ -1533,12 +1567,14 @@ function applyProfileBestToLeaderboardEntry(
   }
 
   const publicMeta = lookupPublicUserLeaderboardMeta(store, uid);
+  // Only sync real registered accounts into the global leaderboard (never orphan/test profile writes).
+  if (!publicMeta.hasUser) {
+    return false;
+  }
   const runnerName =
     publicMeta.displayName ??
     sanitizeDisplayName(existing?.runnerName || profile.displayName || displayNameFallback, 32);
-  const photoUrl = publicMeta.hasUser
-    ? publicMeta.photoUrl
-    : sanitizeAvatarOrPresetUrl(existing?.photoUrl ?? null);
+  const photoUrl = publicMeta.photoUrl;
   const country = publicMeta.country ?? validateOnboardingCountry(existing?.country ?? null);
   const distance = Math.max(existing?.distance ?? 0, Math.max(0, Math.floor(profile.bestDistance)));
   const achievementTs =
@@ -1913,7 +1949,7 @@ export function submitServerLeaderboardRun(
 
   const nextEntry: LeaderboardEntry & { updatedAtMs: number; lastRunId?: string } = {
     userId: uid,
-    runnerName: cleanName,
+    runnerName: publicMeta.displayName ?? cleanName,
     photoUrl,
     country,
     score,
@@ -1927,7 +1963,9 @@ export function submitServerLeaderboardRun(
     ...(cleanRunId ? { lastRunId: cleanRunId } : {}),
   };
 
-  store.leaderboard[uid] = nextEntry;
+  if (publicMeta.hasUser) {
+    store.leaderboard[uid] = nextEntry;
+  }
   if (profileNeedsBestUpdate || !hadProfile) {
     store.profiles[uid] = sanitizeServerProfile(uid, cleanName, {
       ...(prevProfile ?? createServerDefaultProfile(uid, cleanName)),
@@ -2023,17 +2061,23 @@ export function listServerLeaderboard(
   const store = getStore();
   const byUser = new Map<string, LeaderboardEntry>();
 
+  const includeFixtures = allowTestFixturesInLeaderboard();
   for (const entry of Object.values(store.leaderboard)) {
     if (!entry?.userId || !Number.isFinite(entry.score) || entry.score <= 0) {
       continue;
     }
     const publicMeta = lookupPublicUserLeaderboardMeta(store, entry.userId);
+    // Guarantee only real registered accounts appear on the global leaderboard.
+    if (!publicMeta.hasUser) {
+      continue;
+    }
+    if (!includeFixtures && isSyntheticTestFixtureEntry(entry)) {
+      continue;
+    }
     byUser.set(entry.userId, {
       ...entry,
       runnerName: publicMeta.displayName ?? sanitizeDisplayName(entry.runnerName, 32),
-      photoUrl: publicMeta.hasUser
-        ? publicMeta.photoUrl
-        : sanitizeAvatarOrPresetUrl(entry.photoUrl ?? null),
+      photoUrl: publicMeta.photoUrl,
       country: publicMeta.country ?? validateOnboardingCountry(entry.country ?? null),
     });
   }

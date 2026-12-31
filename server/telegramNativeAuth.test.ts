@@ -1,8 +1,19 @@
 import assert from 'node:assert/strict';
 import crypto from 'node:crypto';
 import fs from 'node:fs';
+import os from 'node:os';
 import path from 'node:path';
 import test from 'node:test';
+
+const TEMP_STORE_PATH = path.join(os.tmpdir(), `buna-bolt-tg-native-test-${process.pid}.json`);
+process.env['BUNA_BOLT_STORE_PATH'] = TEMP_STORE_PATH;
+test.after(() => {
+  try {
+    if (fs.existsSync(TEMP_STORE_PATH)) fs.unlinkSync(TEMP_STORE_PATH);
+  } catch {
+    // Ignore cleanup errors
+  }
+});
 import {
   buildTelegramInitialDisplayName,
   DEFAULT_COUNTRY_NAME,
@@ -938,7 +949,7 @@ test('resetProgressProfile preserves local state on server failure and clears on
 test('DB profile persistence: Sign-Up, Profile Update, Sign-Out/Sign-In round-trip, and scrypt hash continuity', async () => {
   const testTgId = 'test_persist_roundtrip_991';
   const testUid = `tg_${testTgId}`;
-  const storePath = path.resolve('.data/buna-bolt-store.json');
+  const storePath = TEMP_STORE_PATH;
   deleteServerAccountCompletely(testTgId, testUid);
 
   try {
@@ -1029,7 +1040,7 @@ test('authWrongPassword uses exact English copy and is populated across all 8 la
 
 test('persisted hashed sessions survive in-memory restart, extract Bearer tokens, and revoke on delete', () => {
   const rawToken = crypto.randomBytes(32).toString('hex');
-  const storePath = path.resolve('.data/buna-bolt-store.json');
+  const storePath = TEMP_STORE_PATH;
   assert.equal(extractBearerToken(`Bearer ${rawToken}`), rawToken);
   assert.equal(extractBearerToken(`bearer   ${rawToken}`), rawToken);
   assert.equal(extractBearerToken('Basic abc123'), undefined);

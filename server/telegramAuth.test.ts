@@ -1,6 +1,19 @@
+import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import crypto from 'node:crypto';
+
+const TEMP_STORE_PATH = path.join(os.tmpdir(), `buna-bolt-tg-auth-test-${process.pid}.json`);
+process.env['BUNA_BOLT_STORE_PATH'] = TEMP_STORE_PATH;
+test.after(() => {
+  try {
+    if (fs.existsSync(TEMP_STORE_PATH)) fs.unlinkSync(TEMP_STORE_PATH);
+  } catch {
+    // Ignore cleanup errors
+  }
+});
 import {
   consumeOAuthState,
   consumePendingRegistration,
@@ -302,9 +315,18 @@ test('isAllowedRequestOrigin and session store enforce strict origin and session
 });
 
 test('server profile and leaderboard enforce score formula parity and reset cleanly', () => {
-  const uid = 'tg_unit_test_runner';
-  resetServerProfileAndScore(uid, 'Unit Runner');
-  const initial = getOrInitServerProfile(uid, 'Unit Runner');
+  const tgId = '990009901';
+  const uid = `tg_${tgId}`;
+  deleteServerAccountCompletely(tgId, uid);
+  createServerUserAccount({
+    telegramId: tgId,
+    displayName: 'Formula Runner',
+    username: 'formula_runner_901',
+    photoUrl: null,
+    phoneNumber: '+251911009901',
+  });
+  resetServerProfileAndScore(uid, 'Formula Runner');
+  const initial = getOrInitServerProfile(uid, 'Formula Runner');
   assert.equal(initial.uid, uid);
   assert.equal(initial.bestScore, 0);
 
@@ -346,10 +368,19 @@ test('strict personal-best sync rejects ties/duplicate runIds and empty leaderbo
   assert.equal(isStrictlyNewPersonalBest(1, 0), true);
   assert.equal(isStrictlyNewPersonalBest(0, 0), false);
 
-  const uid = 'tg_pb_dedupe_runner';
-  resetServerProfileAndScore(uid, 'PB Runner');
+  const tgId = '990009902';
+  const uid = `tg_${tgId}`;
+  deleteServerAccountCompletely(tgId, uid);
+  createServerUserAccount({
+    telegramId: tgId,
+    displayName: 'Streak Runner',
+    username: 'streak_runner_902',
+    photoUrl: null,
+    phoneNumber: '+251911009902',
+  });
+  resetServerProfileAndScore(uid, 'Streak Runner');
   try {
-    const first = submitServerLeaderboardRun(uid, 'PB Runner', {
+    const first = submitServerLeaderboardRun(uid, 'Streak Runner', {
       runId: 'run_pb_first_001',
       distance: 400,
       multiplier: 2,
@@ -762,8 +793,15 @@ test('permanent leaderboard retains Top 10 across UTC week rollovers, enriches p
       country: 'Kenya',
     });
 
-    // Populate 11 more users in current week -> total 12 -> top 10 strictly returned
+    // Populate 11 more registered users in current week -> total 12 -> top 10 strictly returned
     for (let i = 1; i < testTgIds.length; i++) {
+      createServerUserAccount({
+        telegramId: testTgIds[i],
+        displayName: `Runner ${i}`,
+        username: `weekly_runner_${i}`,
+        photoUrl: null,
+        phoneNumber: `+2519119988${String(i).padStart(2, '0')}`,
+      });
       submitServerLeaderboardRun(
         `tg_${testTgIds[i]}`,
         `Runner ${i}`,
