@@ -51,6 +51,16 @@ export const GAMEPLAY_CAMERA_LOOK = { x: 0, y: 1.15, z: -14 } as const;
 export const GAMEPLAY_CAMERA_FOV = 60;
 export const KITCHEN_LOBBY_FOV = 68;
 
+// Gentle dynamic horizon bank during launch garden sprint & 90° right turn (<= 3°)
+export const MAX_LAUNCH_CAMERA_ROLL_RAD = (3.0 * Math.PI) / 180;
+
+// Outer-lane traffic corridor boundary (matches OUTER_AVENUE_INNER_MIN_X = 6.42 in traffic.ts)
+export const CAMERA_SAFE_STREET_HALF_WIDTH = 5.65;
+export const CAMERA_MIN_HEIGHT_M = 1.15;
+export const CAMERA_MAX_HEIGHT_M = 4.6;
+export const CAMERA_MAX_PITCH_SLOPE = 0.62;
+export const CAMERA_COLLISION_PAD_M = 0.32;
+
 export const LAUNCH_STEP_MARKS_SEC = [
   0.24, // Staggered panic recovery foot-plant (tile)
   0.4, // Whip-turn & latch approach (tile)
@@ -570,8 +580,9 @@ export interface LaunchTimelineSample {
   // Camera rig targets
   cameraPos: LaunchVec3;
   cameraLook: LaunchVec3;
-  cameraRollRad: number; // smooth ~5° Dutch bank settling cleanly to 0°
-  cameraFov: number; // velocity-linked FOV widen settling cleanly to 60°
+  cameraRollRad: number; // smooth <= 3° gentle dynamic bank settling cleanly to 0°
+  cameraFov: number; // velocity-linked FOV settling cleanly to 60°
+  auntieCameraLockWeight: number; // 0..1 blend behind Auntie after she clears the left doorway
 }
 
 export function clamp01(v: number): number {
@@ -621,21 +632,66 @@ function remap(v: number, inMin: number, inMax: number): number {
   return clamp01((v - inMin) / (inMax - inMin));
 }
 
-function evalCatmullRomVec3(
-  p0: LaunchVec3,
-  p1: LaunchVec3,
-  p2: LaunchVec3,
-  p3: LaunchVec3,
-  t: number,
-): LaunchVec3 {
-  const tt = t * t;
-  const ttt = tt * t;
+function smoothstep01(t: number): number {
+  const u = clamp01(t);
+  return u * u * (3 - 2 * u);
+}
+
+interface Vec3Waypoint {
+  t: number;
+  x: number;
+  y: number;
+  z: number;
+}
+
+function evalSplineVec3Timed(waypoints: readonly Vec3Waypoint[], t: number): LaunchVec3 {
+  const n = waypoints.length;
+  if (t <= waypoints[0].t) {
+    return { x: waypoints[0].x, y: waypoints[0].y, z: waypoints[0].z };
+  }
+  if (t >= waypoints[n - 1].t) {
+    return { x: waypoints[n - 1].x, y: waypoints[n - 1].y, z: waypoints[n - 1].z };
+  }
+
+  let seg = 0;
+  for (let i = 0; i < n - 1; i++) {
+    if (t >= waypoints[i].t && t <= waypoints[i + 1].t) {
+      seg = i;
+      break;
+    }
+  }
+
+  const p1 = waypoints[seg];
+  const p2 = waypoints[seg + 1];
+  const p0 =
+    seg > 0
+      ? waypoints[seg - 1]
+      : {
+          t: p1.t - (p2.t - p1.t),
+          x: 2 * p1.x - p2.x,
+          y: 2 * p1.y - p2.y,
+          z: 2 * p1.z - p2.z,
+        };
+  const p3 =
+    seg + 2 < n
+      ? waypoints[seg + 2]
+      : {
+          t: p2.t + (p2.t - p1.t),
+          x: 2 * p2.x - p1.x,
+          y: 2 * p2.y - p1.y,
+          z: 2 * p2.z - p1.z,
+        };
+
+  const u = clamp01((t - p1.t) / Math.max(1e-5, p2.t - p1.t));
+  const uu = u * u;
+  const uuu = uu * u;
   const blend = (a: number, b: number, c: number, d: number) =>
     0.5 *
     (2 * b +
-      (-a + c) * t +
-      (2 * a - 5 * b + 4 * c - d) * tt +
-      (-a + 3 * b - 3 * c + d) * ttt);
+      (-a + c) * u +
+      (2 * a - 5 * b + 4 * c - d) * uu +
+      (-a + 3 * b - 3 * c + d) * uuu);
+
   return {
     x: blend(p0.x, p1.x, p2.x, p3.x),
     y: blend(p0.y, p1.y, p2.y, p3.y),
@@ -671,19 +727,260 @@ export function evaluateDoorOpenFactor(elapsed: number): number {
 }
 
 /**
- * Smooth ~5° Dutch bank into the left exit and right garden turn, settling to dead-level 0° by 1.90s.
+ * Clamps a camera look-at target so the lens never tilts straight up or down.
+ */
+export function clampCameraLookSlope(
+  pos: LaunchVec3,
+  look: LaunchVec3,
+  maxSlope = CAMERA_MAX_PITCH_SLOPE,
+): LaunchVec3 {
+  const dx = look.x - pos.x;
+  const dz = look.z - pos.z;
+  const horiz = Math.hypot(dx, dz);
+  if (horiz < 1e-4) {
+    return { x: look.x, y: pos.y, z: look.z - 1.0 };
+  }
+  const maxDy = horiz * maxSlope;
+  const dy = Math.max(-maxDy, Math.min(maxDy, look.y - pos.y));
+  return { x: look.x, y: pos.y + dy, z: look.z };
+}
+
+/**
+ * Lightweight, zero-overhead collision clamp keeping cutscene cameras clear of ground,
+ * kitchen doorframe jambs/walls, garden wall/shrubs, and the outer-lane Addis traffic corridor.
+ */
+export function resolveCutsceneCameraClearance(
+  rawPos: LaunchVec3,
+  scrollOffset: number,
+  doorAngleRad: number,
+  options?: { allowOutsideGardenWall?: boolean },
+): LaunchVec3 {
+  let x = rawPos.x;
+  let y = Math.max(CAMERA_MIN_HEIGHT_M, Math.min(CAMERA_MAX_HEIGHT_M, rawPos.y));
+  let z = rawPos.z;
+
+  // Keep strictly clear of outer-lane Addis traffic corridor (|x| >= 6.42)
+  const maxAbsX = CAMERA_SAFE_STREET_HALF_WIDTH;
+  if (x < -maxAbsX) x = -maxAbsX;
+  if (x > maxAbsX) x = maxAbsX;
+
+  // Check against static kitchen/garden walls, doorframe jambs, and garden fence in kitchen-local Z
+  const localZ = z - scrollOffset;
+  let localX = x;
+
+  // Only enforce kitchen-stage geometry while the stage is near the camera
+  if (localZ > -7.0 && localZ < 6.5) {
+    // Garden wall sits at x = -6.37..-6.13, z = -5.5..4.1
+    if (!options?.allowOutsideGardenWall && localZ >= -5.6 && localZ <= 4.3 && localX < -5.75) {
+      localX = -5.75;
+    }
+
+    // Back wall sits at z = -2.36..-2.2, x = -1.93..3.81
+    if (localX >= -2.2 && localX <= 4.1 && localZ < -1.85 && localZ > -2.75) {
+      // Push to the nearer side so we never sit inside the wall thickness
+      localZ < -2.3 ? (z = -2.75 + scrollOffset) : (z = -1.85 + scrollOffset);
+    }
+
+    // Push camera away from doorway jambs & closed side-wall solid segments (never clip into jambs)
+    const camLocalZ = z - scrollOffset;
+    for (let i = 0; i < KITCHEN_STATIC_OBSTACLES.length; i++) {
+      const obs = KITCHEN_STATIC_OBSTACLES[i];
+      if (
+        obs.id === 'door_frame_far' ||
+        obs.id === 'door_frame_near' ||
+        obs.id === 'left_wall_back' ||
+        obs.id === 'right_wall_back' ||
+        obs.id === 'garden_wall'
+      ) {
+        if (obs.kind !== 'aabb') continue;
+        const d = distancePointToAABB2D(localX, camLocalZ, obs.minX, obs.maxX, obs.minZ, obs.maxZ);
+        if (d.dist < CAMERA_COLLISION_PAD_M) {
+          if (d.dist > 1e-4) {
+            const push = CAMERA_COLLISION_PAD_M - d.dist;
+            localX += ((localX - d.cx) / d.dist) * push;
+            z += ((camLocalZ - d.cz) / d.dist) * push;
+          } else {
+            // Inside the wall slab: step safely toward open foreground (+Z)
+            z = obs.maxZ + CAMERA_COLLISION_PAD_M + scrollOffset;
+          }
+        }
+      }
+    }
+
+    // Keep clear of the open/swinging left door leaf segment at camera height (door height = 2.65m)
+    if (y < KITCHEN_DOOR_HEIGHT + 0.25) {
+      const curLocalZ = z - scrollOffset;
+      const seg = getDoorLeafSegment(doorAngleRad);
+      const doorDist = distancePointToSegment2D(localX, curLocalZ, seg.x1, seg.z1, seg.x2, seg.z2);
+      const minDoorDist = seg.halfThick + CAMERA_COLLISION_PAD_M;
+      if (doorDist.dist < minDoorDist) {
+        if (doorDist.dist > 1e-4) {
+          const push = minDoorDist - doorDist.dist;
+          localX += ((localX - doorDist.cx) / doorDist.dist) * push;
+          z += ((curLocalZ - doorDist.cz) / doorDist.dist) * push;
+        } else {
+          z += minDoorDist;
+        }
+      }
+    }
+  }
+
+  x = Math.max(-maxAbsX, Math.min(maxAbsX, localX));
+  return { x, y, z };
+}
+
+export interface GameOverCameraPoseInput {
+  auntiePos: LaunchVec3;
+  runnerPos: LaunchVec3;
+  dragCamSide: -1 | 1; // locked once at capture start so the camera never flips sides
+  dragElapsed: number;
+  dragDistRemaining: number;
+  enteredDoorPhase: boolean;
+  enterT: number; // 0..1 across doorway haul into kitchen
+  isNarrow: boolean;
+  streetScrollOffset: number;
+  doorAngleRad: number;
+}
+
+export interface GameOverCameraPose {
+  pos: LaunchVec3;
+  look: LaunchVec3;
+  fov: number;
+  rollRad: number;
+  settleWeight: number; // 0 = street/threshold track, 1 = wide lobby settle
+}
+
+/**
+ * Pure, collision-safe camera rig for the Game Over drag-back cutscene:
+ * 1) Three-quarter rear/side street haul locked to crash side (zero lane flips)
+ * 2) Clear doorway drag-back framing across the open threshold
+ * 3) Smooth wide settle into the cozy kitchen lobby angle as the Game Over menu fades in
+ */
+export function evaluateGameOverCameraPose(input: GameOverCameraPoseInput): GameOverCameraPose {
+  const lobbyCam = getKitchenLobbyCamera(input.isNarrow);
+  const doorWorldX = KITCHEN_DOOR_WALL_X;
+  const doorWorldY = 1.05;
+  const doorWorldZ = KITCHEN_DOOR_CENTER_Z + input.streetScrollOffset;
+
+  // Midpoint between Auntie and the dragged player
+  const midX = (input.auntiePos.x + input.runnerPos.x) * 0.5;
+  const midY = Math.max(0.55, (input.auntiePos.y + input.runnerPos.y) * 0.5 + 0.62);
+  const midZ = (input.auntiePos.z + input.runnerPos.z) * 0.5;
+
+  // Bias look-at slightly toward the open kitchen doorway so both characters & return path read clearly
+  const approachNear = 1 - clamp01(input.dragDistRemaining / 8.5);
+  const doorBias = input.enteredDoorPhase
+    ? lerp(0.36, 0.12, smoothstep01(remap(input.enterT, 0.25, 0.72)))
+    : lerp(0.22, 0.42, approachNear);
+
+  const trackLook: LaunchVec3 = {
+    x: lerp(midX, doorWorldX, doorBias),
+    y: lerp(midY, doorWorldY, doorBias * 0.65),
+    z: lerp(midZ, doorWorldZ, doorBias),
+  };
+
+  // Locked 3/4 rear/side offset during street haul, avoiding outer-lane traffic & garden wall
+  const sideOffset = input.dragCamSide * (input.isNarrow ? 2.15 : 2.55);
+  const rawTrackX = midX + sideOffset;
+  const clampedTrackX = Math.max(-CAMERA_SAFE_STREET_HALF_WIDTH, Math.min(CAMERA_SAFE_STREET_HALF_WIDTH, rawTrackX));
+  const streetTrackPos: LaunchVec3 = {
+    x: clampedTrackX,
+    y: lerp(2.12, 2.04, approachNear),
+    z: Math.max(midZ + (input.isNarrow ? 3.55 : 3.15), 2.55),
+  };
+
+  // Clear doorway threshold framing before settling wide into the kitchen lobby
+  const thresholdPos: LaunchVec3 = {
+    x: input.isNarrow ? -0.95 : -1.15,
+    y: 2.06,
+    z: input.isNarrow ? 5.65 : 4.95,
+  };
+  const thresholdLook: LaunchVec3 = {
+    x: lerp(midX, doorWorldX + 0.65, 0.35),
+    y: 1.08,
+    z: lerp(midZ, doorWorldZ, 0.32),
+  };
+
+  const lobbySettleLook: LaunchVec3 = {
+    x: lobbyCam.look.x,
+    y: lobbyCam.look.y - 0.14,
+    z: lobbyCam.look.z,
+  };
+
+  let rawPos: LaunchVec3;
+  let rawLook: LaunchVec3;
+  let fov: number;
+  let settleWeight = 0;
+
+  if (!input.enteredDoorPhase) {
+    // Smoothly blend toward the threshold doorway vantage during the final 3.5m of the street haul
+    const preThresholdT = smoothstep01(remap(3.5 - input.dragDistRemaining, 0, 3.5));
+    rawPos = {
+      x: lerp(streetTrackPos.x, thresholdPos.x, preThresholdT),
+      y: lerp(streetTrackPos.y, thresholdPos.y, preThresholdT),
+      z: lerp(streetTrackPos.z, thresholdPos.z, preThresholdT),
+    };
+    rawLook = {
+      x: lerp(trackLook.x, thresholdLook.x, preThresholdT),
+      y: lerp(trackLook.y, thresholdLook.y, preThresholdT),
+      z: lerp(trackLook.z, thresholdLook.z, preThresholdT),
+    };
+    fov = lerp(GAMEPLAY_CAMERA_FOV, GAMEPLAY_CAMERA_FOV + 2.5, preThresholdT);
+  } else {
+    // First hold/track the doorway drag-back (0..0.58), then glide smoothly into the wide lobby framing (0.52..1.00)
+    const entryHoldFollow = smoothstep01(remap(input.enterT, 0, 0.56));
+    const midDoorPos: LaunchVec3 = {
+      x: lerp(thresholdPos.x, input.isNarrow ? 0.15 : 0.22, entryHoldFollow),
+      y: lerp(thresholdPos.y, 2.04, entryHoldFollow),
+      z: lerp(thresholdPos.z, input.isNarrow ? 6.55 : 5.7, entryHoldFollow),
+    };
+    const midDoorLook: LaunchVec3 = {
+      x: lerp(thresholdLook.x, lerp(midX, lobbySettleLook.x, 0.45), entryHoldFollow),
+      y: lerp(thresholdLook.y, 1.12, entryHoldFollow),
+      z: lerp(thresholdLook.z, lerp(midZ, lobbySettleLook.z, 0.5), entryHoldFollow),
+    };
+
+    settleWeight = easeInOutCubic(remap(input.enterT, 0.52, 1.0));
+    rawPos = {
+      x: lerp(midDoorPos.x, lobbyCam.pos.x, settleWeight),
+      y: lerp(midDoorPos.y, lobbyCam.pos.y, settleWeight),
+      z: lerp(midDoorPos.z, lobbyCam.pos.z, settleWeight),
+    };
+    rawLook = {
+      x: lerp(midDoorLook.x, lobbySettleLook.x, settleWeight),
+      y: lerp(midDoorLook.y, lobbySettleLook.y, settleWeight),
+      z: lerp(midDoorLook.z, lobbySettleLook.z, settleWeight),
+    };
+    fov = lerp(GAMEPLAY_CAMERA_FOV + 2.5, KITCHEN_LOBBY_FOV, easeInOutCubic(remap(input.enterT, 0.28, 1.0)));
+  }
+
+  const clearedPos = resolveCutsceneCameraClearance(rawPos, input.streetScrollOffset, input.doorAngleRad);
+  const clampedLook = clampCameraLookSlope(clearedPos, rawLook);
+
+  return {
+    pos: clearedPos,
+    look: clampedLook,
+    fov,
+    rollRad: 0,
+    settleWeight,
+  };
+}
+
+/**
+ * Gentle dynamic roll (<= 3.0°) into the left door exit and 90° right garden turn,
+ * settling cleanly to dead-level 0° by 1.90s.
  */
 export function evaluateCameraRollRad(elapsed: number): number {
   if (elapsed <= 0.5 || elapsed >= 1.9) return 0;
-  const leftPeak = (5.0 * Math.PI) / 180;
-  const rightPeak = (3.1 * Math.PI) / 180;
-  if (elapsed < 0.92) {
-    return -leftPeak * easeInOutCubic(remap(elapsed, 0.5, 0.92));
+  const leftPeak = MAX_LAUNCH_CAMERA_ROLL_RAD;
+  const rightPeak = (2.1 * Math.PI) / 180;
+  if (elapsed < 0.96) {
+    return -leftPeak * easeInOutCubic(remap(elapsed, 0.5, 0.96));
   }
-  if (elapsed < 1.38) {
-    return lerp(-leftPeak, rightPeak, easeInOutCubic(remap(elapsed, 0.92, 1.38)));
+  if (elapsed < 1.44) {
+    return lerp(-leftPeak, rightPeak, easeInOutCubic(remap(elapsed, 0.96, 1.44)));
   }
-  return rightPeak * (1 - easeOutCubic(remap(elapsed, 1.38, 1.9)));
+  return rightPeak * (1 - easeOutCubic(remap(elapsed, 1.44, 1.9)));
 }
 
 interface PathWaypoint {
@@ -1065,65 +1362,124 @@ export function evaluateLaunchTimeline(
     auntieYaw = lerpAngle(-Math.PI * 0.5, auntieYaw, remap(elapsed, 0, 0.16));
   }
 
-  // Cinematic camera spline targets (tracked cleanly by critically-damped springs in world.ts)
+  // Unified C1-continuous camera spline (single curve from lobby -> behind Auntie through left door -> open front garden -> exact gameplay hand-off)
   const lobbyCam = getKitchenLobbyCamera(isNarrow);
-  const startCam: LaunchVec3 = lobbyCam.pos;
-  const startLook: LaunchVec3 = lobbyCam.look;
+  const posWaypoints: readonly Vec3Waypoint[] = [
+    { t: 0.0, x: lobbyCam.pos.x, y: lobbyCam.pos.y, z: lobbyCam.pos.z },
+    { t: 0.52, x: isNarrow ? 0.58 : 0.65, y: 1.88, z: isNarrow ? 5.25 : 4.55 },
+    { t: 0.9, x: -0.25, y: 1.72, z: 1.15 },
+    { t: 1.14, x: -1.18, y: 1.62, z: -0.26 },
+    { t: 1.32, x: -2.55, y: 1.62, z: -0.16 },
+    { t: 1.54, x: -2.52, y: 2.06, z: 1.92 },
+    { t: 1.76, x: -0.92, y: 2.98, z: 5.55 },
+    { t: 1.92, x: GAMEPLAY_CAMERA_POS.x, y: GAMEPLAY_CAMERA_POS.y, z: GAMEPLAY_CAMERA_POS.z },
+    { t: LAUNCH_DURATION_SEC, x: GAMEPLAY_CAMERA_POS.x, y: GAMEPLAY_CAMERA_POS.y, z: GAMEPLAY_CAMERA_POS.z },
+  ];
+  const lookWaypoints: readonly Vec3Waypoint[] = [
+    { t: 0.0, x: lobbyCam.look.x, y: lobbyCam.look.y, z: lobbyCam.look.z },
+    { t: 0.52, x: 0.45, y: 1.24, z: -0.06 },
+    { t: 0.9, x: -1.65, y: 1.16, z: -0.4 },
+    { t: 1.14, x: -2.95, y: 1.1, z: -0.82 },
+    { t: 1.32, x: -3.65, y: 1.08, z: -2.1 },
+    { t: 1.54, x: -2.35, y: 1.1, z: -5.2 },
+    { t: 1.76, x: -0.58, y: 1.14, z: -11.0 },
+    { t: 1.92, x: GAMEPLAY_CAMERA_LOOK.x, y: GAMEPLAY_CAMERA_LOOK.y, z: GAMEPLAY_CAMERA_LOOK.z },
+    { t: LAUNCH_DURATION_SEC, x: GAMEPLAY_CAMERA_LOOK.x, y: GAMEPLAY_CAMERA_LOOK.y, z: GAMEPLAY_CAMERA_LOOK.z },
+  ];
 
   let cameraPos: LaunchVec3;
   let cameraLook: LaunchVec3;
+  let auntieCameraLockWeight = 0;
 
-  if (elapsed <= LAUNCH_REACTION_END_SEC) {
-    const t = easeOutCubic(remap(elapsed, 0, LAUNCH_REACTION_END_SEC));
-    cameraPos = {
-      x: lerp(startCam.x, isNarrow ? 0.65 : 0.72, t),
-      y: lerp(startCam.y, 1.88, t),
-      z: lerp(startCam.z, isNarrow ? 5.55 : 4.8, t),
-    };
-    cameraLook = {
-      x: lerp(startLook.x, 0.68, t),
-      y: lerp(startLook.y, 1.22, t),
-      z: lerp(startLook.z, 0.02, t),
-    };
-  } else if (elapsed <= 1.22) {
-    const t = easeInOutCubic(remap(elapsed, LAUNCH_REACTION_END_SEC, 1.22));
-    const p0: LaunchVec3 = startCam;
-    const p1: LaunchVec3 = { x: isNarrow ? 0.65 : 0.72, y: 1.88, z: isNarrow ? 5.55 : 4.8 };
-    const p2: LaunchVec3 = { x: -2.15, y: 2.02, z: 1.45 };
-    const p3: LaunchVec3 = { x: -4.25, y: 2.34, z: 2.9 };
-    cameraPos = evalCatmullRomVec3(p0, p1, p2, p3, t);
-
-    cameraLook = {
-      x: lerp(0.68, -3.05, t),
-      y: lerp(1.22, 1.06, t),
-      z: lerp(0.02, -1.25, t),
-    };
-  } else if (elapsed < LAUNCH_DURATION_SEC) {
-    const t = easeOutCubic(remap(elapsed, 1.22, LAUNCH_DURATION_SEC));
-    const p0: LaunchVec3 = { x: -0.75, y: 1.92, z: 2.15 };
-    const p1: LaunchVec3 = { x: -2.15, y: 2.02, z: 1.45 };
-    const p2: LaunchVec3 = { x: GAMEPLAY_CAMERA_POS.x, y: GAMEPLAY_CAMERA_POS.y, z: GAMEPLAY_CAMERA_POS.z };
-    const p3: LaunchVec3 = { x: GAMEPLAY_CAMERA_POS.x, y: GAMEPLAY_CAMERA_POS.y + 0.14, z: GAMEPLAY_CAMERA_POS.z + 1.1 };
-    cameraPos = evalCatmullRomVec3(p0, p1, p2, p3, t);
-
-    cameraLook = {
-      x: lerp(-3.05, GAMEPLAY_CAMERA_LOOK.x, t),
-      y: lerp(1.06, GAMEPLAY_CAMERA_LOOK.y, t),
-      z: lerp(-1.25, GAMEPLAY_CAMERA_LOOK.z, t),
-    };
-  } else {
+  if (elapsed >= LAUNCH_DURATION_SEC) {
     cameraPos = { ...GAMEPLAY_CAMERA_POS };
     cameraLook = { ...GAMEPLAY_CAMERA_LOOK };
+  } else {
+    const splinePos = evalSplineVec3Timed(posWaypoints, elapsed);
+    const splineLook = evalSplineVec3Timed(lookWaypoints, elapsed);
+
+    // Door-threshold lock: smoothly tuck into a low over-the-shoulder chase behind Auntie
+    // right as she passes through the left kitchen door frame, keeping both her mamaseya
+    // and the fleeing runner ahead down the garden path cleanly in frame.
+    const doorCleared = ak.visible && ak.x <= KITCHEN_DOOR_WALL_X + 0.65;
+    const rawLockIn = smoothstep01(remap(elapsed, 0.94, 1.18));
+    const rawLockOut = 1 - smoothstep01(remap(elapsed, 1.26, 1.72));
+    const doorGate = doorCleared ? smoothstep01(remap(KITCHEN_DOOR_WALL_X + 0.65 - ak.x, 0, 0.5)) : 0;
+    auntieCameraLockWeight = clamp01(rawLockIn * rawLockOut * (0.4 + 0.6 * doorGate));
+
+    if (auntieCameraLockWeight > 0.001) {
+      // Forward vector pointing from Auntie toward the fleeing runner (guaranteed non-degenerate)
+      const toRunnerX = rk.x - ak.x;
+      const toRunnerZ = rk.z - ak.z;
+      const chaseLen = Math.hypot(toRunnerX, toRunnerZ) || 1;
+      const fwdX = toRunnerX / chaseLen;
+      const fwdZ = toRunnerZ / chaseLen;
+      // Right-shoulder perpendicular vector so Auntie's raised mamaseya silhouette stays legible
+      const rightX = -fwdZ;
+      const rightZ = fwdX;
+
+      const shoulderBack = isNarrow ? 1.92 : 1.76;
+      const rawOtsX = ak.x - fwdX * shoulderBack + rightX * (isNarrow ? 0.22 : 0.28);
+      const rawOtsZ = ak.z - fwdZ * shoulderBack + rightZ * (isNarrow ? 0.22 : 0.28);
+      // Funnel softly along the open doorway centerline (-0.40) whenever crossing x ≈ -1.75
+      // so the low chase lens passes cleanly between the jambs without touching door_frame_near/far.
+      const doorProximity = Math.max(0, 1 - Math.abs(rawOtsX - KITCHEN_DOOR_WALL_X) / 1.45);
+      const otsZ = lerp(rawOtsZ, KITCHEN_DOOR_CENTER_Z + 0.02 + streetScrollOffset, smoothstep01(doorProximity) * 0.88);
+      const otsPos: LaunchVec3 = {
+        x: rawOtsX,
+        y: Math.max(1.48, ak.y + 1.58),
+        z: otsZ,
+      };
+      // Aim slightly past Auntie & runner along the chase tangent for smoother corner anticipation
+      const otsLook: LaunchVec3 = {
+        x: lerp(ak.x, rk.x, 0.82) + fwdX * 0.75,
+        y: lerp(ak.y + 1.08, rk.y + 1.04, 0.82),
+        z: lerp(ak.z, rk.z, 0.82) + fwdZ * 0.75,
+      };
+
+      cameraPos = {
+        x: lerp(splinePos.x, otsPos.x, auntieCameraLockWeight),
+        y: lerp(splinePos.y, otsPos.y, auntieCameraLockWeight),
+        z: lerp(splinePos.z, otsPos.z, auntieCameraLockWeight),
+      };
+      cameraLook = {
+        x: lerp(splineLook.x, otsLook.x, auntieCameraLockWeight),
+        y: lerp(splineLook.y, otsLook.y, auntieCameraLockWeight),
+        z: lerp(splineLook.z, otsLook.z, auntieCameraLockWeight),
+      };
+    } else {
+      cameraPos = splinePos;
+      cameraLook = splineLook;
+    }
+
+    // Clamp cleanly against ground, doorframe jambs, walls, garden fence & outer-lane traffic
+    // (fades smoothly to exact GAMEPLAY_CAMERA_POS by 1.92..2.00s)
+    const handoffLock = smoothstep01(remap(elapsed, 1.88, LAUNCH_DURATION_SEC));
+    const clearedPos = resolveCutsceneCameraClearance(cameraPos, streetScrollOffset, effectiveDoorAngleRad);
+    cameraPos = {
+      x: lerp(clearedPos.x, GAMEPLAY_CAMERA_POS.x, handoffLock),
+      y: lerp(clearedPos.y, GAMEPLAY_CAMERA_POS.y, handoffLock),
+      z: lerp(clearedPos.z, GAMEPLAY_CAMERA_POS.z, handoffLock),
+    };
+    const clampedLook = clampCameraLookSlope(cameraPos, cameraLook);
+    cameraLook = {
+      x: lerp(clampedLook.x, GAMEPLAY_CAMERA_LOOK.x, handoffLock),
+      y: lerp(clampedLook.y, GAMEPLAY_CAMERA_LOOK.y, handoffLock),
+      z: lerp(clampedLook.z, GAMEPLAY_CAMERA_LOOK.z, handoffLock),
+    };
   }
 
-  // Velocity-linked FOV widen during sprint-out, settling cleanly back to 60°
+  // Smooth FOV transition from kitchen lobby (68°) to gameplay (60°) with subtle velocity widen (no zoom pops)
   let cameraFov: number;
   if (elapsed >= LAUNCH_DURATION_SEC) {
     cameraFov = GAMEPLAY_CAMERA_FOV;
   } else {
-    const baseFov = lerp(KITCHEN_LOBBY_FOV, GAMEPLAY_CAMERA_FOV, easeInOutCubic(remap(elapsed, 0.2, 1.92)));
-    const velWiden = Math.min(4.6, (runnerSpeed / baseSpeed) * 3.8) * (1 - easeInCubic(remap(elapsed, 1.55, 1.98)));
-    cameraFov = baseFov + velWiden;
+    const baseFov = lerp(KITCHEN_LOBBY_FOV, GAMEPLAY_CAMERA_FOV, easeInOutCubic(remap(elapsed, 0.16, 1.92)));
+    const velBump =
+      Math.min(2.4, (runnerSpeed / Math.max(1, baseSpeed)) * 2.0) *
+      smoothstep01(remap(elapsed, 0.65, 1.15)) *
+      (1 - smoothstep01(remap(elapsed, 1.48, 1.94)));
+    cameraFov = baseFov + velBump;
   }
 
   const cameraRollRad = evaluateCameraRollRad(elapsed);
@@ -1164,6 +1520,7 @@ export function evaluateLaunchTimeline(
     cameraLook,
     cameraRollRad,
     cameraFov,
+    auntieCameraLockWeight,
   };
 }
 

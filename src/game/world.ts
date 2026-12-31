@@ -5,6 +5,7 @@ import {
   AUNTIE_FULL_STRIDE_METERS,
   createScalarSpring,
   createVec3Spring,
+  evaluateGameOverCameraPose,
   evaluateLaunchTimeline,
   GAMEPLAY_CAMERA_FOV,
   GAMEPLAY_CAMERA_LOOK,
@@ -308,6 +309,12 @@ export interface BunaWorldController {
 const _camTargetPos = new THREE.Vector3();
 const _camTargetLook = new THREE.Vector3();
 const _camLook = new THREE.Vector3(0, 1.8, -12);
+const _camUpVec = new THREE.Vector3(0, 1, 0);
+const _camRollAxis = new THREE.Vector3(0, 0, -1);
+const _camLookMat = new THREE.Matrix4();
+const _camBaseQuat = new THREE.Quaternion();
+const _camTargetQuat = new THREE.Quaternion();
+const _camRollQuat = new THREE.Quaternion();
 const _projVec = new THREE.Vector3();
 const _trailRight = new THREE.Vector3();
 const _trailDir = new THREE.Vector3();
@@ -1448,6 +1455,64 @@ export function mountBunaWorld(
     stolenPouch.position.set(-0.2, -0.02, 0.06);
   }
 
+  function syncCameraOrientationImmediate(
+    lookX: number,
+    lookY: number,
+    lookZ: number,
+    rollRad = 0,
+  ) {
+    _camLook.set(lookX, lookY, lookZ);
+    _camLookMat.lookAt(camera.position, _camLook, _camUpVec);
+    _camBaseQuat.setFromRotationMatrix(_camLookMat);
+    camera.quaternion.copy(_camBaseQuat);
+    if (Math.abs(rollRad) > 1e-6) {
+      _camRollQuat.setFromAxisAngle(_camRollAxis, rollRad);
+      camera.quaternion.multiply(_camRollQuat);
+    }
+  }
+
+  function applySlerpedCameraOrientation(
+    lookX: number,
+    lookY: number,
+    lookZ: number,
+    alpha: number,
+    rollRad = 0,
+  ) {
+    _camLook.set(lookX, lookY, lookZ);
+    _camLookMat.lookAt(camera.position, _camLook, _camUpVec);
+    _camTargetQuat.setFromRotationMatrix(_camLookMat);
+    const t = Math.max(0, Math.min(1, alpha));
+    _camBaseQuat.slerp(_camTargetQuat, t);
+    camera.quaternion.copy(_camBaseQuat);
+    if (Math.abs(rollRad) > 1e-6) {
+      _camRollQuat.setFromAxisAngle(_camRollAxis, rollRad);
+      camera.quaternion.multiply(_camRollQuat);
+    }
+  }
+
+  function resetCutsceneCameraState(
+    posX: number,
+    posY: number,
+    posZ: number,
+    lookX: number,
+    lookY: number,
+    lookZ: number,
+    fov: number,
+  ) {
+    camera.position.set(posX, posY, posZ);
+    if (Math.abs(camera.fov - fov) > 0.005) {
+      camera.fov = fov;
+      camera.updateProjectionMatrix();
+      prevCameraFov = fov;
+    }
+    resetVec3Spring(camPosSpring, posX, posY, posZ);
+    resetVec3Spring(camLookSpring, lookX, lookY, lookZ);
+    resetScalarSpring(camFovSpring, fov);
+    resetScalarSpring(camRollSpring, 0);
+    resetScalarSpring(camShakeSpring, 0);
+    syncCameraOrientationImmediate(lookX, lookY, lookZ, 0);
+  }
+
   function resetLobbyHeistVisuals(resetCycleState = true) {
     if (resetCycleState) {
       resetLobbyHeistState(lobbyHeist);
@@ -1575,6 +1640,7 @@ export function mountBunaWorld(
   let gameOverDragPitchX = -1.16;
   let gameOverEnterElapsed = 0;
   let gameOverDragStartX = 0;
+  let gameOverDragCamSide: -1 | 1 = -1;
   let gameOverDoorCloseCueFired = false;
   let lastHudSync = 0;
   let prevX = 0;
@@ -1591,7 +1657,14 @@ export function mountBunaWorld(
     gameOverDragPitchX = -1.16;
     gameOverEnterElapsed = 0;
     gameOverDragStartX = physics.x;
+    // Lock camera side ONCE at capture start so it never flips mid-haul when crossing lane 0
+    gameOverDragCamSide = physics.x >= 0 ? -1 : 1;
     gameOverDoorCloseCueFired = false;
+    resetVec3Spring(camPosSpring, camera.position.x, camera.position.y, camera.position.z);
+    resetVec3Spring(camLookSpring, _camLook.x, _camLook.y, _camLook.z);
+    resetScalarSpring(camFovSpring, camera.fov);
+    resetScalarSpring(camRollSpring, 0);
+    _camBaseQuat.copy(camera.quaternion);
     kitchenStage.reset();
     kitchenStage.group.visible = true;
     kitchenStage.group.position.z = dragTotal;
@@ -1984,6 +2057,7 @@ export function mountBunaWorld(
     gameOverDragSpeed = 0;
     gameOverDragCycle = 0;
     gameOverEnterElapsed = 0;
+    gameOverDragCamSide = -1;
     gameOverDoorCloseCueFired = false;
     hideReviveShockwave();
     resetSecondaryMotionSprings();
@@ -2000,17 +2074,15 @@ export function mountBunaWorld(
     runnerRig.root.rotation.set(0, Math.PI, 0);
     auntieRig.root.visible = true;
     auntieRig.root.position.set(auntiePursuit.x, 0, auntiePursuit.z);
-    if (camera.fov !== GAMEPLAY_CAMERA_FOV) {
-      camera.fov = GAMEPLAY_CAMERA_FOV;
-      camera.updateProjectionMatrix();
-      prevCameraFov = GAMEPLAY_CAMERA_FOV;
-    }
-    camera.position.set(GAMEPLAY_CAMERA_POS.x, GAMEPLAY_CAMERA_POS.y, GAMEPLAY_CAMERA_POS.z);
-    _camLook.set(GAMEPLAY_CAMERA_LOOK.x, GAMEPLAY_CAMERA_LOOK.y, GAMEPLAY_CAMERA_LOOK.z);
-    camera.lookAt(_camLook);
-    resetVec3Spring(camPosSpring, GAMEPLAY_CAMERA_POS.x, GAMEPLAY_CAMERA_POS.y, GAMEPLAY_CAMERA_POS.z);
-    resetVec3Spring(camLookSpring, GAMEPLAY_CAMERA_LOOK.x, GAMEPLAY_CAMERA_LOOK.y, GAMEPLAY_CAMERA_LOOK.z);
-    resetScalarSpring(camFovSpring, GAMEPLAY_CAMERA_FOV);
+    resetCutsceneCameraState(
+      GAMEPLAY_CAMERA_POS.x,
+      GAMEPLAY_CAMERA_POS.y,
+      GAMEPLAY_CAMERA_POS.z,
+      GAMEPLAY_CAMERA_LOOK.x,
+      GAMEPLAY_CAMERA_LOOK.y,
+      GAMEPLAY_CAMERA_LOOK.z,
+      GAMEPLAY_CAMERA_FOV,
+    );
 
     for (let i = 0; i < 7; i++) {
       spawnNextChunk();
@@ -2058,9 +2130,15 @@ export function mountBunaWorld(
     prevLaunchAuntieZ = KITCHEN_AUNTIE_START_Z;
     lastLaunchNotifyMs = 0;
 
-    resetVec3Spring(camPosSpring, camera.position.x, camera.position.y, camera.position.z);
-    resetVec3Spring(camLookSpring, _camLook.x, _camLook.y, _camLook.z);
-    resetScalarSpring(camFovSpring, camera.fov);
+    resetCutsceneCameraState(
+      camera.position.x,
+      camera.position.y,
+      camera.position.z,
+      _camLook.x,
+      _camLook.y,
+      _camLook.z,
+      camera.fov,
+    );
     resetSecondaryMotionSprings();
 
     const initialSample = evaluateLaunchTimeline(0, {
@@ -2111,17 +2189,15 @@ export function mountBunaWorld(
     auntieRig.root.position.set(auntiePursuit.x, 0, auntiePursuit.z);
 
     // Snap camera to exact level 0° horizon chase rig
-    camera.position.set(GAMEPLAY_CAMERA_POS.x, GAMEPLAY_CAMERA_POS.y, GAMEPLAY_CAMERA_POS.z);
-    _camLook.set(GAMEPLAY_CAMERA_LOOK.x, GAMEPLAY_CAMERA_LOOK.y, GAMEPLAY_CAMERA_LOOK.z);
-    if (camera.fov !== GAMEPLAY_CAMERA_FOV) {
-      camera.fov = GAMEPLAY_CAMERA_FOV;
-      camera.updateProjectionMatrix();
-      prevCameraFov = GAMEPLAY_CAMERA_FOV;
-    }
-    camera.lookAt(_camLook);
-    resetVec3Spring(camPosSpring, GAMEPLAY_CAMERA_POS.x, GAMEPLAY_CAMERA_POS.y, GAMEPLAY_CAMERA_POS.z);
-    resetVec3Spring(camLookSpring, GAMEPLAY_CAMERA_LOOK.x, GAMEPLAY_CAMERA_LOOK.y, GAMEPLAY_CAMERA_LOOK.z);
-    resetScalarSpring(camFovSpring, GAMEPLAY_CAMERA_FOV);
+    resetCutsceneCameraState(
+      GAMEPLAY_CAMERA_POS.x,
+      GAMEPLAY_CAMERA_POS.y,
+      GAMEPLAY_CAMERA_POS.z,
+      GAMEPLAY_CAMERA_LOOK.x,
+      GAMEPLAY_CAMERA_LOOK.y,
+      GAMEPLAY_CAMERA_LOOK.z,
+      GAMEPLAY_CAMERA_FOV,
+    );
 
     callbacks.onLaunchProgress?.(null);
     audioManager.playMusic();
@@ -2185,7 +2261,11 @@ export function mountBunaWorld(
     gameOverDragSpeed = 0;
     gameOverDragCycle = 0;
     gameOverEnterElapsed = 0;
+    gameOverDragCamSide = -1;
     gameOverDoorCloseCueFired = false;
+    resetScalarSpring(camRollSpring, 0);
+    resetScalarSpring(camShakeSpring, 0);
+    _camBaseQuat.copy(camera.quaternion);
 
     // Stand runner cleanly upright in their current lane without resetting distance/score/Sini/power-ups
     physics.isJumping = false;
@@ -2329,17 +2409,15 @@ export function mountBunaWorld(
     prevLaunchAuntieZ = KITCHEN_AUNTIE_START_Z;
     resetSecondaryMotionSprings();
     const lobbyCam = getKitchenLobbyCamera(camera.aspect < 0.85);
-    camera.position.set(lobbyCam.pos.x, lobbyCam.pos.y, lobbyCam.pos.z);
-    _camLook.set(lobbyCam.look.x, lobbyCam.look.y, lobbyCam.look.z);
-    if (camera.fov !== KITCHEN_LOBBY_FOV) {
-      camera.fov = KITCHEN_LOBBY_FOV;
-      camera.updateProjectionMatrix();
-      prevCameraFov = KITCHEN_LOBBY_FOV;
-    }
-    camera.lookAt(_camLook);
-    resetVec3Spring(camPosSpring, lobbyCam.pos.x, lobbyCam.pos.y, lobbyCam.pos.z);
-    resetVec3Spring(camLookSpring, lobbyCam.look.x, lobbyCam.look.y, lobbyCam.look.z);
-    resetScalarSpring(camFovSpring, KITCHEN_LOBBY_FOV);
+    resetCutsceneCameraState(
+      lobbyCam.pos.x,
+      lobbyCam.pos.y,
+      lobbyCam.pos.z,
+      lobbyCam.look.x,
+      lobbyCam.look.y,
+      lobbyCam.look.z,
+      KITCHEN_LOBBY_FOV,
+    );
     callbacks.onLaunchProgress?.(null);
     audioManager.pauseMusic();
     setState('title');
@@ -3137,8 +3215,8 @@ export function mountBunaWorld(
         }
       }
 
-      // Critically-damped camera spring tracking + velocity FOV widen + ~5° bank settling to 0°
-      const camOmega = sample.elapsed > 1.8 ? 24 : 17.5;
+      // Critically-damped camera spring tracking + quaternion slerp orientation + <= 3° bank settling to 0°
+      const camOmega = sample.elapsed > 1.82 ? 28 : sample.auntieCameraLockWeight > 0.25 ? 21 : 18.5;
       stepVec3Spring(
         camPosSpring,
         sample.cameraPos.x,
@@ -3153,12 +3231,12 @@ export function mountBunaWorld(
         sample.cameraLook.x,
         sample.cameraLook.y,
         sample.cameraLook.z,
-        camOmega + 1.5,
+        camOmega + 2.0,
         1.0,
         dt,
       );
-      const dampedRoll = stepScalarSpring(camRollSpring, sample.cameraRollRad, 18.0, 0.96, dt);
-      const dampedFov = stepScalarSpring(camFovSpring, sample.cameraFov, 15.0, 0.98, dt);
+      const dampedRoll = stepScalarSpring(camRollSpring, sample.cameraRollRad, 16.0, 1.0, dt);
+      const dampedFov = stepScalarSpring(camFovSpring, sample.cameraFov, 15.0, 1.0, dt);
       const doorShake = stepScalarSpring(camShakeSpring, 0, 28.0, 0.38, dt);
 
       if (Math.abs(dampedFov - camera.fov) > 0.01) {
@@ -3167,15 +3245,18 @@ export function mountBunaWorld(
         prevCameraFov = camera.fov;
       }
       camera.position.set(
-        camPosSpring.x + doorShake * 0.025,
-        camPosSpring.y + doorShake * 0.045,
+        camPosSpring.x + doorShake * 0.02,
+        camPosSpring.y + doorShake * 0.036,
         camPosSpring.z,
       );
-      _camLook.set(camLookSpring.x, camLookSpring.y + doorShake * 0.018, camLookSpring.z);
-      camera.lookAt(_camLook);
-      if (Math.abs(dampedRoll) > 0.0001) {
-        camera.rotateZ(dampedRoll);
-      }
+      const orientAlpha = sample.elapsed > 1.84 ? 1 - Math.exp(-26 * dt) : 1 - Math.exp(-15 * dt);
+      applySlerpedCameraOrientation(
+        camLookSpring.x,
+        camLookSpring.y + doorShake * 0.014,
+        camLookSpring.z,
+        orientAlpha,
+        dampedRoll,
+      );
 
       // Push lobby UI exit, comic "!" shout pop, & exact 0.5s HUD fade-in progress
       if (now - lastLaunchNotifyMs > 16 || sample.done) {
@@ -4161,29 +4242,60 @@ export function mountBunaWorld(
         emitFootDust(runnerRig.root.position.x, runnerRig.root.position.z - 0.35, Math.random() < 0.5 ? -1 : 1, 0.78);
       }
 
-      // Smooth camera: track outside beside Auntie on the street, then frame the wide cozy kitchen lobby
-      if (!enteredDoorPhase) {
-        const dragCamSide = physics.x >= 0 ? -1 : 1;
-        _camTargetPos.set(
-          Math.min(-1.95, auntiePursuit.x + dragCamSide * 2.55),
-          1.95,
-          2.65,
-        );
-        _camTargetLook.set(auntiePursuit.x + 0.35, 0.75, -0.35);
-      } else {
-        const lobbyCam = getKitchenLobbyCamera(camera.aspect < 0.85);
-        _camTargetPos.set(lobbyCam.pos.x, lobbyCam.pos.y, lobbyCam.pos.z);
-        _camTargetLook.set(lobbyCam.look.x, lobbyCam.look.y - 0.16, lobbyCam.look.z);
-        if (Math.abs(KITCHEN_LOBBY_FOV - camera.fov) > 0.02) {
-          camera.fov += (KITCHEN_LOBBY_FOV - camera.fov) * (1 - Math.exp(-3.6 * dt));
-          if (Math.abs(KITCHEN_LOBBY_FOV - camera.fov) <= 0.02) camera.fov = KITCHEN_LOBBY_FOV;
-          camera.updateProjectionMatrix();
-          prevCameraFov = camera.fov;
-        }
+      // Smooth collision-clamped drag-back camera:
+      // 1) Locked 3/4 rear/side street track biased toward open doorway (zero lane flips)
+      // 2) Clear doorway threshold haul framing
+      // 3) Wide cozy kitchen lobby settle as the Game Over menu fades in
+      const dragCamPose = evaluateGameOverCameraPose({
+        auntiePos: { x: auntiePursuit.x, y: auntiePursuit.y, z: auntiePursuit.z },
+        runnerPos: {
+          x: runnerRig.root.position.x,
+          y: runnerRig.root.position.y,
+          z: runnerRig.root.position.z,
+        },
+        dragCamSide: gameOverDragCamSide,
+        dragElapsed: gameOverDragElapsed,
+        dragDistRemaining: gameOverDragDistRemaining,
+        enteredDoorPhase,
+        enterT,
+        isNarrow: camera.aspect < 0.85,
+        streetScrollOffset: gameOverDragDistRemaining,
+        doorAngleRad: kitchenStage.doorPhysics.angleRad,
+      });
+
+      const posOmega = enteredDoorPhase ? 9.5 : 8.5;
+      stepVec3Spring(
+        camPosSpring,
+        dragCamPose.pos.x,
+        dragCamPose.pos.y,
+        dragCamPose.pos.z,
+        posOmega,
+        1.0,
+        dt,
+      );
+      stepVec3Spring(
+        camLookSpring,
+        dragCamPose.look.x,
+        dragCamPose.look.y,
+        dragCamPose.look.z,
+        posOmega + 2.0,
+        1.0,
+        dt,
+      );
+      const dampedDragFov = stepScalarSpring(camFovSpring, dragCamPose.fov, 7.5, 1.0, dt);
+      if (Math.abs(dampedDragFov - camera.fov) > 0.01) {
+        camera.fov = dampedDragFov;
+        camera.updateProjectionMatrix();
+        prevCameraFov = camera.fov;
       }
-      camera.position.lerp(_camTargetPos, 1 - Math.exp((enteredDoorPhase ? -4.2 : -3.8) * dt));
-      _camLook.lerp(_camTargetLook, 1 - Math.exp((enteredDoorPhase ? -4.6 : -4.5) * dt));
-      camera.lookAt(_camLook);
+      camera.position.set(camPosSpring.x, camPosSpring.y, camPosSpring.z);
+      applySlerpedCameraOrientation(
+        camLookSpring.x,
+        camLookSpring.y,
+        camLookSpring.z,
+        1 - Math.exp((enteredDoorPhase ? -6.5 : -7.5) * dt),
+        0,
+      );
     }
     // When 'paused': simulation & timers remain completely frozen!
 

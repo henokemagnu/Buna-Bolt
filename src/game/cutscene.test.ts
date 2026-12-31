@@ -3,6 +3,10 @@ import assert from 'node:assert/strict';
 import {
   AUNTIE_CAPSULE_RADIUS,
   AUNTIE_FULL_STRIDE_METERS,
+  CAMERA_MAX_HEIGHT_M,
+  CAMERA_MAX_PITCH_SLOPE,
+  CAMERA_MIN_HEIGHT_M,
+  CAMERA_SAFE_STREET_HALF_WIDTH,
   checkCapsuleClearance,
   createDoorPhysicsState,
   createScalarSpring,
@@ -10,16 +14,19 @@ import {
   DOOR_SAFE_OPEN_ANGLE_RAD,
   evaluateCameraRollRad,
   evaluateDoorOpenFactor,
+  evaluateGameOverCameraPose,
   evaluateLaunchTimeline,
   evaluateStreetScrollOffset,
   GAMEPLAY_CAMERA_FOV,
   GAMEPLAY_CAMERA_LOOK,
   GAMEPLAY_CAMERA_POS,
+  getKitchenLobbyCamera,
   impulseDoorPhysics,
   KITCHEN_ARCHWAY_WALL_X,
   KITCHEN_DOOR_MAX_OVERSHOOT_RAD,
   KITCHEN_DOOR_OPEN_ANGLE_RAD,
   KITCHEN_DOOR_WALL_X,
+  KITCHEN_LOBBY_FOV,
   KITCHEN_RUNNER_START_X,
   KITCHEN_RUNNER_START_Z,
   KITCHEN_STATIC_OBSTACLES,
@@ -29,6 +36,7 @@ import {
   LAUNCH_HUD_FADE_START_SEC,
   LAUNCH_REACTION_END_SEC,
   LAUNCH_STEP_MARKS_SEC,
+  MAX_LAUNCH_CAMERA_ROLL_RAD,
   MIN_CHARACTER_SEPARATION_M,
   resetDoorPhysicsState,
   resetScalarSpring,
@@ -300,13 +308,21 @@ describe('Kitchen Heist-to-Garden 2.0s Launch Cutscene Timeline', () => {
     assert.equal(evaluateDoorOpenFactor(1.0), 1);
   });
 
-  it('cross-fades lighting smoothly and settles camera roll (~5° bank) to 0° and FOV to 60° at 2.00s', () => {
+  it('cross-fades lighting smoothly and settles gentle dynamic bank (<= 3°) to 0° and FOV to 60° at 2.00s', () => {
     assert.equal(evaluateLaunchTimeline(0).lightingBlend, 0);
     assert.equal(evaluateLaunchTimeline(LAUNCH_DURATION_SEC).lightingBlend, 1);
 
     assert.equal(evaluateCameraRollRad(0), 0);
-    assert.ok(Math.abs(evaluateCameraRollRad(0.9)) > 0.05);
-    assert.ok(Math.abs(evaluateCameraRollRad(0.9)) <= (5.1 * Math.PI) / 180);
+    let maxAbsRoll = 0;
+    for (let i = 0; i <= 240; i++) {
+      const r = Math.abs(evaluateCameraRollRad((i / 240) * LAUNCH_DURATION_SEC));
+      if (r > maxAbsRoll) maxAbsRoll = r;
+    }
+    assert.ok(maxAbsRoll > 0.02, `Expected gentle dynamic bank > 0.02 rad, got ${maxAbsRoll}`);
+    assert.ok(
+      maxAbsRoll <= MAX_LAUNCH_CAMERA_ROLL_RAD + 1e-6,
+      `Camera bank exceeded 3.0°: ${((maxAbsRoll * 180) / Math.PI).toFixed(3)}°`,
+    );
     assert.equal(evaluateCameraRollRad(LAUNCH_DURATION_SEC), 0);
 
     const end = evaluateLaunchTimeline(LAUNCH_DURATION_SEC);
@@ -340,6 +356,229 @@ describe('Kitchen Heist-to-Garden 2.0s Launch Cutscene Timeline', () => {
       assert.ok(LAUNCH_AUNTIE_STEP_MARKS_SEC[i] > LAUNCH_AUNTIE_STEP_MARKS_SEC[i - 1]);
     }
     assert.ok(LAUNCH_STEP_MARKS_SEC[LAUNCH_STEP_MARKS_SEC.length - 1] < LAUNCH_DURATION_SEC);
+  });
+
+  it('keeps launch camera continuous with zero snaps, flips, underground dips, or wall/traffic clipping', () => {
+    for (const isNarrow of [false, true]) {
+      const door = createDoorPhysicsState();
+      let fired = false;
+      const totalSteps = 240;
+      const dt = LAUNCH_DURATION_SEC / totalSteps;
+      let prevSample = evaluateLaunchTimeline(0, { isNarrow, doorAngleRad: door.angleRad });
+      let prevDirX = prevSample.cameraLook.x - prevSample.cameraPos.x;
+      let prevDirY = prevSample.cameraLook.y - prevSample.cameraPos.y;
+      let prevDirZ = prevSample.cameraLook.z - prevSample.cameraPos.z;
+      const prevLen = Math.hypot(prevDirX, prevDirY, prevDirZ) || 1;
+      prevDirX /= prevLen;
+      prevDirY /= prevLen;
+      prevDirZ /= prevLen;
+
+      let peakAuntieLock = 0;
+
+      for (let i = 1; i <= totalSteps; i++) {
+        const t = i * dt;
+        if (!fired && t >= LAUNCH_AUDIO_CUE_TIMES.doorBurst) {
+          fired = true;
+          impulseDoorPhysics(door, 13.8, KITCHEN_DOOR_OPEN_ANGLE_RAD, 58, 6.2, 0.025);
+        }
+        stepDoorPhysics(door, dt);
+
+        const s = evaluateLaunchTimeline(t, { isNarrow, doorAngleRad: door.angleRad });
+        if (s.auntieCameraLockWeight > peakAuntieLock) {
+          peakAuntieLock = s.auntieCameraLockWeight;
+        }
+
+        // Height, outer-lane traffic corridor, and roll bounds
+        assert.ok(
+          s.cameraPos.y >= CAMERA_MIN_HEIGHT_M - 1e-4,
+          `Launch cam dipped below min height at t=${t.toFixed(3)}s (y=${s.cameraPos.y.toFixed(3)})`,
+        );
+        assert.ok(
+          s.cameraPos.y <= CAMERA_MAX_HEIGHT_M + 1e-4,
+          `Launch cam exceeded max height at t=${t.toFixed(3)}s (y=${s.cameraPos.y.toFixed(3)})`,
+        );
+        assert.ok(
+          Math.abs(s.cameraPos.x) <= CAMERA_SAFE_STREET_HALF_WIDTH + 1e-4,
+          `Launch cam drifted into outer traffic at t=${t.toFixed(3)}s (x=${s.cameraPos.x.toFixed(3)})`,
+        );
+        assert.ok(
+          Math.abs(s.cameraRollRad) <= MAX_LAUNCH_CAMERA_ROLL_RAD + 1e-6,
+          `Launch cam roll exceeded 3° at t=${t.toFixed(3)}s`,
+        );
+
+        // Continuity check: no sudden position teleport, FOV pop, or look-direction flip
+        const posStep = Math.hypot(
+          s.cameraPos.x - prevSample.cameraPos.x,
+          s.cameraPos.y - prevSample.cameraPos.y,
+          s.cameraPos.z - prevSample.cameraPos.z,
+        );
+        assert.ok(
+          posStep < 0.35,
+          `Launch cam position jump (${posStep.toFixed(3)}m in ${(dt * 1000).toFixed(1)}ms) at t=${t.toFixed(3)}s (narrow=${isNarrow})`,
+        );
+        const fovStep = Math.abs(s.cameraFov - prevSample.cameraFov);
+        assert.ok(
+          fovStep < 0.55,
+          `Launch cam FOV jump (${fovStep.toFixed(3)}°) at t=${t.toFixed(3)}s`,
+        );
+
+        let dirX = s.cameraLook.x - s.cameraPos.x;
+        let dirY = s.cameraLook.y - s.cameraPos.y;
+        let dirZ = s.cameraLook.z - s.cameraPos.z;
+        const dirLen = Math.hypot(dirX, dirY, dirZ) || 1;
+        dirX /= dirLen;
+        dirY /= dirLen;
+        dirZ /= dirLen;
+        const dot = Math.max(-1, Math.min(1, dirX * prevDirX + dirY * prevDirY + dirZ * prevDirZ));
+        const angStepDeg = (Math.acos(dot) * 180) / Math.PI;
+        assert.ok(
+          angStepDeg < 6.0,
+          `Launch cam orientation snap (${angStepDeg.toFixed(2)}° in one step) at t=${t.toFixed(3)}s (narrow=${isNarrow})`,
+        );
+
+        // Must stay strictly clear of doorframe jambs and back wall in kitchen-local frame
+        const localZ = s.cameraPos.z - s.streetScrollOffset;
+        if (localZ > -7.0 && localZ < 6.5) {
+          for (const obs of KITCHEN_STATIC_OBSTACLES) {
+            if (obs.kind !== 'aabb') continue;
+            if (obs.id === 'door_frame_far' || obs.id === 'door_frame_near') {
+              const clampedX = Math.max(obs.minX, Math.min(obs.maxX, s.cameraPos.x));
+              const clampedZ = Math.max(obs.minZ, Math.min(obs.maxZ, localZ));
+              const dist = Math.hypot(s.cameraPos.x - clampedX, localZ - clampedZ);
+              assert.ok(
+                dist >= 0.25,
+                `Launch cam clipped '${obs.id}' at t=${t.toFixed(3)}s (dist=${dist.toFixed(3)}m)`,
+              );
+            }
+          }
+        }
+
+        // Behind-auntie over-the-shoulder lock keeps both auntie and fleeing runner ahead of camera view
+        if (s.auntieCameraLockWeight > 0.5 && s.auntieVisible) {
+          const toAx = s.auntiePos.x - s.cameraPos.x;
+          const toAz = s.auntiePos.z - s.cameraPos.z;
+          const toRx = s.runnerPos.x - s.cameraPos.x;
+          const toRz = s.runnerPos.z - s.cameraPos.z;
+          const dotA = toAx * dirX + toAz * dirZ;
+          const dotR = toRx * dirX + toRz * dirZ;
+          assert.ok(dotA > 0, `Auntie fell behind camera during lock at t=${t.toFixed(3)}s`);
+          assert.ok(dotR > 0, `Runner fell behind camera during lock at t=${t.toFixed(3)}s`);
+        }
+
+        prevSample = s;
+        prevDirX = dirX;
+        prevDirY = dirY;
+        prevDirZ = dirZ;
+      }
+
+      assert.ok(
+        peakAuntieLock > 0.5,
+        `Expected strong behind-auntie over-the-shoulder lock (narrow=${isNarrow}), got ${peakAuntieLock.toFixed(3)}`,
+      );
+      const end = evaluateLaunchTimeline(LAUNCH_DURATION_SEC, { isNarrow, doorAngleRad: door.angleRad });
+      assert.deepEqual(end.cameraPos, GAMEPLAY_CAMERA_POS);
+      assert.deepEqual(end.cameraLook, GAMEPLAY_CAMERA_LOOK);
+      assert.equal(end.cameraFov, GAMEPLAY_CAMERA_FOV);
+      assert.equal(end.cameraRollRad, 0);
+    }
+  });
+
+  it('tracks Game Over drag-back smoothly across all 3 lanes with doorway framing, bounds, and wide lobby settle', () => {
+    for (const isNarrow of [false, true]) {
+      const lobbyCam = getKitchenLobbyCamera(isNarrow);
+      for (const crashX of [-2.1, 0, 2.1]) {
+        const dragCamSide: -1 | 1 = crashX >= 0 ? -1 : 1;
+        let prevPos: { x: number; y: number; z: number } | null = null;
+
+        // Phase 1: Street haul toward the open doorway (12m -> 0m)
+        for (let i = 0; i <= 40; i++) {
+          const u = i / 40;
+          const distRem = (1 - u) * 12;
+          const auntieX = crashX * 0.5 + (-2.38 - crashX * 0.5) * u;
+          const auntieZ = 0.62 + (-0.4 - 0.62) * u;
+          const pose = evaluateGameOverCameraPose({
+            auntiePos: { x: auntieX, y: 0, z: auntieZ },
+            runnerPos: { x: auntieX, y: 0, z: auntieZ + 1.0 },
+            dragCamSide,
+            dragElapsed: u * 1.6,
+            dragDistRemaining: distRem,
+            enteredDoorPhase: false,
+            enterT: 0,
+            isNarrow,
+            streetScrollOffset: distRem,
+            doorAngleRad: KITCHEN_DOOR_OPEN_ANGLE_RAD,
+          });
+
+          assert.ok(pose.pos.y >= CAMERA_MIN_HEIGHT_M - 1e-4);
+          assert.ok(pose.pos.y <= CAMERA_MAX_HEIGHT_M + 1e-4);
+          assert.ok(Math.abs(pose.pos.x) <= CAMERA_SAFE_STREET_HALF_WIDTH + 1e-4);
+          assert.equal(pose.rollRad, 0);
+          assert.equal(pose.settleWeight, 0);
+
+          const horiz = Math.hypot(pose.look.x - pose.pos.x, pose.look.z - pose.pos.z);
+          const slope = Math.abs(pose.look.y - pose.pos.y) / Math.max(1e-4, horiz);
+          assert.ok(
+            slope <= CAMERA_MAX_PITCH_SLOPE + 1e-3,
+            `Pitch slope exceeded clamp: ${slope.toFixed(3)}`,
+          );
+
+          if (prevPos) {
+            const step = Math.hypot(pose.pos.x - prevPos.x, pose.pos.y - prevPos.y, pose.pos.z - prevPos.z);
+            assert.ok(step < 0.75, `Street drag cam jumped ${step.toFixed(3)}m (crashX=${crashX})`);
+          }
+          prevPos = pose.pos;
+        }
+
+        // Phase 2: Doorway drag-back framing -> smooth wide kitchen lobby settle (enterT 0..1)
+        let lastSettle = 0;
+        for (let i = 0; i <= 40; i++) {
+          const enterT = i / 40;
+          const auntieX = -2.38 + (1.42 - -2.38) * enterT;
+          const auntieZ = -0.4 + (0.12 - -0.4) * enterT;
+          const pose = evaluateGameOverCameraPose({
+            auntiePos: { x: auntieX, y: 0.03, z: auntieZ },
+            runnerPos: { x: auntieX - 0.85, y: 0.03, z: auntieZ + 0.35 },
+            dragCamSide,
+            dragElapsed: 1.6 + enterT * 1.15,
+            dragDistRemaining: 0,
+            enteredDoorPhase: true,
+            enterT,
+            isNarrow,
+            streetScrollOffset: 0,
+            doorAngleRad: KITCHEN_DOOR_OPEN_ANGLE_RAD,
+          });
+
+          assert.ok(pose.pos.y >= CAMERA_MIN_HEIGHT_M - 1e-4);
+          assert.ok(pose.pos.y <= CAMERA_MAX_HEIGHT_M + 1e-4);
+          assert.ok(Math.abs(pose.pos.x) <= CAMERA_SAFE_STREET_HALF_WIDTH + 1e-4);
+          assert.ok(pose.settleWeight >= lastSettle - 1e-6);
+          lastSettle = pose.settleWeight;
+
+          if (prevPos) {
+            const step = Math.hypot(pose.pos.x - prevPos.x, pose.pos.y - prevPos.y, pose.pos.z - prevPos.z);
+            assert.ok(step < 0.75, `Doorway/settle cam jumped ${step.toFixed(3)}m (enterT=${enterT.toFixed(2)})`);
+          }
+          prevPos = pose.pos;
+        }
+
+        const finalPose = evaluateGameOverCameraPose({
+          auntiePos: { x: 1.42, y: 0.03, z: 0.12 },
+          runnerPos: { x: 0.55, y: 0.03, z: 0.4 },
+          dragCamSide,
+          dragElapsed: 2.75,
+          dragDistRemaining: 0,
+          enteredDoorPhase: true,
+          enterT: 1,
+          isNarrow,
+          streetScrollOffset: 0,
+          doorAngleRad: 0,
+        });
+        assert.equal(finalPose.settleWeight, 1);
+        assert.equal(finalPose.fov, KITCHEN_LOBBY_FOV);
+        assert.equal(finalPose.rollRad, 0);
+        assert.ok(Math.hypot(finalPose.pos.x - lobbyCam.pos.x, finalPose.pos.y - lobbyCam.pos.y, finalPose.pos.z - lobbyCam.pos.z) < 0.01);
+      }
+    }
   });
 });
 
