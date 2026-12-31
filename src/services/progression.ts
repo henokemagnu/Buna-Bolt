@@ -1,9 +1,13 @@
 import {
+  computeNextMissionStats,
   createEmptyMissionStats,
   evaluateMissions,
   getActiveMissionSet,
   getMissionsForSet,
-  isValidMissionId,
+  mergeMissionStats,
+  MISSION_STAT_KEYS,
+  sanitizeMissionIds,
+  sanitizeMissionStats,
 } from '../game/missions';
 import {
   clampUpgradeTier,
@@ -165,15 +169,7 @@ export function createDefaultProfile(uid = 'local_runner', displayName = 'Addis 
     unlockedOutfits: createDefaultUnlockedOutfits(),
     equippedOutfits: createDefaultEquippedOutfits(),
     completedMissionIds: [],
-    missionStats: {
-      totalDistance: 0,
-      totalSini: 0,
-      totalRekebots: 0,
-      totalPowerups: 0,
-      totalSlides: 0,
-      totalJumps: 0,
-      bestRunScore: 0,
-    },
+    missionStats: createEmptyMissionStats(),
     powerUpLevels: {
       buna_magnet: 0,
       jebena_boost: 0,
@@ -199,9 +195,7 @@ export function sanitizeProfilePayload(profile: PlayerProfile): PlayerProfile {
     ? profile.selectedRunner
     : 'abebe';
 
-  const completedMissionIds = Array.from(
-    new Set(profile.completedMissionIds.filter((id) => isValidMissionId(id))),
-  );
+  const completedMissionIds = sanitizeMissionIds(profile.completedMissionIds);
 
   const rawLevels = profile.powerUpLevels || ({} as Record<PowerUpType, number>);
   const powerUpLevels: Record<PowerUpType, number> = {
@@ -233,15 +227,7 @@ export function sanitizeProfilePayload(profile: PlayerProfile): PlayerProfile {
     unlockedOutfits,
     equippedOutfits,
     completedMissionIds,
-    missionStats: {
-      totalDistance: Math.max(0, Math.floor(profile.missionStats.totalDistance)),
-      totalSini: Math.max(0, Math.floor(profile.missionStats.totalSini)),
-      totalRekebots: Math.max(0, Math.floor(profile.missionStats.totalRekebots)),
-      totalPowerups: Math.max(0, Math.floor(profile.missionStats.totalPowerups)),
-      totalSlides: Math.max(0, Math.floor(profile.missionStats.totalSlides)),
-      totalJumps: Math.max(0, Math.floor(profile.missionStats.totalJumps)),
-      bestRunScore: Math.max(0, Math.floor(profile.missionStats.bestRunScore)),
-    },
+    missionStats: sanitizeMissionStats(profile.missionStats),
     powerUpLevels,
     upgrades,
     freeSurpriseBoxes: Math.max(0, Math.floor(profile.freeSurpriseBoxes ?? 0)),
@@ -286,10 +272,7 @@ export function loadLocalProfile(tgUserId?: string | null): PlayerProfile {
   return sanitizeProfilePayload({
     ...defaults,
     ...raw,
-    missionStats: {
-      ...defaults.missionStats,
-      ...(raw.missionStats || {}),
-    },
+    missionStats: sanitizeMissionStats(raw.missionStats),
     upgrades: {
       ...DEFAULT_PLAYER_UPGRADES,
       ...(raw.upgrades || {}),
@@ -532,9 +515,7 @@ export function reconcileCloudAndLocalProfiles(
     : serverProfile.selectedRunner;
 
   // Missions union
-  const completedMissionIds = Array.from(
-    new Set(sources.flatMap((s) => s.completedMissionIds ?? [])),
-  ).filter((id): id is string => isValidMissionId(id));
+  const completedMissionIds = sanitizeMissionIds(sources.flatMap((s) => s.completedMissionIds ?? []));
 
   // Upgrades monotonic max
   const upgrades: PlayerUpgrades = {
@@ -556,16 +537,8 @@ export function reconcileCloudAndLocalProfiles(
     teff_shield: Math.max(...sources.map((s) => s.powerUpLevels?.teff_shield ?? 0)),
   };
 
-  // Mission stats monotonic max
-  const missionStats = {
-    totalDistance: Math.max(...sources.map((s) => s.missionStats?.totalDistance ?? 0)),
-    totalSini: Math.max(...sources.map((s) => s.missionStats?.totalSini ?? 0)),
-    totalRekebots: Math.max(...sources.map((s) => s.missionStats?.totalRekebots ?? 0)),
-    totalPowerups: Math.max(...sources.map((s) => s.missionStats?.totalPowerups ?? 0)),
-    totalSlides: Math.max(...sources.map((s) => s.missionStats?.totalSlides ?? 0)),
-    totalJumps: Math.max(...sources.map((s) => s.missionStats?.totalJumps ?? 0)),
-    bestRunScore: Math.max(...sources.map((s) => s.missionStats?.bestRunScore ?? 0)),
-  };
+  // Mission stats monotonic max across all cumulative & single-run telemetry fields
+  const missionStats = mergeMissionStats(...sources.map((s) => s.missionStats));
 
   const updatedAtMs = Math.max(
     ...sources.map((s) => s.updatedAtMs ?? 0),
@@ -581,6 +554,10 @@ export function reconcileCloudAndLocalProfiles(
     mergedUnlockedOutfits.selam.length +
     mergedUnlockedOutfits.dawit.length;
 
+  const hasMissionStatsLead = MISSION_STAT_KEYS.some(
+    (key) => (missionStats[key] ?? 0) > (serverProfile.missionStats?.[key] ?? 0),
+  );
+
   const hasLocalLead =
     bestScore > (serverProfile.bestScore ?? 0) ||
     bestDistance > (serverProfile.bestDistance ?? 0) ||
@@ -590,6 +567,7 @@ export function reconcileCloudAndLocalProfiles(
     allRunners.length > (serverProfile.unlockedRunners?.length ?? 0) ||
     mergedOutfitCount > serverOutfitCount ||
     completedMissionIds.length > (serverProfile.completedMissionIds?.length ?? 0) ||
+    hasMissionStatsLead ||
     upgrades.multiplierSiniTier > (serverProfile.upgrades?.multiplierSiniTier ?? 0) ||
     upgrades.surpriseBoxCadenceTier > (serverProfile.upgrades?.surpriseBoxCadenceTier ?? 0) ||
     upgrades.powerUpAbundanceTier > (serverProfile.upgrades?.powerUpAbundanceTier ?? 0) ||
@@ -1197,35 +1175,18 @@ export function applyRunToProfile(
   newlyCompletedMissions: MissionDefinition[];
   setCompleted: boolean;
   bonusRekebots: number;
+  bonusAgelgels: number;
 } {
   const activeMissions =
     lockedSetNumber !== undefined
       ? getMissionsForSet(lockedSetNumber)
       : getActiveMissionSet(profile.completedMissionIds).missions;
+  const completedSet = new Set(profile.completedMissionIds);
+  const allActiveAlreadyDone = activeMissions.every((m) => completedSet.has(m.id));
   const activeKeys = new Set(activeMissions.map((m) => m.statKey));
-  const nextStats = {
-    totalDistance:
-      profile.missionStats.totalDistance +
-      (activeKeys.has('totalDistance') ? Math.floor(run.distance) : 0),
-    totalSini:
-      profile.missionStats.totalSini +
-      (activeKeys.has('totalSini') ? Math.floor(run.coinsCollected) : 0),
-    totalRekebots:
-      profile.missionStats.totalRekebots +
-      (activeKeys.has('totalRekebots') ? Math.floor(run.rekebotsCollected) : 0),
-    totalPowerups:
-      profile.missionStats.totalPowerups +
-      (activeKeys.has('totalPowerups') ? Math.floor(run.powerupsCollected) : 0),
-    totalSlides:
-      profile.missionStats.totalSlides +
-      (activeKeys.has('totalSlides') ? Math.floor(run.slidesCount) : 0),
-    totalJumps:
-      profile.missionStats.totalJumps +
-      (activeKeys.has('totalJumps') ? Math.floor(run.jumpsCount) : 0),
-    bestRunScore: activeKeys.has('bestRunScore')
-      ? Math.max(profile.missionStats.bestRunScore, Math.floor(run.score))
-      : profile.missionStats.bestRunScore,
-  };
+  const nextStats = allActiveAlreadyDone
+    ? sanitizeMissionStats(profile.missionStats)
+    : computeNextMissionStats(profile.missionStats, run, activeKeys);
 
   const evalRes = evaluateMissions(nextStats, profile.completedMissionIds, lockedSetNumber);
   const finalMissionStats = evalRes.resetMissionStatsForNextSet
@@ -1246,7 +1207,10 @@ export function applyRunToProfile(
     runsCompleted: profile.runsCompleted + 1,
     completedMissionIds: evalRes.allCompletedIds,
     missionStats: finalMissionStats,
-    freeSurpriseBoxes: Math.max(0, Math.floor(profile.freeSurpriseBoxes ?? 0)) + earnedFreeBoxes,
+    freeSurpriseBoxes:
+      Math.max(0, Math.floor(profile.freeSurpriseBoxes ?? 0)) +
+      earnedFreeBoxes +
+      evalRes.bonusAgelgels,
   });
 
   return {
@@ -1254,6 +1218,7 @@ export function applyRunToProfile(
     newlyCompletedMissions: evalRes.newlyCompleted,
     setCompleted: evalRes.setCompleted,
     bonusRekebots: evalRes.bonusRekebots,
+    bonusAgelgels: evalRes.bonusAgelgels,
   };
 }
 

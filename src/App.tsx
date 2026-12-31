@@ -38,10 +38,12 @@ import {
   type GraphicsQualityPreference,
 } from './game/performance';
 import {
+  computeNextMissionStats,
   evaluateMissions,
   getActiveMissionSet,
   getMultiplierForCompletedMissions,
 } from './game/missions';
+import { localizeMission } from './game/missionI18n';
 import {
   computePortraitFrame,
   lockPortraitOrientation,
@@ -162,6 +164,13 @@ const INITIAL_STATS: RunStats = {
   score: 0,
   jumpsCount: 0,
   slidesCount: 0,
+  laneChangesCount: 0,
+  closeDodgesCount: 0,
+  acrobaticCombosCount: 0,
+  jebenaBoostsCollected: 0,
+  noReviveDistance: 0,
+  cleanNoHitSiniStreak: 0,
+  cleanNoHitDistance: 0,
   speed: 14,
   activePowerUp: { type: null, remaining: 0, duration: 0 },
   activePowerUps: [],
@@ -187,7 +196,9 @@ interface MissionRunTrack {
 }
 
 function BunaBoltApp() {
-  const { t } = useLanguage();
+  const { t, language } = useLanguage();
+  const languageRef = useRef(language);
+  languageRef.current = language;
   const mountRef = useRef<HTMLDivElement | null>(null);
   const worldRef = useRef<BunaWorldController | null>(null);
 
@@ -236,6 +247,7 @@ function BunaBoltApp() {
   const [openModal, setOpenModal] = useState<'me' | 'missions' | 'leaderboard' | 'audio' | 'profile' | 'info' | null>(null);
   const [newlyCompletedMissions, setNewlyCompletedMissions] = useState<MissionDefinition[]>([]);
   const [lastSetBonusRekebots, setLastSetBonusRekebots] = useState(0);
+  const [lastSetBonusAgelgels, setLastSetBonusAgelgels] = useState(0);
   const [activeMissionToast, setActiveMissionToast] = useState<MissionToastItem | null>(null);
   const activeMissionToastRef = useRef<MissionToastItem | null>(null);
   activeMissionToastRef.current = activeMissionToast;
@@ -704,29 +716,11 @@ function BunaBoltApp() {
       const track = missionRunTrackRef.current;
       if (!track || track.setExhausted) return;
 
-      const nextStats: MissionStats = {
-        totalDistance:
-          track.baselineStats.totalDistance +
-          (track.activeStatKeys.has('totalDistance') ? Math.floor(stats.distance) : 0),
-        totalSini:
-          track.baselineStats.totalSini +
-          (track.activeStatKeys.has('totalSini') ? Math.floor(stats.coinsCollected) : 0),
-        totalRekebots:
-          track.baselineStats.totalRekebots +
-          (track.activeStatKeys.has('totalRekebots') ? Math.floor(stats.rekebotsCollected) : 0),
-        totalPowerups:
-          track.baselineStats.totalPowerups +
-          (track.activeStatKeys.has('totalPowerups') ? Math.floor(stats.powerupsCollected) : 0),
-        totalSlides:
-          track.baselineStats.totalSlides +
-          (track.activeStatKeys.has('totalSlides') ? Math.floor(stats.slidesCount) : 0),
-        totalJumps:
-          track.baselineStats.totalJumps +
-          (track.activeStatKeys.has('totalJumps') ? Math.floor(stats.jumpsCount) : 0),
-        bestRunScore: track.activeStatKeys.has('bestRunScore')
-          ? Math.max(track.baselineStats.bestRunScore, Math.floor(stats.score))
-          : track.baselineStats.bestRunScore,
-      };
+      const nextStats = computeNextMissionStats(
+        track.baselineStats,
+        stats,
+        track.activeStatKeys,
+      );
 
       const evalRes = evaluateMissions(
         nextStats,
@@ -737,7 +731,8 @@ function BunaBoltApp() {
       for (const mission of evalRes.newlyCompleted) {
         if (!track.notifiedIds.has(mission.id)) {
           track.notifiedIds.add(mission.id);
-          missionToastQueueRef.current.push({ id: mission.id, title: mission.title });
+          const localized = localizeMission(mission, languageRef.current);
+          missionToastQueueRef.current.push({ id: mission.id, title: localized.title });
           enqueued = true;
         }
       }
@@ -818,11 +813,13 @@ function BunaBoltApp() {
       updatedProfile,
       newlyCompletedMissions: completedNow,
       bonusRekebots,
+      bonusAgelgels,
     } = applyRunToProfile(profileRef.current, endedStats, lockedSetNumber);
     const savedLocal = saveLocalProfile(updatedProfile);
     setProfile(savedLocal);
     setNewlyCompletedMissions(completedNow);
     setLastSetBonusRekebots(bonusRekebots);
+    setLastSetBonusAgelgels(bonusAgelgels);
     worldRef.current?.setBaseMultiplier(
       getMultiplierForCompletedMissions(savedLocal.completedMissionIds),
     );
@@ -977,6 +974,7 @@ function BunaBoltApp() {
     setOpenModal(null);
     setNewlyCompletedMissions([]);
     setLastSetBonusRekebots(0);
+    setLastSetBonusAgelgels(0);
     setLeaderboardSyncStatus('idle');
     setSiniPunchSeq(0);
     saveMeLockRef.current = false;
@@ -1003,6 +1001,7 @@ function BunaBoltApp() {
     setOpenModal(null);
     setNewlyCompletedMissions([]);
     setLastSetBonusRekebots(0);
+    setLastSetBonusAgelgels(0);
     setLeaderboardSyncStatus('idle');
     setSiniPunchSeq(0);
     saveMeLockRef.current = false;
@@ -1128,6 +1127,7 @@ function BunaBoltApp() {
     setOpenModal(null);
     setNewlyCompletedMissions([]);
     setLastSetBonusRekebots(0);
+    setLastSetBonusAgelgels(0);
     setLeaderboardSyncStatus('idle');
     setSiniPunchSeq(0);
     saveMeLockRef.current = false;
@@ -1798,6 +1798,7 @@ function BunaBoltApp() {
     lastFinishedRunRef.current = null;
     setNewlyCompletedMissions([]);
     setLastSetBonusRekebots(0);
+    setLastSetBonusAgelgels(0);
     setRunStats(INITIAL_STATS);
     setFinalStats(INITIAL_STATS);
     setLeaderboardEntries([]);
@@ -2230,6 +2231,7 @@ function BunaBoltApp() {
             profile={profile}
             newlyCompleted={newlyCompletedMissions}
             bonusRekebots={lastSetBonusRekebots}
+            bonusAgelgels={lastSetBonusAgelgels}
             isSignedIn={Boolean(telegramUser)}
             leaderboardSyncStatus={leaderboardSyncStatus}
             onOpenFreeSurpriseBox={handleOpenFreeSurpriseBox}

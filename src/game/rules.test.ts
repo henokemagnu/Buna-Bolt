@@ -257,7 +257,7 @@ test('flirty emotes stay within flirty set and avoid consecutive repeats', () =>
   }
 });
 
-test('missions gate strictly in infinite sets of 3 and award 3 Rekebots per completed set', () => {
+test('missions gate strictly in infinite sets of 3 and award escalating Rekebots per completed set', () => {
   // Set 1 should always be active initially and show exactly 3 missions
   const initialSet = getActiveMissionSet([]);
   assert.equal(initialSet.setNumber, 1);
@@ -267,14 +267,15 @@ test('missions gate strictly in infinite sets of 3 and award 3 Rekebots per comp
   // Finishing 2 of 3 missions in Set 1 awards NO set Rekebot bonus and NO mission Sini bonus
   const partialSet1Profile = createDefaultProfile();
   const run1 = applyRunToProfile(partialSet1Profile, {
-    distance: 2100,
+    distance: 1500,
     multiplierLevel: 1,
-    coinsCollected: 105,
-    rekebotsCollected: 0, // Needs 1 to complete Set 1
+    coinsCollected: 110,
+    rekebotsCollected: 0,
     powerupsCollected: 4, // Would satisfy Set 2 if unlocked
     score: 580,
-    jumpsCount: 25, // Would satisfy Set 2 if unlocked
-    slidesCount: 15, // Would satisfy Set 2 if unlocked
+    jumpsCount: 5, // Needs 15 total jumps to finish Set 1
+    slidesCount: 22, // Would satisfy Set 2 if unlocked
+    laneChangesCount: 50, // Would satisfy Set 2 if unlocked
     speed: 20,
     activePowerUp: { type: null, remaining: 0, duration: 0 },
     hasShield: false,
@@ -284,15 +285,17 @@ test('missions gate strictly in infinite sets of 3 and award 3 Rekebots per comp
   assert.equal(run1.newlyCompletedMissions.length, 2);
   assert.equal(run1.setCompleted, false);
   assert.equal(run1.bonusRekebots, 0);
-  assert.equal(run1.updatedProfile.totalSini, 105);
+  assert.equal(run1.bonusAgelgels, 0);
+  assert.equal(run1.updatedProfile.totalSini, 110);
   assert.equal(run1.updatedProfile.totalRekebots, 0);
   assert.equal(run1.updatedProfile.completedMissionIds.length, 2);
   assert.equal(getMultiplierForCompletedMissions(run1.updatedProfile.completedMissionIds), 1);
-  // Still locked on Set 1 because Ceremony Host (1 Rekebot) is 0/1
+  // Still locked on Set 1 because Market Cart Leap (15 Jumps) is 5/15
   assert.equal(getActiveMissionSet(run1.updatedProfile.completedMissionIds).setNumber, 1);
   // Locked Set 2 stats did not accumulate while Set 1 was active
-  assert.equal(run1.updatedProfile.missionStats.totalJumps, 0);
   assert.equal(run1.updatedProfile.missionStats.totalSlides, 0);
+  assert.equal(run1.updatedProfile.missionStats.totalLaneChanges, 0);
+  assert.equal(run1.updatedProfile.missionStats.totalPowerups, 0);
 
   // Finishing the 3rd mission of Set 1 unlocks Set 2, awards +3 Rekebots, and resets missionStats fresh
   const run2 = applyRunToProfile(run1.updatedProfile, {
@@ -302,7 +305,7 @@ test('missions gate strictly in infinite sets of 3 and award 3 Rekebots per comp
     rekebotsCollected: 1,
     powerupsCollected: 0,
     score: 100,
-    jumpsCount: 0,
+    jumpsCount: 10,
     slidesCount: 0,
     speed: 20,
     activePowerUp: { type: null, remaining: 0, duration: 0 },
@@ -312,51 +315,53 @@ test('missions gate strictly in infinite sets of 3 and award 3 Rekebots per comp
   assert.equal(run2.newlyCompletedMissions.length, 1);
   assert.equal(run2.setCompleted, true);
   assert.equal(run2.bonusRekebots, 3);
-  assert.equal(run2.updatedProfile.totalSini, 115); // Only run coins (105 + 10), no per-mission Sini
+  assert.equal(run2.bonusAgelgels, 0);
+  assert.equal(run2.updatedProfile.totalSini, 120); // Only run coins (110 + 10), no per-mission Sini
   assert.equal(run2.updatedProfile.totalRekebots, 4); // 1 collected + 3 set reward
   assert.equal(run2.updatedProfile.completedMissionIds.length, 3);
   assert.equal(getMultiplierForCompletedMissions(run2.updatedProfile.completedMissionIds), 2);
   assert.equal(getActiveMissionSet(run2.updatedProfile.completedMissionIds).setNumber, 2);
   assert.equal(run2.updatedProfile.missionStats.totalDistance, 0);
   assert.equal(run2.updatedProfile.missionStats.totalSini, 0);
-  assert.equal(run2.updatedProfile.missionStats.totalRekebots, 0);
+  assert.equal(run2.updatedProfile.missionStats.totalJumps, 0);
 
-  // Completing all 9 base missions seamlessly unlocks Set 4 and scales forever
+  // Completing all 18 base missions (Sets 1–6) seamlessly unlocks Set 7 Prestige and scales forever
   const baseDoneIds = MISSIONS.map((m) => m.id);
-  const set4 = getActiveMissionSet(baseDoneIds);
-  assert.equal(set4.setNumber, 4);
-  assert.equal(set4.missions.length, 3);
-  assert.equal(getMultiplierForCompletedMissions(baseDoneIds), 4);
-  assert.ok(set4.missions.every((m) => isValidMissionId(m.id)));
+  const set7 = getActiveMissionSet(baseDoneIds);
+  assert.equal(set7.setNumber, 7);
+  assert.equal(set7.isPrestige, true);
+  assert.equal(set7.missions.length, 3);
+  assert.equal(getMultiplierForCompletedMissions(baseDoneIds), 7);
+  assert.ok(set7.missions.every((m) => isValidMissionId(m.id)));
 
-  // Infinite sets continue escalating targets and multiplier keeps growing
-  const set6 = getMissionsForSet(6);
-  const set12 = getMissionsForSet(12);
-  assert.ok(set6[0].target > set4.missions[0].target);
-  assert.ok(set12[0].target > set6[0].target);
-  assert.ok(set12[2].target >= set4.missions[2].target);
+  // Prestige sets continue escalating targets and multiplier keeps growing
+  const set11 = getMissionsForSet(11);
+  const set15 = getMissionsForSet(15);
+  assert.ok(set11[0].target > set7.missions[0].target);
+  assert.ok(set15[0].target > set11[0].target);
 
   const manyIds = [
     ...baseDoneIds,
-    ...getMissionsForSet(4).map((m) => m.id),
-    ...getMissionsForSet(5).map((m) => m.id),
-    ...getMissionsForSet(6).map((m) => m.id),
+    ...getMissionsForSet(7).map((m) => m.id),
+    ...getMissionsForSet(8).map((m) => m.id),
+    ...getMissionsForSet(9).map((m) => m.id),
   ];
-  assert.equal(getActiveMissionSet(manyIds).setNumber, 7);
-  assert.equal(getMultiplierForCompletedMissions(manyIds), 7);
+  assert.equal(getActiveMissionSet(manyIds).setNumber, 10);
+  assert.equal(getMultiplierForCompletedMissions(manyIds), 10);
 });
 
 test('single run locked to one mission set never jumps into or spills stats into next set before game over', () => {
   const freshProfile = createDefaultProfile();
   const oversizedRun = {
-    distance: 4500, // exceeds Set 1 (2000m) and later sets
+    distance: 4500, // exceeds Set 1 (1200m) and later sets
     multiplierLevel: 1,
     coinsCollected: 250, // exceeds Set 1 (100 sini)
-    rekebotsCollected: 4, // exceeds Set 1 (1 rekebot)
+    rekebotsCollected: 4,
     powerupsCollected: 12, // would finish Set 2 powerups
     score: 12000,
-    jumpsCount: 40, // would finish Set 2 jumps
+    jumpsCount: 40, // exceeds Set 1 (15 jumps)
     slidesCount: 30, // would finish Set 2 slides
+    laneChangesCount: 60, // would finish Set 2 lane changes
     speed: 24,
     activePowerUp: { type: null, remaining: 0, duration: 0 },
     hasShield: false,
@@ -369,6 +374,7 @@ test('single run locked to one mission set never jumps into or spills stats into
   assert.ok(settled.newlyCompletedMissions.every((m) => getMissionsForSet(1).some((s) => s.id === m.id)));
   assert.equal(settled.setCompleted, true);
   assert.equal(settled.bonusRekebots, 3);
+  assert.equal(settled.bonusAgelgels, 0);
   assert.equal(settled.updatedProfile.completedMissionIds.length, 3);
   assert.equal(getActiveMissionSet(settled.updatedProfile.completedMissionIds).setNumber, 2);
   assert.equal(settled.updatedProfile.missionStats.totalDistance, 0);
@@ -376,6 +382,7 @@ test('single run locked to one mission set never jumps into or spills stats into
   assert.equal(settled.updatedProfile.missionStats.totalRekebots, 0);
   assert.equal(settled.updatedProfile.missionStats.totalJumps, 0);
   assert.equal(settled.updatedProfile.missionStats.totalSlides, 0);
+  assert.equal(settled.updatedProfile.missionStats.totalLaneChanges, 0);
   assert.equal(settled.updatedProfile.missionStats.totalPowerups, 0);
 
   // Re-evaluating the already-completed locked Set 1 never jumps to Set 2 or double-awards bonus
@@ -383,6 +390,7 @@ test('single run locked to one mission set never jumps into or spills stats into
   assert.equal(repeat.newlyCompletedMissions.length, 0);
   assert.equal(repeat.setCompleted, false);
   assert.equal(repeat.bonusRekebots, 0);
+  assert.equal(repeat.bonusAgelgels, 0);
   assert.equal(repeat.updatedProfile.completedMissionIds.length, 3);
   assert.equal(repeat.updatedProfile.missionStats.totalJumps, 0);
   assert.equal(repeat.updatedProfile.missionStats.totalSlides, 0);
@@ -1636,7 +1644,7 @@ test('Completed missions list groups correctly by set with full/partial flags an
   // 1. Zero completed missions returns empty array
   assert.deepEqual(getCompletedMissionsGrouped([]), []);
 
-  // 2. Partial completion within Set 1
+  // 2. Partial completion within Set 1 (plus legacy ID auto-migration)
   const partialSet1 = ['m_dist_300', 'm_sini_40'];
   const groupsPartial = getCompletedMissionsGrouped(partialSet1);
   assert.equal(groupsPartial.length, 1);
@@ -1645,43 +1653,46 @@ test('Completed missions list groups correctly by set with full/partial flags an
   assert.equal(groupsPartial[0].completedCount, 2);
   assert.equal(groupsPartial[0].totalCount, 3);
   assert.equal(groupsPartial[0].missions.length, 2);
-  assert.equal(groupsPartial[0].missions[0].id, 'm_dist_300');
-  assert.equal(groupsPartial[0].missions[1].id, 'm_sini_40');
+  assert.equal(groupsPartial[0].missions[0].id, 'm_s1_0');
+  assert.equal(groupsPartial[0].missions[1].id, 'm_s1_1');
 
   // 3. Full Set 1 completed
-  const fullSet1 = ['m_dist_300', 'm_sini_40', 'm_rekebot_4'];
+  const fullSet1 = ['m_s1_0', 'm_s1_1', 'm_s1_2'];
   const groupsFull1 = getCompletedMissionsGrouped(fullSet1);
   assert.equal(groupsFull1.length, 1);
   assert.equal(groupsFull1[0].setNumber, 1);
   assert.equal(groupsFull1[0].isFullyCompleted, true);
   assert.equal(groupsFull1[0].completedCount, 3);
   assert.equal(groupsFull1[0].totalCount, 3);
+  assert.deepEqual(groupsFull1[0].reward, { rekebots: 3, agelgels: 0 });
 
   // 4. Multi-set completion: Set 1 complete (3), Set 2 complete (3), Set 3 partial (1)
   const multiSet = [
-    'm_dist_300',
-    'm_sini_40',
-    'm_rekebot_4', // Set 1
-    'm_jump_15',
-    'm_slide_10',
-    'm_powerup_3', // Set 2
-    'm_dist_1500', // Set 3
+    'm_s1_0',
+    'm_s1_1',
+    'm_s1_2', // Set 1
+    'm_s2_0',
+    'm_s2_1',
+    'm_s2_2', // Set 2
+    'm_s3_0', // Set 3
   ];
   const groupsMulti = getCompletedMissionsGrouped(multiSet);
   assert.equal(groupsMulti.length, 3);
   assert.equal(groupsMulti[0].setNumber, 1);
   assert.equal(groupsMulti[0].isFullyCompleted, true);
   assert.equal(groupsMulti[0].completedCount, 3);
+  assert.deepEqual(groupsMulti[0].reward, { rekebots: 3, agelgels: 0 });
 
   assert.equal(groupsMulti[1].setNumber, 2);
   assert.equal(groupsMulti[1].isFullyCompleted, true);
   assert.equal(groupsMulti[1].completedCount, 3);
+  assert.deepEqual(groupsMulti[1].reward, { rekebots: 4, agelgels: 1 });
 
   assert.equal(groupsMulti[2].setNumber, 3);
   assert.equal(groupsMulti[2].isFullyCompleted, false);
   assert.equal(groupsMulti[2].completedCount, 1);
   assert.equal(groupsMulti[2].totalCount, 3);
-  assert.equal(groupsMulti[2].missions[0].id, 'm_dist_1500');
+  assert.equal(groupsMulti[2].missions[0].id, 'm_s3_0');
 
   // 5. Dynamic infinite set grouping (e.g., Set 4)
   const dynamicSet4 = ['m_s4_0', 'm_s4_1', 'm_s4_2'];
@@ -1691,6 +1702,7 @@ test('Completed missions list groups correctly by set with full/partial flags an
   assert.equal(groupsDynamic[1].setNumber, 4);
   assert.equal(groupsDynamic[1].isFullyCompleted, true);
   assert.equal(groupsDynamic[1].completedCount, 3);
+  assert.deepEqual(groupsDynamic[1].reward, { rekebots: 6, agelgels: 1 });
 
   // 6. Verify i18n keys across all 8 supported languages
   for (const opt of LANGUAGE_OPTIONS) {

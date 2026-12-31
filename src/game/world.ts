@@ -169,6 +169,7 @@ interface ActiveObstacle {
   kind: ObstacleKind;
   z: number;
   smashed: boolean;
+  dodgeCounted: boolean;
 }
 
 interface ActiveCollectible {
@@ -1457,6 +1458,17 @@ export function mountBunaWorld(
   let powerUpScoreBonus = 0;
   let jumpsCount = 0;
   let slidesCount = 0;
+  let laneChangesCount = 0;
+  let closeDodgesCount = 0;
+  let acrobaticCombosCount = 0;
+  let jebenaBoostsCollected = 0;
+  let noReviveDistance = 0;
+  let currentCleanSiniStreak = 0;
+  let bestCleanSiniStreak = 0;
+  let currentCleanDistance = 0;
+  let bestCleanDistance = 0;
+  let lastAcrobaticAction: 'jump' | 'slide' | null = null;
+  let lastAcrobaticElapsed = -99;
   let powerUpLevels: Record<PowerUpType, number> = {
     buna_magnet: 0,
     jebena_boost: 0,
@@ -1641,6 +1653,7 @@ export function mountBunaWorld(
         kind: obsSpec.kind,
         z,
         smashed: false,
+        dodgeCounted: false,
       });
     }
     for (const colSpec of pattern.collectibles) {
@@ -1801,6 +1814,13 @@ export function mountBunaWorld(
       ),
       jumpsCount,
       slidesCount,
+      laneChangesCount,
+      closeDodgesCount,
+      acrobaticCombosCount,
+      jebenaBoostsCollected,
+      noReviveDistance: Math.floor(noReviveDistance),
+      cleanNoHitSiniStreak: bestCleanSiniStreak,
+      cleanNoHitDistance: Math.floor(bestCleanDistance),
       speed,
       activePowerUp: getPrimaryActivePowerUp(powerUpStack),
       activePowerUps: powerUpStack.slots.map((slot) => ({ ...slot })),
@@ -1810,6 +1830,30 @@ export function mountBunaWorld(
       rekebotsSpentInRun,
       milestoneTier: speedState.milestoneTier,
     };
+  }
+
+  function recordAcrobaticAction(kind: 'jump' | 'slide') {
+    if (
+      lastAcrobaticAction &&
+      lastAcrobaticAction !== kind &&
+      runElapsedSeconds - lastAcrobaticElapsed <= 3.5
+    ) {
+      acrobaticCombosCount += 1;
+    }
+    lastAcrobaticAction = kind;
+    lastAcrobaticElapsed = runElapsedSeconds;
+  }
+
+  function breakCleanStreaks() {
+    currentCleanSiniStreak = 0;
+    currentCleanDistance = 0;
+  }
+
+  function recordCleanSiniPickup(amount: number) {
+    currentCleanSiniStreak += Math.max(1, amount);
+    if (currentCleanSiniStreak > bestCleanSiniStreak) {
+      bestCleanSiniStreak = currentCleanSiniStreak;
+    }
   }
 
   function setState(next: GameState) {
@@ -1843,6 +1887,17 @@ export function mountBunaWorld(
     powerUpScoreBonus = 0;
     jumpsCount = 0;
     slidesCount = 0;
+    laneChangesCount = 0;
+    closeDodgesCount = 0;
+    acrobaticCombosCount = 0;
+    jebenaBoostsCollected = 0;
+    noReviveDistance = 0;
+    currentCleanSiniStreak = 0;
+    bestCleanSiniStreak = 0;
+    currentCleanDistance = 0;
+    bestCleanDistance = 0;
+    lastAcrobaticAction = null;
+    lastAcrobaticElapsed = -99;
     powerUpStack = createInitialPowerUpStack();
     nextSpawnZ = -26;
     nextRekebotDistanceMeters = getRekebotSpawnIntervalMeters(baseMultiplier);
@@ -2152,6 +2207,17 @@ export function mountBunaWorld(
     powerUpScoreBonus = 0;
     jumpsCount = 0;
     slidesCount = 0;
+    laneChangesCount = 0;
+    closeDodgesCount = 0;
+    acrobaticCombosCount = 0;
+    jebenaBoostsCollected = 0;
+    noReviveDistance = 0;
+    currentCleanSiniStreak = 0;
+    bestCleanSiniStreak = 0;
+    currentCleanDistance = 0;
+    bestCleanDistance = 0;
+    lastAcrobaticAction = null;
+    lastAcrobaticElapsed = -99;
     powerUpStack = createInitialPowerUpStack();
     nextRekebotDistanceMeters = getRekebotSpawnIntervalMeters(baseMultiplier);
     lastSurpriseBoxDistanceMeters = 0;
@@ -2362,6 +2428,7 @@ export function mountBunaWorld(
   function inputMoveLeft() {
     if (gameState !== 'playing') return;
     if (shiftLane(physics, -1)) {
+      laneChangesCount += 1;
       queueAuntieMirroredAction(auntiePursuit, 'lane_left', elapsedTime);
       audioManager.playLaneSwitch(-1);
     }
@@ -2370,6 +2437,7 @@ export function mountBunaWorld(
   function inputMoveRight() {
     if (gameState !== 'playing') return;
     if (shiftLane(physics, 1)) {
+      laneChangesCount += 1;
       queueAuntieMirroredAction(auntiePursuit, 'lane_right', elapsedTime);
       audioManager.playLaneSwitch(1);
     }
@@ -2380,6 +2448,7 @@ export function mountBunaWorld(
     if (triggerJump(physics)) {
       queueAuntieMirroredAction(auntiePursuit, 'jump', elapsedTime);
       jumpsCount += 1;
+      recordAcrobaticAction('jump');
       audioManager.playJump();
       emitParticles(physics.x, 0.1, 0, 0xe7dcc8, 5);
     }
@@ -2390,6 +2459,7 @@ export function mountBunaWorld(
     if (triggerSlide(physics)) {
       queueAuntieMirroredAction(auntiePursuit, 'slide', elapsedTime);
       slidesCount += 1;
+      recordAcrobaticAction('slide');
       audioManager.playSlide();
       emitParticles(physics.x, 0.15, 0, 0xd6bfa3, 5);
     } else if (physics.fastDropping) {
@@ -2404,6 +2474,7 @@ export function mountBunaWorld(
       triggerJump(physics);
       queueAuntieMirroredAction(auntiePursuit, 'jump', elapsedTime);
       jumpsCount += 1;
+      recordAcrobaticAction('jump');
       audioManager.playJump();
       emitParticles(physics.x, 0.2, 0, 0xfacc15, 6);
     }
@@ -3088,6 +3159,13 @@ export function mountBunaWorld(
         const speed = speedState.effectiveSpeed;
         const moveDist = speed * dt;
         distanceMeters += moveDist;
+        if (revivesUsed === 0) {
+          noReviveDistance = distanceMeters;
+        }
+        currentCleanDistance += moveDist;
+        if (currentCleanDistance > bestCleanDistance) {
+          bestCleanDistance = currentCleanDistance;
+        }
         const milestoneCheck = evaluateDistanceMilestoneCrossing(distanceMeters, lastMilestoneTier);
         if (milestoneCheck.crossedMilestone) {
           lastMilestoneTier = milestoneCheck.nextLastShownMilestone;
@@ -3129,10 +3207,12 @@ export function mountBunaWorld(
         const physEvents = stepRunnerPhysics(physics, dt);
         if (physEvents.jumpedFromBuffer) {
           jumpsCount += 1;
+          recordAcrobaticAction('jump');
           audioManager.playJump();
         }
         if (physEvents.slidFromBuffer) {
           slidesCount += 1;
+          recordAcrobaticAction('slide');
           audioManager.playSlide();
         }
 
@@ -3313,6 +3393,7 @@ export function mountBunaWorld(
                   // Gasha / Teff Shield blocks one Bajaj crash cleanly while keeping the Bajaj visible
                   obs.smashed = true;
                   obs.mesh.visible = true;
+                  breakCleanStreaks();
                   powerUpStack = consumePowerUpInStack(powerUpStack, 'teff_shield');
                   hitstopTimer = 0.055;
                   trauma = 0.72;
@@ -3338,6 +3419,7 @@ export function mountBunaWorld(
                   crashedBajaj = obs;
                   obs.smashed = true;
                   obs.mesh.visible = true;
+                  breakCleanStreaks();
                   // Keep runner visible right in front/beside the parked Bajaj for clear crash framing
                   runnerRig.root.position.set(physics.x, 0, 0);
                   hitstopTimer = 0.065;
@@ -3363,6 +3445,7 @@ export function mountBunaWorld(
                 // Absorb 1 collision with Gasha Shield cleanly while keeping the obstacle visible
                 obs.smashed = true;
                 obs.mesh.visible = true;
+                breakCleanStreaks();
                 powerUpStack = consumePowerUpInStack(powerUpStack, 'teff_shield');
                 hitstopTimer = 0.05;
                 trauma = 0.65;
@@ -3377,6 +3460,7 @@ export function mountBunaWorld(
                   // apply runner-local 2-3 frame hit-stop jitter + camera shake while world keeps flowing!
                   obs.smashed = true;
                   obs.mesh.visible = true;
+                  breakCleanStreaks();
                   const side: -1 | 1 = obs.mesh.position.x >= physics.x ? 1 : -1;
                   triggerStumble(physics, side);
                   trauma = 0.68;
@@ -3386,6 +3470,7 @@ export function mountBunaWorld(
                   // Auntie is close enough to catch the player -> GameOver collision + ማማሰያ scolding!
                   activeCrashScenario = null;
                   crashedBajaj = null;
+                  breakCleanStreaks();
                   hitstopTimer = 0.055;
                   trauma = 0.9;
                   collisionTimer = 0;
@@ -3401,6 +3486,11 @@ export function mountBunaWorld(
                 }
               }
             }
+          }
+
+          if (!obs.smashed && !obs.dodgeCounted && obs.z > 1.35) {
+            obs.dodgeCounted = true;
+            closeDodgesCount += 1;
           }
 
           if (obs.z > 14) {
@@ -3516,7 +3606,9 @@ export function mountBunaWorld(
               if (pullStep.arrived) {
                 col.siniState = 'popping';
                 col.popElapsed = 0;
-                pendingHudSiniCount += col.siniMultiplier ?? 1;
+                const siniGain = col.siniMultiplier ?? 1;
+                pendingHudSiniCount += siniGain;
+                recordCleanSiniPickup(siniGain);
                 if (col.trailIdx >= 0) {
                   magnetTrailPool[col.trailIdx].attached = false;
                   col.trailIdx = -1;
@@ -3547,7 +3639,9 @@ export function mountBunaWorld(
               if (canCollectItem('sini', physics.y, physics.isJumping, col.mesh.position.y, dx, dz)) {
                 col.siniState = 'popping';
                 col.popElapsed = 0;
-                pendingHudSiniCount += col.siniMultiplier ?? 1;
+                const siniGain = col.siniMultiplier ?? 1;
+                pendingHudSiniCount += siniGain;
+                recordCleanSiniPickup(siniGain);
                 audioManager.playSiniPickup(col.lane);
                 emitSiniGlints(col.mesh.position.x, col.mesh.position.y, col.z);
                 triggerGlowRing(col.mesh.position.x, col.mesh.position.y, col.z);
@@ -3651,6 +3745,9 @@ export function mountBunaWorld(
                 } else if (col.kind === 'powerup') {
                   powerupsCollected += 1;
                   const pType = col.powerUpType ?? 'buna_magnet';
+                  if (pType === 'jebena_boost') {
+                    jebenaBoostsCollected += 1;
+                  }
                   const duration = getPowerUpDuration(pType, powerUpLevels[pType] ?? 0);
                   powerUpStack = activatePowerUpInStack(powerUpStack, pType, duration);
                   audioManager.playPowerupStart();

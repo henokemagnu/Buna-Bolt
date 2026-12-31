@@ -30,9 +30,11 @@ import {
 import {
   getActiveMissionSet,
   getCompletedMissionsGrouped,
+  getMissionStatValue,
   getMultiplierForCompletedMissions,
   MISSION_BATCH_SIZE,
 } from '../game/missions';
+import { localizeMission, localizeSetTheme } from '../game/missionI18n';
 import { formatText, LANGUAGE_OPTIONS } from '../game/i18n';
 import { audioManager, type MusicSlotStatus } from '../game/audio';
 import type {
@@ -604,6 +606,7 @@ interface GameOverModalProps {
   profile: PlayerProfile;
   newlyCompleted: MissionDefinition[];
   bonusRekebots: number;
+  bonusAgelgels?: number;
   isSignedIn: boolean;
   leaderboardSyncStatus: 'idle' | 'saving' | 'saved' | 'queued' | 'guest' | 'error';
   onOpenFreeSurpriseBox?: () => SurpriseBoxReward | null;
@@ -617,6 +620,7 @@ export function GameOverModal({
   profile,
   newlyCompleted,
   bonusRekebots,
+  bonusAgelgels = 0,
   isSignedIn,
   leaderboardSyncStatus,
   onOpenFreeSurpriseBox,
@@ -624,7 +628,7 @@ export function GameOverModal({
   onMainMenu,
   onSignInAndSubmit,
 }: GameOverModalProps) {
-  const { t, languageMeta } = useLanguage();
+  const { t, language, languageMeta } = useLanguage();
   const [freeBoxState, setFreeBoxState] = useState<'idle' | 'opening' | 'reward'>('idle');
   const [freeBoxReward, setFreeBoxReward] = useState<SurpriseBoxReward | null>(null);
   const freeBoxesAvailable = profile.freeSurpriseBoxes ?? 0;
@@ -708,19 +712,22 @@ export function GameOverModal({
         </div>
 
         {/* Newly Completed Missions */}
-        {(newlyCompleted.length > 0 || bonusRekebots > 0) && (
+        {(newlyCompleted.length > 0 || bonusRekebots > 0 || bonusAgelgels > 0) && (
           <div className="rounded-2xl bg-[#14532d]/60 border border-[#4ade80]/50 p-3 mb-4">
             <div className="text-xs font-bold text-[#86efac] flex items-center gap-1.5 mb-1">
               <CheckCircle2 className="w-4 h-4" />
               {t.missionsCompleted}
             </div>
-            {newlyCompleted.map((m) => (
-              <div key={m.id} className="flex items-center justify-between text-xs text-[#dcfce7]">
-                <span>{m.title}</span>
-                <span className="font-bold text-[#4ade80]">{t.completed}</span>
-              </div>
-            ))}
-            {bonusRekebots > 0 && (
+            {newlyCompleted.map((m) => {
+              const loc = localizeMission(m, language);
+              return (
+                <div key={m.id} className="flex items-center justify-between text-xs text-[#dcfce7]">
+                  <span>{loc.title}</span>
+                  <span className="font-bold text-[#4ade80]">{t.completed}</span>
+                </div>
+              );
+            })}
+            {(bonusRekebots > 0 || bonusAgelgels > 0) && (
               <div
                 data-testid="results-set-reward"
                 className="mt-2 pt-2 border-t border-[#4ade80]/30 flex items-center justify-between gap-2 text-xs font-bold text-[#fde047]"
@@ -729,7 +736,13 @@ export function GameOverModal({
                   <RekebotSvgIcon className="w-4 h-4 shrink-0 drop-shadow-[0_0_5px_rgba(251,191,36,0.7)]" />
                   {t.setComplete}
                 </span>
-                <span className="tabular-nums">+{bonusRekebots} {t.rekebots} · +1x {t.multiplier}</span>
+                <span className="tabular-nums text-right">
+                  {bonusRekebots > 0 ? `+${bonusRekebots} ${t.rekebots}` : ''}
+                  {bonusAgelgels > 0
+                    ? `${bonusRekebots > 0 ? ' · ' : ''}+${bonusAgelgels} ${t.missionRewardAgelgel}`
+                    : ''}
+                  {` · +1x ${t.multiplier}`}
+                </span>
               </div>
             )}
           </div>
@@ -871,13 +884,14 @@ interface MissionsModalProps {
 }
 
 export function MissionsModal({ profile, onClose }: MissionsModalProps) {
-  const { t, languageMeta } = useLanguage();
+  const { t, language, languageMeta } = useLanguage();
   const isRtl = languageMeta.dir === 'rtl';
   const [view, setView] = useState<'active' | 'completed'>('active');
   const mult = getMultiplierForCompletedMissions(profile.completedMissionIds);
   const completedCount = profile.completedMissionIds.length;
   const completedSetsCount = Math.floor(completedCount / MISSION_BATCH_SIZE);
   const activeSet = getActiveMissionSet(profile.completedMissionIds);
+  const activeTheme = localizeSetTheme(activeSet.themeKey, activeSet.district, language);
   const completedGroups = getCompletedMissionsGrouped(profile.completedMissionIds);
 
   return (
@@ -898,12 +912,14 @@ export function MissionsModal({ profile, onClose }: MissionsModalProps) {
         {view === 'active' ? (
           <>
             <div className="flex items-center justify-between mb-3 shrink-0">
-              <div className="flex items-center gap-2">
-                <Award className="w-6 h-6 text-[#facc15]" />
-                <div>
-                  <h2 className="font-laser uppercase text-2xl text-[#fde047] leading-tight">{t.missionsTitle}</h2>
-                  <p data-testid="missions-subtitle" className="text-xs text-[#fde68a]/80">
-                    {t.multiplierLevel}: <strong className="text-[#4ade80]">x{mult}</strong>
+              <div className="flex items-center gap-2 min-w-0">
+                <Award className="w-6 h-6 text-[#facc15] shrink-0" />
+                <div className="min-w-0">
+                  <h2 className="font-laser uppercase text-2xl text-[#fde047] leading-tight truncate">{t.missionsTitle}</h2>
+                  <p data-testid="missions-subtitle" className="text-xs text-[#fde68a]/80 truncate">
+                    <span>{t.setLabel} {activeSet.setNumber}</span>
+                    {activeTheme ? <span className="text-[#fcd34d]"> · {activeTheme}</span> : null}
+                    <span> · {t.multiplierLevel}: <strong className="text-[#4ade80]">x{mult}</strong></span>
                   </p>
                 </div>
               </div>
@@ -911,7 +927,7 @@ export function MissionsModal({ profile, onClose }: MissionsModalProps) {
                 type="button"
                 aria-label={t.close}
                 onClick={onClose}
-                className="w-9 h-9 rounded-xl bg-[#1a0d05] border border-[#78350f] flex items-center justify-center text-[#fde68a] hover:text-[#fff8eb] hover:border-[#f59e0b] cursor-pointer transition-colors"
+                className="w-9 h-9 rounded-xl bg-[#1a0d05] border border-[#78350f] flex items-center justify-center text-[#fde68a] hover:text-[#fff8eb] hover:border-[#f59e0b] cursor-pointer transition-colors shrink-0"
               >
                 <X className="w-4 h-4" />
               </button>
@@ -934,13 +950,27 @@ export function MissionsModal({ profile, onClose }: MissionsModalProps) {
                   </p>
                 </div>
               </div>
+              <div className="shrink-0 text-right tabular-nums text-xs font-extrabold text-[#fde047] flex flex-col items-end">
+                <span className="inline-flex items-center gap-1">
+                  +{activeSet.reward.rekebots} {t.rekebots} · +1x
+                </span>
+                {activeSet.reward.agelgels > 0 && (
+                  <span className="inline-flex items-center gap-1 text-[11px] font-bold text-[#fbbf24]">
+                    <AgelgelSvgIcon className="w-3.5 h-3.5 shrink-0" />
+                    +{activeSet.reward.agelgels} {t.missionRewardAgelgel}
+                  </span>
+                )}
+              </div>
             </div>
 
             <div data-testid="missions-list" className="overflow-y-auto space-y-2.5 pr-1 flex-1">
               {activeSet.missions.map((m) => {
                 const done = profile.completedMissionIds.includes(m.id);
-                const val = done ? m.target : profile.missionStats[m.statKey];
+                const val = done ? m.target : getMissionStatValue(profile.missionStats, m.statKey);
                 const pct = Math.min(100, Math.round((val / m.target) * 100));
+                const loc = localizeMission(m, language);
+                const scopeLabel =
+                  m.scope === 'single_run' ? t.missionScopeSingleRun : t.missionScopeCumulative;
                 return (
                   <div
                     key={m.id}
@@ -950,19 +980,21 @@ export function MissionsModal({ profile, onClose }: MissionsModalProps) {
                     }`}
                   >
                     <div className="flex items-center justify-between gap-2 mb-1">
-                      <div className="font-bold text-sm text-[#fff8eb] flex items-center gap-1.5">
-                        {done && <CheckCircle2 className="w-4 h-4 text-[#4ade80]" />}
-                        {m.title}
+                      <div className="font-bold text-sm text-[#fff8eb] flex items-center gap-1.5 min-w-0">
+                        {done && <CheckCircle2 className="w-4 h-4 text-[#4ade80] shrink-0" />}
+                        <span className="truncate">{loc.title}</span>
                       </div>
                       <div
-                        className={`text-xs font-bold tabular-nums ${
+                        className={`text-[11px] font-bold tabular-nums shrink-0 ${
                           done ? 'text-[#4ade80]' : 'text-[#fde68a]/70'
                         }`}
                       >
-                        {done ? t.completed : `${pct}%`}
+                        <span className="text-[#fcd34d]/80 font-semibold">{scopeLabel}</span>
+                        {' · '}
+                        <span>{done ? t.completed : `${pct}%`}</span>
                       </div>
                     </div>
-                    <p className="text-xs text-[#fde68a]/75 mb-2">{m.description}</p>
+                    <p className="text-xs text-[#fde68a]/75 mb-2">{loc.description}</p>
                     <div className="flex items-center gap-2">
                       <div className="flex-1 h-2 rounded-full bg-[#0f0703] overflow-hidden">
                         <div
@@ -1067,66 +1099,84 @@ export function MissionsModal({ profile, onClose }: MissionsModalProps) {
               </div>
             ) : (
               <div data-testid="completed-missions-list" className="overflow-y-auto space-y-3.5 pr-1 flex-1">
-                {completedGroups.map((group) => (
-                  <div
-                    key={`set-${group.setNumber}`}
-                    data-testid={`completed-set-group-${group.setNumber}`}
-                    className="rounded-2xl bg-[#1a0d05] border border-[#78350f]/80 p-3"
-                  >
-                    <div className="flex items-center justify-between gap-2 pb-2 mb-2.5 border-b border-[#78350f]/60">
-                      <div className="flex items-center gap-2">
-                        <span className="w-6 h-6 rounded-lg bg-[#261409] border border-[#f59e0b]/50 flex items-center justify-center text-xs font-laser text-[#fde047]">
-                          {group.setNumber}
-                        </span>
-                        <span className="font-bold text-sm text-[#fde047]">
-                          {formatText(
-                            group.isFullyCompleted ? t.setCompletedBadge : t.setInProgressBadge,
-                            { number: group.setNumber },
-                          )}
-                        </span>
-                      </div>
-                      <div className="flex items-center gap-2 text-xs font-bold tabular-nums">
-                        <span className={group.isFullyCompleted ? 'text-[#4ade80]' : 'text-[#fde68a]/80'}>
-                          {group.completedCount}/{group.totalCount}
-                        </span>
-                        {group.isFullyCompleted && (
-                          <span className="inline-flex items-center gap-1 text-[11px] text-[#fbbf24] bg-[#261409] border border-[#f59e0b]/40 rounded-full px-2 py-0.5">
-                            <RekebotSvgIcon className="w-3 h-3" /> +3
+                {completedGroups.map((group) => {
+                  const groupTheme = localizeSetTheme(group.themeKey, group.district, language);
+                  return (
+                    <div
+                      key={`set-${group.setNumber}`}
+                      data-testid={`completed-set-group-${group.setNumber}`}
+                      className="rounded-2xl bg-[#1a0d05] border border-[#78350f]/80 p-3"
+                    >
+                      <div className="flex items-center justify-between gap-2 pb-2 mb-2.5 border-b border-[#78350f]/60">
+                        <div className="flex items-center gap-2 min-w-0">
+                          <span className="w-6 h-6 rounded-lg bg-[#261409] border border-[#f59e0b]/50 flex items-center justify-center text-xs font-laser text-[#fde047] shrink-0">
+                            {group.setNumber}
                           </span>
-                        )}
-                      </div>
-                    </div>
-
-                    <div className="space-y-2">
-                      {group.missions.map((m) => (
-                        <div
-                          key={m.id}
-                          data-testid={`completed-mission-card-${m.id}`}
-                          className="rounded-xl p-2.5 border bg-[#14532d]/40 border-[#4ade80]/60"
-                        >
-                          <div className="flex items-center justify-between gap-2 mb-1">
-                            <div className="font-bold text-xs sm:text-sm text-[#fff8eb] flex items-center gap-1.5">
-                              <CheckCircle2 className="w-3.5 h-3.5 text-[#4ade80] shrink-0" />
-                              <span>{m.title}</span>
+                          <div className="min-w-0">
+                            <div className="font-bold text-sm text-[#fde047] truncate">
+                              {formatText(
+                                group.isFullyCompleted ? t.setCompletedBadge : t.setInProgressBadge,
+                                { number: group.setNumber },
+                              )}
                             </div>
-                            <span className="text-[11px] font-bold text-[#4ade80] tabular-nums">
-                              {t.completedLabel}
-                            </span>
-                          </div>
-                          <p className="text-[11px] text-[#fde68a]/75 mb-1.5">{m.description}</p>
-                          <div className="flex items-center gap-2">
-                            <div className="flex-1 h-1.5 rounded-full bg-[#0f0703] overflow-hidden">
-                              <div className="h-full bg-[#4ade80] w-full" />
-                            </div>
-                            <span className="text-[10px] font-bold tabular-nums text-[#fef3c7]">
-                              {m.target}/{m.target}
-                            </span>
+                            {groupTheme ? (
+                              <div className="text-[10px] text-[#fde68a]/65 truncate">{groupTheme}</div>
+                            ) : null}
                           </div>
                         </div>
-                      ))}
+                        <div className="flex items-center gap-2 text-xs font-bold tabular-nums shrink-0">
+                          <span className={group.isFullyCompleted ? 'text-[#4ade80]' : 'text-[#fde68a]/80'}>
+                            {group.completedCount}/{group.totalCount}
+                          </span>
+                          {group.isFullyCompleted && (
+                            <span className="inline-flex items-center gap-1.5 text-[11px] text-[#fbbf24]">
+                              <span className="inline-flex items-center gap-0.5">
+                                <RekebotSvgIcon className="w-3 h-3" /> +{group.reward.rekebots}
+                              </span>
+                              {group.reward.agelgels > 0 && (
+                                <span className="inline-flex items-center gap-0.5">
+                                  <AgelgelSvgIcon className="w-3 h-3" /> +{group.reward.agelgels}
+                                </span>
+                              )}
+                            </span>
+                          )}
+                        </div>
+                      </div>
+
+                      <div className="space-y-2">
+                        {group.missions.map((m) => {
+                          const loc = localizeMission(m, language);
+                          return (
+                            <div
+                              key={m.id}
+                              data-testid={`completed-mission-card-${m.id}`}
+                              className="rounded-xl p-2.5 border bg-[#14532d]/40 border-[#4ade80]/60"
+                            >
+                              <div className="flex items-center justify-between gap-2 mb-1">
+                                <div className="font-bold text-xs sm:text-sm text-[#fff8eb] flex items-center gap-1.5 min-w-0">
+                                  <CheckCircle2 className="w-3.5 h-3.5 text-[#4ade80] shrink-0" />
+                                  <span className="truncate">{loc.title}</span>
+                                </div>
+                                <span className="text-[11px] font-bold text-[#4ade80] tabular-nums shrink-0">
+                                  {t.completedLabel}
+                                </span>
+                              </div>
+                              <p className="text-[11px] text-[#fde68a]/75 mb-1.5">{loc.description}</p>
+                              <div className="flex items-center gap-2">
+                                <div className="flex-1 h-1.5 rounded-full bg-[#0f0703] overflow-hidden">
+                                  <div className="h-full bg-[#4ade80] w-full" />
+                                </div>
+                                <span className="text-[10px] font-bold tabular-nums text-[#fef3c7]">
+                                  {m.target}/{m.target}
+                                </span>
+                              </div>
+                            </div>
+                          );
+                        })}
+                      </div>
                     </div>
-                  </div>
-                ))}
+                  );
+                })}
               </div>
             )}
 

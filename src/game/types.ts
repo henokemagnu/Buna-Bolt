@@ -161,6 +161,13 @@ export interface RunStats {
   score: number; // (distance * multiplierLevel) + (coinsCollected * 1) + (rekebotsCollected * 3) + powerUpScoreBonus (+5/s per active power-up)
   jumpsCount: number;
   slidesCount: number;
+  laneChangesCount?: number;
+  closeDodgesCount?: number;
+  acrobaticCombosCount?: number;
+  jebenaBoostsCollected?: number;
+  noReviveDistance?: number;
+  cleanNoHitSiniStreak?: number;
+  cleanNoHitDistance?: number;
   speed: number;
   activePowerUp: ActivePowerUpState;
   activePowerUps?: ActivePowerUpSlot[];
@@ -187,7 +194,25 @@ export interface MissionStats {
   totalSlides: number;
   totalJumps: number;
   bestRunScore: number;
+  totalLaneChanges?: number;
+  totalCloseDodges?: number;
+  totalAcrobaticCombos?: number;
+  totalAgelgels?: number;
+  totalJebenaBoosts?: number;
+  totalMilestonesCleared?: number;
+  bestRunDistance?: number;
+  bestRunSini?: number;
+  bestRunRekebots?: number;
+  bestRunJebenaBoosts?: number;
+  bestRunAgelgels?: number;
+  bestRunCloseDodges?: number;
+  bestRunAcrobaticCombos?: number;
+  bestNoReviveDistance?: number;
+  bestCleanSiniStreak?: number;
+  bestCleanDistance?: number;
 }
+
+export type MissionScope = 'cumulative' | 'single_run';
 
 export interface MissionDefinition {
   id: string;
@@ -195,6 +220,12 @@ export interface MissionDefinition {
   description: string;
   statKey: keyof MissionStats;
   target: number;
+  scope: MissionScope;
+  setNumber?: number;
+  setThemeKey?: string;
+  titleKey?: string;
+  descriptionKey?: string;
+  descriptionParams?: Record<string, string | number>;
 }
 
 export type SurpriseBoxRarity = 'common' | 'uncommon' | 'rare' | 'epic' | 'legendary';

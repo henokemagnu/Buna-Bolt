@@ -1,7 +1,12 @@
 import crypto from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
-import { isValidMissionId } from '../src/game/missions.ts';
+import {
+  createEmptyMissionStats,
+  mergeMissionStats,
+  sanitizeMissionIds,
+  sanitizeMissionStats,
+} from '../src/game/missions.ts';
 import {
   calculateFinalScore,
   clampUpgradeTier,
@@ -262,15 +267,7 @@ export function createServerDefaultProfile(uid: string, displayName: string): Pl
     },
     upgrades: { ...DEFAULT_PLAYER_UPGRADES },
     freeSurpriseBoxes: 0,
-    missionStats: {
-      totalDistance: 0,
-      totalSini: 0,
-      totalRekebots: 0,
-      totalPowerups: 0,
-      totalSlides: 0,
-      totalJumps: 0,
-      bestRunScore: 0,
-    },
+    missionStats: createEmptyMissionStats(),
   };
 }
 
@@ -293,11 +290,8 @@ export function sanitizeServerProfile(
     : 'abebe';
 
   const missionsRaw = Array.isArray(input.completedMissionIds) ? input.completedMissionIds : [];
-  const completedMissionIds = Array.from(
-    new Set(missionsRaw.filter((id): id is string => typeof id === 'string' && isValidMissionId(id))),
-  ).slice(0, 5000);
+  const completedMissionIds = sanitizeMissionIds(missionsRaw).slice(0, 5000);
 
-  const ms = input.missionStats && typeof input.missionStats === 'object' ? input.missionStats : base.missionStats;
   const unlockedOutfits = sanitizeUnlockedOutfits(input.unlockedOutfits);
   const equippedOutfits = sanitizeEquippedOutfits(input.equippedOutfits, unlockedOutfits);
 
@@ -325,15 +319,7 @@ export function sanitizeServerProfile(
       powerUpAbundanceTier: clampUpgradeTier(input.upgrades?.powerUpAbundanceTier),
     },
     freeSurpriseBoxes: toInt(input.freeSurpriseBoxes, 0),
-    missionStats: {
-      totalDistance: toInt(ms.totalDistance, 0),
-      totalSini: toInt(ms.totalSini, 0),
-      totalRekebots: toInt(ms.totalRekebots, 0),
-      totalPowerups: toInt(ms.totalPowerups, 0),
-      totalSlides: toInt(ms.totalSlides, 0),
-      totalJumps: toInt(ms.totalJumps, 0),
-      bestRunScore: toInt(ms.bestRunScore, 0),
-    },
+    missionStats: sanitizeMissionStats(input.missionStats),
     updatedAtMs:
       typeof input.updatedAtMs === 'number' && Number.isFinite(input.updatedAtMs)
         ? Math.max(0, Math.floor(input.updatedAtMs))
@@ -1512,12 +1498,10 @@ export function saveServerProfile(
     mergedUnlockedOutfits,
   );
 
-  const mergedCompletedMissions = Array.from(
-    new Set([...(prevProfile?.completedMissionIds ?? []), ...sanitizedIncoming.completedMissionIds]),
-  ).filter((id): id is string => typeof id === 'string' && isValidMissionId(id)).slice(0, 5000);
-
-  const prevMs = prevProfile?.missionStats;
-  const incomingMs = sanitizedIncoming.missionStats;
+  const mergedCompletedMissions = sanitizeMissionIds([
+    ...(prevProfile?.completedMissionIds ?? []),
+    ...sanitizedIncoming.completedMissionIds,
+  ]).slice(0, 5000);
 
   const clean: PlayerProfile = {
     ...sanitizedIncoming,
@@ -1551,15 +1535,7 @@ export function saveServerProfile(
         Math.max(prevProfile?.upgrades?.powerUpAbundanceTier ?? 0, sanitizedIncoming.upgrades?.powerUpAbundanceTier ?? 0),
       ),
     },
-    missionStats: {
-      totalDistance: Math.max(prevMs?.totalDistance ?? 0, incomingMs?.totalDistance ?? 0),
-      totalSini: Math.max(prevMs?.totalSini ?? 0, incomingMs?.totalSini ?? 0),
-      totalRekebots: Math.max(prevMs?.totalRekebots ?? 0, incomingMs?.totalRekebots ?? 0),
-      totalPowerups: Math.max(prevMs?.totalPowerups ?? 0, incomingMs?.totalPowerups ?? 0),
-      totalSlides: Math.max(prevMs?.totalSlides ?? 0, incomingMs?.totalSlides ?? 0),
-      totalJumps: Math.max(prevMs?.totalJumps ?? 0, incomingMs?.totalJumps ?? 0),
-      bestRunScore: Math.max(prevMs?.bestRunScore ?? 0, incomingMs?.bestRunScore ?? 0),
-    },
+    missionStats: mergeMissionStats(prevProfile?.missionStats, sanitizedIncoming.missionStats),
     updatedAtMs: Math.max(prevProfile?.updatedAtMs ?? 0, incomingUpdatedAtMs, nowMs),
     resetAtMs: Math.max(serverResetAtMs, incomingResetAtMs) || undefined,
   };
