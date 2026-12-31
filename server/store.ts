@@ -334,6 +334,14 @@ export function sanitizeServerProfile(
       totalJumps: toInt(ms.totalJumps, 0),
       bestRunScore: toInt(ms.bestRunScore, 0),
     },
+    updatedAtMs:
+      typeof input.updatedAtMs === 'number' && Number.isFinite(input.updatedAtMs)
+        ? Math.max(0, Math.floor(input.updatedAtMs))
+        : undefined,
+    resetAtMs:
+      typeof input.resetAtMs === 'number' && Number.isFinite(input.resetAtMs)
+        ? Math.max(0, Math.floor(input.resetAtMs))
+        : undefined,
   };
 }
 
@@ -1474,11 +1482,86 @@ export function saveServerProfile(
   const prevLeaderboard = hadLeaderboard ? store.leaderboard[uid] : undefined;
 
   const sanitizedIncoming = sanitizeServerProfile(uid, displayNameFallback, incoming);
-  // Preserve highest achieved score & distance so stale client saves can never downgrade a high score.
+
+  // Reset timestamp guard: if the server profile was reset after this incoming profile was created/updated,
+  // reject the stale incoming payload so an old device cache can never resurrect wiped scores, coins, or outfits.
+  const serverResetAtMs = prevProfile?.resetAtMs ?? 0;
+  const incomingResetAtMs = sanitizedIncoming.resetAtMs ?? 0;
+  const incomingUpdatedAtMs = sanitizedIncoming.updatedAtMs ?? 0;
+
+  if (serverResetAtMs > 0 && incomingResetAtMs < serverResetAtMs && incomingUpdatedAtMs <= serverResetAtMs) {
+    return prevProfile!;
+  }
+
+  // Cross-device monotonic merge: union unlocks, take max of stats/currencies/upgrades, preserve recent outfit choices
+  const mergedRunners = Array.from(
+    new Set([...(prevProfile?.unlockedRunners ?? ['abebe']), ...sanitizedIncoming.unlockedRunners]),
+  ).filter((r): r is RunnerId => VALID_RUNNERS.includes(r as RunnerId));
+  if (!mergedRunners.includes('abebe')) mergedRunners.unshift('abebe');
+
+  const prevUnlockedOutfits = prevProfile?.unlockedOutfits ?? createDefaultUnlockedOutfits();
+  const incomingUnlockedOutfits = sanitizedIncoming.unlockedOutfits ?? createDefaultUnlockedOutfits();
+  const mergedUnlockedOutfits = sanitizeUnlockedOutfits({
+    abebe: Array.from(new Set([...prevUnlockedOutfits.abebe, ...incomingUnlockedOutfits.abebe])),
+    selam: Array.from(new Set([...prevUnlockedOutfits.selam, ...incomingUnlockedOutfits.selam])),
+    dawit: Array.from(new Set([...prevUnlockedOutfits.dawit, ...incomingUnlockedOutfits.dawit])),
+  });
+
+  const mergedEquippedOutfits = sanitizeEquippedOutfits(
+    sanitizedIncoming.equippedOutfits ?? prevProfile?.equippedOutfits,
+    mergedUnlockedOutfits,
+  );
+
+  const mergedCompletedMissions = Array.from(
+    new Set([...(prevProfile?.completedMissionIds ?? []), ...sanitizedIncoming.completedMissionIds]),
+  ).filter((id): id is string => typeof id === 'string' && isValidMissionId(id)).slice(0, 5000);
+
+  const prevMs = prevProfile?.missionStats;
+  const incomingMs = sanitizedIncoming.missionStats;
+
   const clean: PlayerProfile = {
     ...sanitizedIncoming,
+    displayName: sanitizeDisplayName(sanitizedIncoming.displayName || prevProfile?.displayName || displayNameFallback, 40),
+    totalSini: Math.max(prevProfile?.totalSini ?? 0, sanitizedIncoming.totalSini),
+    totalRekebots: Math.max(prevProfile?.totalRekebots ?? 0, sanitizedIncoming.totalRekebots),
     bestScore: Math.max(prevProfile?.bestScore ?? 0, sanitizedIncoming.bestScore),
     bestDistance: Math.max(prevProfile?.bestDistance ?? 0, sanitizedIncoming.bestDistance),
+    runsCompleted: Math.max(prevProfile?.runsCompleted ?? 0, sanitizedIncoming.runsCompleted),
+    freeSurpriseBoxes: Math.max(prevProfile?.freeSurpriseBoxes ?? 0, sanitizedIncoming.freeSurpriseBoxes ?? 0),
+    selectedRunner: mergedRunners.includes(sanitizedIncoming.selectedRunner)
+      ? sanitizedIncoming.selectedRunner
+      : prevProfile?.selectedRunner ?? 'abebe',
+    unlockedRunners: mergedRunners.slice(0, 10),
+    unlockedOutfits: mergedUnlockedOutfits,
+    equippedOutfits: mergedEquippedOutfits,
+    completedMissionIds: mergedCompletedMissions,
+    powerUpLevels: {
+      buna_magnet: Math.max(prevProfile?.powerUpLevels?.buna_magnet ?? 0, sanitizedIncoming.powerUpLevels?.buna_magnet ?? 0),
+      jebena_boost: Math.max(prevProfile?.powerUpLevels?.jebena_boost ?? 0, sanitizedIncoming.powerUpLevels?.jebena_boost ?? 0),
+      teff_shield: Math.max(prevProfile?.powerUpLevels?.teff_shield ?? 0, sanitizedIncoming.powerUpLevels?.teff_shield ?? 0),
+    },
+    upgrades: {
+      multiplierSiniTier: clampUpgradeTier(
+        Math.max(prevProfile?.upgrades?.multiplierSiniTier ?? 0, sanitizedIncoming.upgrades?.multiplierSiniTier ?? 0),
+      ),
+      surpriseBoxCadenceTier: clampUpgradeTier(
+        Math.max(prevProfile?.upgrades?.surpriseBoxCadenceTier ?? 0, sanitizedIncoming.upgrades?.surpriseBoxCadenceTier ?? 0),
+      ),
+      powerUpAbundanceTier: clampUpgradeTier(
+        Math.max(prevProfile?.upgrades?.powerUpAbundanceTier ?? 0, sanitizedIncoming.upgrades?.powerUpAbundanceTier ?? 0),
+      ),
+    },
+    missionStats: {
+      totalDistance: Math.max(prevMs?.totalDistance ?? 0, incomingMs?.totalDistance ?? 0),
+      totalSini: Math.max(prevMs?.totalSini ?? 0, incomingMs?.totalSini ?? 0),
+      totalRekebots: Math.max(prevMs?.totalRekebots ?? 0, incomingMs?.totalRekebots ?? 0),
+      totalPowerups: Math.max(prevMs?.totalPowerups ?? 0, incomingMs?.totalPowerups ?? 0),
+      totalSlides: Math.max(prevMs?.totalSlides ?? 0, incomingMs?.totalSlides ?? 0),
+      totalJumps: Math.max(prevMs?.totalJumps ?? 0, incomingMs?.totalJumps ?? 0),
+      bestRunScore: Math.max(prevMs?.bestRunScore ?? 0, incomingMs?.bestRunScore ?? 0),
+    },
+    updatedAtMs: Math.max(prevProfile?.updatedAtMs ?? 0, incomingUpdatedAtMs, nowMs),
+    resetAtMs: Math.max(serverResetAtMs, incomingResetAtMs) || undefined,
   };
 
   store.profiles[uid] = clean;
@@ -1502,7 +1585,11 @@ export function saveServerProfile(
   return clean;
 }
 
-export function resetServerProfileAndScore(uid: string, displayName: string): PlayerProfile {
+export function resetServerProfileAndScore(
+  uid: string,
+  displayName: string,
+  nowMs: number = Date.now(),
+): PlayerProfile {
   const store = getStore();
   const hadProfile = Object.prototype.hasOwnProperty.call(store.profiles, uid);
   const prevProfile = store.profiles[uid];
@@ -1511,6 +1598,8 @@ export function resetServerProfileAndScore(uid: string, displayName: string): Pl
 
   // Reset only gameplay progress & leaderboard entry; preserve store.users identity untouched.
   const fresh = createServerDefaultProfile(uid, displayName);
+  fresh.resetAtMs = nowMs;
+  fresh.updatedAtMs = nowMs;
   store.profiles[uid] = fresh;
   delete store.leaderboard[uid];
 

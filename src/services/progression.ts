@@ -57,6 +57,29 @@ const LEADERBOARD_CACHE_KEY = 'buna_bolt_leaderboard_cache_v1';
 const MAX_QUEUED_RUNS = 25;
 const VALID_RUNNERS: RunnerId[] = ['abebe', 'selam', 'dawit'];
 
+export function extractCleanTelegramId(uidOrTgId?: string | null): string | null {
+  if (!uidOrTgId) return null;
+  const str = String(uidOrTgId).trim();
+  if (str.startsWith('tg_')) return str.slice(3);
+  if (/^\d+$/.test(str)) return str;
+  return str;
+}
+
+export function getPerUserCacheKey(tgUserId?: string | null): string {
+  const clean = extractCleanTelegramId(tgUserId);
+  return clean ? `bunabolt_cache_${clean}` : 'bunabolt_cache_guest';
+}
+
+export function getPerUserPendingProfileKey(tgUserId?: string | null): string {
+  const clean = extractCleanTelegramId(tgUserId);
+  return clean ? `bunabolt_pending_profile_${clean}` : 'bunabolt_pending_profile_guest';
+}
+
+export function getPerUserPendingRunsKey(tgUserId?: string | null): string {
+  const clean = extractCleanTelegramId(tgUserId);
+  return clean ? `bunabolt_pending_runs_${clean}` : 'bunabolt_pending_runs_guest';
+}
+
 export interface PendingLeaderboardRun {
   runId?: string;
   uid: string;
@@ -222,44 +245,100 @@ export function sanitizeProfilePayload(profile: PlayerProfile): PlayerProfile {
     powerUpLevels,
     upgrades,
     freeSurpriseBoxes: Math.max(0, Math.floor(profile.freeSurpriseBoxes ?? 0)),
+    updatedAtMs:
+      typeof profile.updatedAtMs === 'number' && Number.isFinite(profile.updatedAtMs)
+        ? Math.max(0, Math.floor(profile.updatedAtMs))
+        : undefined,
+    resetAtMs:
+      typeof profile.resetAtMs === 'number' && Number.isFinite(profile.resetAtMs)
+        ? Math.max(0, Math.floor(profile.resetAtMs))
+        : undefined,
   };
 }
 
-export function loadLocalProfile(): PlayerProfile {
-  try {
-    const raw = localStorage.getItem(LOCAL_PROFILE_KEY);
-    if (!raw) return createDefaultProfile();
-    const parsed = JSON.parse(raw) as Partial<PlayerProfile>;
-    const defaults = createDefaultProfile();
-    return sanitizeProfilePayload({
-      ...defaults,
-      ...parsed,
-      missionStats: {
-        ...defaults.missionStats,
-        ...(parsed.missionStats || {}),
-      },
-      upgrades: {
-        ...DEFAULT_PLAYER_UPGRADES,
-        ...(parsed.upgrades || {}),
-      },
-    });
-  } catch {
-    return createDefaultProfile();
+export function loadLocalProfile(tgUserId?: string | null): PlayerProfile {
+  const cleanTargetId = extractCleanTelegramId(tgUserId);
+  const key = getPerUserCacheKey(tgUserId);
+  let raw = safeReadJson<Partial<PlayerProfile>>(key);
+
+  // Backwards compatibility migration: only migrate legacy global key if it belongs to the same user or guest
+  if (!raw) {
+    const legacy = safeReadJson<Partial<PlayerProfile>>(LOCAL_PROFILE_KEY);
+    if (legacy) {
+      const legacyCleanId = extractCleanTelegramId(legacy.uid);
+      const matchesTarget =
+        !cleanTargetId ||
+        !legacy.uid ||
+        legacy.uid === 'local_runner' ||
+        (legacyCleanId !== null && legacyCleanId === cleanTargetId);
+      if (matchesTarget) {
+        raw = legacy;
+        if (cleanTargetId) {
+          safeWriteJson(key, legacy);
+        }
+      }
+    }
   }
+
+  const defaultUid = cleanTargetId ? `tg_${cleanTargetId}` : 'local_runner';
+  if (!raw) return createDefaultProfile(defaultUid);
+  const defaults = createDefaultProfile(defaultUid);
+  return sanitizeProfilePayload({
+    ...defaults,
+    ...raw,
+    missionStats: {
+      ...defaults.missionStats,
+      ...(raw.missionStats || {}),
+    },
+    upgrades: {
+      ...DEFAULT_PLAYER_UPGRADES,
+      ...(raw.upgrades || {}),
+    },
+  });
 }
 
-export function saveLocalProfile(profile: PlayerProfile): PlayerProfile {
+export function saveLocalProfile(profile: PlayerProfile, tgUserId?: string | null): PlayerProfile {
   const clean = sanitizeProfilePayload(profile);
-  try {
-    localStorage.setItem(LOCAL_PROFILE_KEY, JSON.stringify(clean));
-  } catch {
-    // Ignore storage quota errors
+  const targetId = tgUserId || (clean.uid && clean.uid.startsWith('tg_') ? clean.uid : null);
+  const key = getPerUserCacheKey(targetId);
+  safeWriteJson(key, clean);
+  // Only mirror guest/local profile to legacy key so signed-in account caches never bleed across users
+  if (!targetId) {
+    safeWriteJson(LOCAL_PROFILE_KEY, clean);
   }
   return clean;
 }
 
-export function getPendingProfileSync(): PlayerProfile | null {
-  const raw = safeReadJson<PlayerProfile>(PENDING_PROFILE_SYNC_KEY);
+export function getPendingProfileSync(tgUserId?: string | null): PlayerProfile | null {
+  if (tgUserId) {
+    const key = getPerUserPendingProfileKey(tgUserId);
+    let raw = safeReadJson<PlayerProfile>(key);
+    if (!raw) {
+      const legacy = safeReadJson<PlayerProfile>(PENDING_PROFILE_SYNC_KEY);
+      if (legacy && extractCleanTelegramId(legacy.uid) === extractCleanTelegramId(tgUserId)) {
+        raw = legacy;
+      }
+    }
+    if (!raw || !raw.uid || !raw.uid.startsWith('tg_')) return null;
+    return sanitizeProfilePayload(raw);
+  }
+
+  let raw = safeReadJson<PlayerProfile>(PENDING_PROFILE_SYNC_KEY);
+  if (!raw) {
+    const store = getStorage();
+    if (store) {
+      for (let i = 0; i < store.length; i += 1) {
+        const k = store.key(i);
+        if (k && k.startsWith('bunabolt_pending_profile_')) {
+          const candidate = safeReadJson<PlayerProfile>(k);
+          if (candidate && candidate.uid && candidate.uid.startsWith('tg_')) {
+            raw = candidate;
+            break;
+          }
+        }
+      }
+    }
+  }
   if (!raw || !raw.uid || !raw.uid.startsWith('tg_')) return null;
   return sanitizeProfilePayload(raw);
 }
@@ -267,23 +346,74 @@ export function getPendingProfileSync(): PlayerProfile | null {
 export function queuePendingProfileSync(profile: PlayerProfile): void {
   const clean = sanitizeProfilePayload(profile);
   if (!clean.uid.startsWith('tg_')) return;
-  safeWriteJson(PENDING_PROFILE_SYNC_KEY, clean);
+  const key = getPerUserPendingProfileKey(clean.uid);
+  safeWriteJson(key, clean);
 }
 
-export function getQueuedPendingRuns(): PendingLeaderboardRun[] {
-  const raw = safeReadJson<PendingLeaderboardRun[]>(PENDING_RUNS_SYNC_KEY);
-  return Array.isArray(raw) ? raw : [];
+export function clearPendingProfileSync(tgUserId?: string | null): void {
+  const key = getPerUserPendingProfileKey(tgUserId);
+  safeRemoveKey(key);
+  if (!tgUserId) {
+    safeRemoveKey(PENDING_PROFILE_SYNC_KEY);
+  }
+}
+
+export function getQueuedPendingRuns(tgUserId?: string | null): PendingLeaderboardRun[] {
+  if (tgUserId) {
+    const key = getPerUserPendingRunsKey(tgUserId);
+    const raw = safeReadJson<PendingLeaderboardRun[]>(key);
+    if (Array.isArray(raw)) return raw;
+    const legacy = safeReadJson<PendingLeaderboardRun[]>(PENDING_RUNS_SYNC_KEY);
+    if (Array.isArray(legacy)) {
+      const targetClean = extractCleanTelegramId(tgUserId);
+      return legacy.filter((entry) => extractCleanTelegramId(entry.uid) === targetClean);
+    }
+    return [];
+  }
+
+  const legacy = safeReadJson<PendingLeaderboardRun[]>(PENDING_RUNS_SYNC_KEY);
+  if (Array.isArray(legacy) && legacy.length > 0) return legacy;
+
+  const store = getStorage();
+  if (!store) return [];
+  const all: PendingLeaderboardRun[] = [];
+  for (let i = 0; i < store.length; i += 1) {
+    const k = store.key(i);
+    if (k && k.startsWith('bunabolt_pending_runs_')) {
+      const items = safeReadJson<PendingLeaderboardRun[]>(k);
+      if (Array.isArray(items)) {
+        all.push(...items);
+      }
+    }
+  }
+  return all;
 }
 
 export function queuePendingRunSubmission(item: PendingLeaderboardRun): void {
   if (!item.uid.startsWith('tg_')) return;
-  const current = getQueuedPendingRuns();
+  const key = getPerUserPendingRunsKey(item.uid);
+  const current = getQueuedPendingRuns(item.uid);
   if (item.runId && current.some((entry) => entry.uid === item.uid && entry.runId === item.runId)) {
     return;
   }
   current.push(item);
   const trimmed = current.length > MAX_QUEUED_RUNS ? current.slice(-MAX_QUEUED_RUNS) : current;
-  safeWriteJson(PENDING_RUNS_SYNC_KEY, trimmed);
+  safeWriteJson(key, trimmed);
+}
+
+export function clearQueuedPendingRuns(tgUserId?: string | null): void {
+  const key = getPerUserPendingRunsKey(tgUserId);
+  safeRemoveKey(key);
+  if (!tgUserId) {
+    safeRemoveKey(PENDING_RUNS_SYNC_KEY);
+  }
+}
+
+export function hasPendingSyncForUser(tgUserId?: string | null): boolean {
+  if (!tgUserId) return false;
+  const profilePending = getPendingProfileSync(tgUserId);
+  const runsPending = getQueuedPendingRuns(tgUserId);
+  return Boolean(profilePending || runsPending.length > 0);
 }
 
 interface CachedLeaderboardPayload {
@@ -328,6 +458,171 @@ export function saveCachedLeaderboard(
   safeWriteJson(LEADERBOARD_CACHE_KEY, payload);
 }
 
+export function reconcileCloudAndLocalProfiles(
+  serverProfile: PlayerProfile,
+  localProfile: PlayerProfile,
+  pendingLocalSync?: PlayerProfile | null,
+): {
+  merged: PlayerProfile;
+  hasLocalLead: boolean;
+} {
+  const serverResetAt = serverProfile.resetAtMs ?? 0;
+  const localUpdated = localProfile.updatedAtMs ?? 0;
+  const localResetAt = localProfile.resetAtMs ?? 0;
+
+  // Server Reset Guard: If server was reset after local profile was last updated,
+  // the server reset WINS completely — discard stale local progress & pending sync.
+  if (serverResetAt > 0 && localResetAt < serverResetAt && localUpdated <= serverResetAt) {
+    return {
+      merged: sanitizeProfilePayload({
+        ...serverProfile,
+        updatedAtMs: Math.max(serverResetAt, Date.now()),
+      }),
+      hasLocalLead: false,
+    };
+  }
+
+  // Collect candidate sources for monotonic resolution, strictly excluding any foreign account's local state
+  const serverCleanId = extractCleanTelegramId(serverProfile.uid);
+  const localCleanId = extractCleanTelegramId(localProfile.uid);
+  const isMatchingLocal =
+    !localProfile.uid ||
+    localProfile.uid === 'local_runner' ||
+    (serverCleanId !== null && localCleanId === serverCleanId);
+
+  const sources: PlayerProfile[] = [serverProfile];
+  if (isMatchingLocal) {
+    sources.push(localProfile);
+  }
+  if (pendingLocalSync && pendingLocalSync.uid === serverProfile.uid) {
+    sources.push(pendingLocalSync);
+  }
+
+  const bestScore = Math.max(...sources.map((s) => s.bestScore ?? 0));
+  const bestDistance = Math.max(...sources.map((s) => s.bestDistance ?? 0));
+  const runsCompleted = Math.max(...sources.map((s) => s.runsCompleted ?? 0));
+  const totalSini = Math.max(...sources.map((s) => s.totalSini ?? 0));
+  const totalRekebots = Math.max(...sources.map((s) => s.totalRekebots ?? 0));
+  const freeSurpriseBoxes = Math.max(...sources.map((s) => s.freeSurpriseBoxes ?? 0));
+
+  // Runners union
+  const allRunners = Array.from(
+    new Set(sources.flatMap((s) => s.unlockedRunners ?? [])),
+  ).filter((r): r is RunnerId => VALID_RUNNERS.includes(r));
+  if (!allRunners.includes('abebe')) allRunners.unshift('abebe');
+
+  // Outfits union
+  const mergedUnlockedOutfits = sanitizeUnlockedOutfits({
+    abebe: Array.from(new Set(sources.flatMap((s) => s.unlockedOutfits?.abebe ?? ['default']))),
+    selam: Array.from(new Set(sources.flatMap((s) => s.unlockedOutfits?.selam ?? ['default']))),
+    dawit: Array.from(new Set(sources.flatMap((s) => s.unlockedOutfits?.dawit ?? ['default']))),
+  });
+
+  // Equipped outfits: pick from the source with highest updatedAtMs, or server if equal
+  const latestSource = sources.reduce((prev, curr) =>
+    (curr.updatedAtMs ?? 0) > (prev.updatedAtMs ?? 0) ? curr : prev,
+  );
+  const equippedOutfits = sanitizeEquippedOutfits(
+    latestSource.equippedOutfits ?? serverProfile.equippedOutfits,
+    mergedUnlockedOutfits,
+  );
+
+  const selectedRunner = allRunners.includes(latestSource.selectedRunner)
+    ? latestSource.selectedRunner
+    : serverProfile.selectedRunner;
+
+  // Missions union
+  const completedMissionIds = Array.from(
+    new Set(sources.flatMap((s) => s.completedMissionIds ?? [])),
+  ).filter((id): id is string => isValidMissionId(id));
+
+  // Upgrades monotonic max
+  const upgrades: PlayerUpgrades = {
+    multiplierSiniTier: clampUpgradeTier(
+      Math.max(...sources.map((s) => s.upgrades?.multiplierSiniTier ?? 0)),
+    ),
+    surpriseBoxCadenceTier: clampUpgradeTier(
+      Math.max(...sources.map((s) => s.upgrades?.surpriseBoxCadenceTier ?? 0)),
+    ),
+    powerUpAbundanceTier: clampUpgradeTier(
+      Math.max(...sources.map((s) => s.upgrades?.powerUpAbundanceTier ?? 0)),
+    ),
+  };
+
+  // Power-up levels monotonic max
+  const powerUpLevels: Record<PowerUpType, number> = {
+    buna_magnet: Math.max(...sources.map((s) => s.powerUpLevels?.buna_magnet ?? 0)),
+    jebena_boost: Math.max(...sources.map((s) => s.powerUpLevels?.jebena_boost ?? 0)),
+    teff_shield: Math.max(...sources.map((s) => s.powerUpLevels?.teff_shield ?? 0)),
+  };
+
+  // Mission stats monotonic max
+  const missionStats = {
+    totalDistance: Math.max(...sources.map((s) => s.missionStats?.totalDistance ?? 0)),
+    totalSini: Math.max(...sources.map((s) => s.missionStats?.totalSini ?? 0)),
+    totalRekebots: Math.max(...sources.map((s) => s.missionStats?.totalRekebots ?? 0)),
+    totalPowerups: Math.max(...sources.map((s) => s.missionStats?.totalPowerups ?? 0)),
+    totalSlides: Math.max(...sources.map((s) => s.missionStats?.totalSlides ?? 0)),
+    totalJumps: Math.max(...sources.map((s) => s.missionStats?.totalJumps ?? 0)),
+    bestRunScore: Math.max(...sources.map((s) => s.missionStats?.bestRunScore ?? 0)),
+  };
+
+  const updatedAtMs = Math.max(
+    ...sources.map((s) => s.updatedAtMs ?? 0),
+    Date.now(),
+  );
+
+  const serverOutfitCount =
+    (serverProfile.unlockedOutfits?.abebe?.length ?? 0) +
+    (serverProfile.unlockedOutfits?.selam?.length ?? 0) +
+    (serverProfile.unlockedOutfits?.dawit?.length ?? 0);
+  const mergedOutfitCount =
+    mergedUnlockedOutfits.abebe.length +
+    mergedUnlockedOutfits.selam.length +
+    mergedUnlockedOutfits.dawit.length;
+
+  const hasLocalLead =
+    bestScore > (serverProfile.bestScore ?? 0) ||
+    bestDistance > (serverProfile.bestDistance ?? 0) ||
+    runsCompleted > (serverProfile.runsCompleted ?? 0) ||
+    totalSini > (serverProfile.totalSini ?? 0) ||
+    totalRekebots > (serverProfile.totalRekebots ?? 0) ||
+    allRunners.length > (serverProfile.unlockedRunners?.length ?? 0) ||
+    mergedOutfitCount > serverOutfitCount ||
+    completedMissionIds.length > (serverProfile.completedMissionIds?.length ?? 0) ||
+    upgrades.multiplierSiniTier > (serverProfile.upgrades?.multiplierSiniTier ?? 0) ||
+    upgrades.surpriseBoxCadenceTier > (serverProfile.upgrades?.surpriseBoxCadenceTier ?? 0) ||
+    upgrades.powerUpAbundanceTier > (serverProfile.upgrades?.powerUpAbundanceTier ?? 0) ||
+    powerUpLevels.buna_magnet > (serverProfile.powerUpLevels?.buna_magnet ?? 0) ||
+    powerUpLevels.jebena_boost > (serverProfile.powerUpLevels?.jebena_boost ?? 0) ||
+    powerUpLevels.teff_shield > (serverProfile.powerUpLevels?.teff_shield ?? 0) ||
+    freeSurpriseBoxes > (serverProfile.freeSurpriseBoxes ?? 0) ||
+    Boolean(pendingLocalSync && pendingLocalSync.uid === serverProfile.uid);
+
+  const merged = sanitizeProfilePayload({
+    ...serverProfile,
+    displayName: sanitizeDisplayName(serverProfile.displayName || localProfile.displayName, 40),
+    bestScore,
+    bestDistance,
+    runsCompleted,
+    totalSini,
+    totalRekebots,
+    freeSurpriseBoxes,
+    selectedRunner,
+    unlockedRunners: allRunners,
+    unlockedOutfits: mergedUnlockedOutfits,
+    equippedOutfits,
+    completedMissionIds,
+    upgrades,
+    powerUpLevels,
+    missionStats,
+    updatedAtMs,
+    resetAtMs: Math.max(serverResetAt, localResetAt) || undefined,
+  });
+
+  return { merged, hasLocalLead };
+}
+
 export async function loadOrCreateCloudProfile(
   uid: string,
   displayName: string,
@@ -341,62 +636,65 @@ export async function loadOrCreateCloudProfile(
     });
   }
 
+  // Load per-user cached profile if available to reconcile (never adopt another user's local state)
+  const targetCleanId = extractCleanTelegramId(uid);
+  const fallbackCleanId = extractCleanTelegramId(localFallback.uid);
+  const fallbackMatchesUser =
+    !localFallback.uid ||
+    localFallback.uid === 'local_runner' ||
+    (targetCleanId !== null && fallbackCleanId === targetCleanId);
+  const safeFallback = fallbackMatchesUser ? localFallback : createDefaultProfile(uid, displayName);
+  const cachedForUser = loadLocalProfile(uid);
+  const localCandidate =
+    cachedForUser.runsCompleted > safeFallback.runsCompleted ||
+    cachedForUser.bestScore > safeFallback.bestScore ||
+    cachedForUser.totalSini > safeFallback.totalSini ||
+    (cachedForUser.updatedAtMs ?? 0) > (safeFallback.updatedAtMs ?? 0)
+      ? cachedForUser
+      : safeFallback;
+
   const resp = await fetchWithTimeout('/api/profile', { credentials: 'include' }, 4500);
   if (!resp.ok) {
     throw new Error('Unable to load Telegram cloud profile');
   }
   const { profile: serverProfile } = (await resp.json()) as { profile: PlayerProfile };
-  const serverHasProgress =
-    serverProfile.runsCompleted > 0 ||
-    serverProfile.totalSini > 0 ||
-    serverProfile.bestScore > 0 ||
-    hasAlternateOutfitsUnlocked(serverProfile) ||
-    (serverProfile.upgrades?.multiplierSiniTier ?? 0) > 0 ||
-    (serverProfile.upgrades?.surpriseBoxCadenceTier ?? 0) > 0 ||
-    (serverProfile.upgrades?.powerUpAbundanceTier ?? 0) > 0 ||
-    (serverProfile.freeSurpriseBoxes ?? 0) > 0;
-  const localHasProgress =
-    localFallback.runsCompleted > 0 ||
-    localFallback.totalSini > 0 ||
-    localFallback.bestScore > 0 ||
-    hasAlternateOutfitsUnlocked(localFallback) ||
-    (localFallback.upgrades?.multiplierSiniTier ?? 0) > 0 ||
-    (localFallback.upgrades?.surpriseBoxCadenceTier ?? 0) > 0 ||
-    (localFallback.upgrades?.powerUpAbundanceTier ?? 0) > 0 ||
-    (localFallback.freeSurpriseBoxes ?? 0) > 0;
 
-  const pendingProfile = getPendingProfileSync();
-  const hasUnsyncedLocalLead =
-    (pendingProfile && pendingProfile.uid === uid) ||
-    localFallback.runsCompleted > serverProfile.runsCompleted ||
-    localFallback.bestScore > serverProfile.bestScore ||
-    localFallback.bestDistance > serverProfile.bestDistance;
+  const pendingProfile = getPendingProfileSync(uid);
+  const { merged, hasLocalLead } = reconcileCloudAndLocalProfiles(
+    serverProfile,
+    localCandidate,
+    pendingProfile,
+  );
 
-  if ((!serverHasProgress && localHasProgress) || hasUnsyncedLocalLead) {
-    const mergedSource =
-      pendingProfile && pendingProfile.uid === uid && pendingProfile.runsCompleted >= localFallback.runsCompleted
-        ? pendingProfile
-        : localFallback;
-    const merged = sanitizeProfilePayload({
-      ...mergedSource,
-      uid,
-      displayName: sanitizeDisplayName(displayName, 40),
-    });
-    await saveCloudProfileWithQueue(merged);
-    return merged;
+  // If server was reset after local update, clear stale pending queues
+  if ((serverProfile.resetAtMs ?? 0) > (localCandidate.updatedAtMs ?? 0)) {
+    clearPendingProfileSync(uid);
+    clearQueuedPendingRuns(uid);
   }
 
-  return sanitizeProfilePayload({
-    ...serverProfile,
-    uid,
-    displayName: sanitizeDisplayName(displayName || serverProfile.displayName, 40),
-  });
+  // Update per-user local cache mirror
+  saveLocalProfile(merged, uid);
+
+  // If local had lead or pending sync existed, push merged result to server
+  if (hasLocalLead || pendingProfile) {
+    await saveCloudProfileWithQueue(merged);
+    clearPendingProfileSync(uid);
+  }
+
+  return merged;
 }
 
-export async function saveCloudProfile(profile: PlayerProfile): Promise<void> {
-  const clean = sanitizeProfilePayload(profile);
+export async function saveCloudProfile(
+  profile: PlayerProfile,
+): Promise<{ profile: PlayerProfile; entries?: LeaderboardEntry[] }> {
+  const stamped: PlayerProfile = {
+    ...profile,
+    updatedAtMs: Math.max(profile.updatedAtMs ?? 0, Date.now()),
+  };
+  const clean = sanitizeProfilePayload(stamped);
   if (!clean.uid.startsWith('tg_')) {
-    return;
+    saveLocalProfile(clean);
+    return { profile: clean };
   }
 
   const resp = await fetchWithTimeout(
@@ -412,33 +710,45 @@ export async function saveCloudProfile(profile: PlayerProfile): Promise<void> {
   if (!resp.ok) {
     throw new Error('Failed to save Telegram cloud profile');
   }
-  const data = (await resp.json().catch(() => null)) as { entries?: LeaderboardEntry[] } | null;
+  const data = (await resp.json().catch(() => null)) as {
+    profile?: PlayerProfile;
+    entries?: LeaderboardEntry[];
+  } | null;
+
   if (data && Array.isArray(data.entries)) {
     saveCachedLeaderboard(data.entries.slice(0, LEADERBOARD_TOP_LIMIT));
   }
+
+  const savedProfile = data?.profile ? sanitizeProfilePayload(data.profile) : clean;
+  saveLocalProfile(savedProfile, clean.uid);
+  return { profile: savedProfile, entries: data?.entries };
 }
 
 export async function saveCloudProfileWithQueue(
   profile: PlayerProfile,
-): Promise<'synced' | 'queued' | 'local'> {
-  const clean = sanitizeProfilePayload(profile);
+): Promise<{ status: 'synced' | 'queued' | 'local'; profile: PlayerProfile }> {
+  const stamped: PlayerProfile = {
+    ...profile,
+    updatedAtMs: Math.max(profile.updatedAtMs ?? 0, Date.now()),
+  };
+  const clean = sanitizeProfilePayload(stamped);
   if (!clean.uid.startsWith('tg_')) {
-    return 'local';
+    saveLocalProfile(clean);
+    return { status: 'local', profile: clean };
   }
   if (isBrowserOffline()) {
     queuePendingProfileSync(clean);
-    return 'queued';
+    saveLocalProfile(clean, clean.uid);
+    return { status: 'queued', profile: clean };
   }
   try {
-    await saveCloudProfile(clean);
-    const pending = getPendingProfileSync();
-    if (pending && pending.uid === clean.uid && pending.runsCompleted <= clean.runsCompleted) {
-      safeRemoveKey(PENDING_PROFILE_SYNC_KEY);
-    }
-    return 'synced';
+    const res = await saveCloudProfile(clean);
+    clearPendingProfileSync(clean.uid);
+    return { status: 'synced', profile: res.profile };
   } catch {
     queuePendingProfileSync(clean);
-    return 'queued';
+    saveLocalProfile(clean, clean.uid);
+    return { status: 'queued', profile: clean };
   }
 }
 
@@ -548,6 +858,7 @@ export async function resetProgressProfile(
       setActiveAuthToken(payload.sessionToken);
     }
 
+    const nowMs = Date.now();
     authoritativeProfile = sanitizeProfilePayload({
       ...createDefaultProfile(resolvedUid, resolvedName),
       ...(payload.profile as Partial<PlayerProfile>),
@@ -556,24 +867,44 @@ export async function resetProgressProfile(
         (payload.profile as Partial<PlayerProfile>).displayName || resolvedName,
         40,
       ),
+      resetAtMs:
+        typeof (payload.profile as Partial<PlayerProfile>).resetAtMs === 'number'
+          ? (payload.profile as Partial<PlayerProfile>).resetAtMs
+          : nowMs,
+      updatedAtMs:
+        typeof (payload.profile as Partial<PlayerProfile>).updatedAtMs === 'number'
+          ? (payload.profile as Partial<PlayerProfile>).updatedAtMs
+          : nowMs,
     });
+  } else {
+    const nowMs = Date.now();
+    authoritativeProfile.resetAtMs = nowMs;
+    authoritativeProfile.updatedAtMs = nowMs;
   }
 
-  // Only clear cached progress after server confirmation (preserves auth session & preferences).
-  saveLocalProfile(authoritativeProfile);
-  safeRemoveKey(PENDING_PROFILE_SYNC_KEY);
-  safeRemoveKey(PENDING_RUNS_SYNC_KEY);
+  // Clear cached progress specifically for this user's cache and queues
+  saveLocalProfile(authoritativeProfile, resolvedUid);
+  clearPendingProfileSync(resolvedUid);
+  clearQueuedPendingRuns(resolvedUid);
   safeRemoveKey(LEADERBOARD_CACHE_KEY);
 
   return authoritativeProfile;
 }
 
-export function clearAllLocalProgressAndCaches(): PlayerProfile {
+export function clearAllLocalProgressAndCaches(tgUserId?: string): PlayerProfile {
   const fresh = createDefaultProfile('local_runner', 'Addis Runner');
+  const nowMs = Date.now();
+  fresh.resetAtMs = nowMs;
+  fresh.updatedAtMs = nowMs;
   safeRemoveKey(LOCAL_PROFILE_KEY);
+  if (tgUserId) {
+    safeRemoveKey(getPerUserCacheKey(tgUserId));
+    clearPendingProfileSync(tgUserId);
+    clearQueuedPendingRuns(tgUserId);
+  }
   saveLocalProfile(fresh);
-  safeRemoveKey(PENDING_PROFILE_SYNC_KEY);
-  safeRemoveKey(PENDING_RUNS_SYNC_KEY);
+  clearPendingProfileSync();
+  clearQueuedPendingRuns();
   safeRemoveKey(LEADERBOARD_CACHE_KEY);
   return fresh;
 }
@@ -769,9 +1100,15 @@ export async function syncRunScore(params: {
     duplicate?: boolean;
     entries?: LeaderboardEntry[];
   };
+  updatedProfile: PlayerProfile;
 }> {
-  const [profileRes, scoreRes] = await Promise.all([
-    saveCloudProfileWithQueue(params.updatedProfile),
+  const profileWithTimestamp: PlayerProfile = {
+    ...params.updatedProfile,
+    updatedAtMs: Math.max(params.updatedProfile.updatedAtMs ?? 0, Date.now()),
+  };
+
+  const [profileSaveResult, scoreRes] = await Promise.all([
+    saveCloudProfileWithQueue(profileWithTimestamp),
     submitLeaderboardRunWithQueue(
       params.uid,
       params.runnerName,
@@ -780,7 +1117,12 @@ export async function syncRunScore(params: {
       params.runId,
     ),
   ]);
-  return { profileRes, scoreRes };
+
+  return {
+    profileRes: profileSaveResult.status,
+    scoreRes,
+    updatedProfile: profileSaveResult.profile,
+  };
 }
 
 let inFlightFlush: Promise<{ syncedProfile: boolean; syncedRuns: number }> | null = null;
@@ -799,18 +1141,18 @@ export async function flushPendingCloudSync(
     let syncedProfile = false;
     let syncedRuns = 0;
 
-    const pendingProfile = getPendingProfileSync();
+    const pendingProfile = getPendingProfileSync(currentUid);
     if (pendingProfile && (!currentUid || pendingProfile.uid === currentUid)) {
       try {
         await saveCloudProfile(pendingProfile);
-        safeRemoveKey(PENDING_PROFILE_SYNC_KEY);
+        clearPendingProfileSync(pendingProfile.uid);
         syncedProfile = true;
       } catch {
         // Keep pending profile queued for the next online retry
       }
     }
 
-    const pendingRuns = getQueuedPendingRuns();
+    const pendingRuns = getQueuedPendingRuns(currentUid);
     if (pendingRuns.length > 0) {
       const remaining: PendingLeaderboardRun[] = [];
       let stopFlushingRuns = false;
@@ -829,9 +1171,10 @@ export async function flushPendingCloudSync(
         }
       }
       if (remaining.length === 0) {
-        safeRemoveKey(PENDING_RUNS_SYNC_KEY);
+        clearQueuedPendingRuns(currentUid);
       } else {
-        safeWriteJson(PENDING_RUNS_SYNC_KEY, remaining);
+        const key = getPerUserPendingRunsKey(currentUid);
+        safeWriteJson(key, remaining);
       }
     }
 

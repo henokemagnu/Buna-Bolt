@@ -25,6 +25,8 @@ interface TitleOverlayProps {
   exitOpacity?: number;
   exitOffsetY?: number;
   isExiting?: boolean;
+  isOnline?: boolean;
+  hasPendingSync?: boolean;
 }
 
 export function TitleOverlay({
@@ -46,6 +48,8 @@ export function TitleOverlay({
   exitOpacity = 1,
   exitOffsetY = 0,
   isExiting = false,
+  isOnline = true,
+  hasPendingSync = false,
 }: TitleOverlayProps) {
   const { t, languageMeta } = useLanguage();
   const multiplier = getMultiplierForCompletedMissions(profile.completedMissionIds);
@@ -176,10 +180,10 @@ export function TitleOverlay({
             </div>
           </div>
 
-          {/* Secondary strip: Multiplier aligned left beneath Sini */}
+          {/* Secondary strip: Multiplier aligned left beneath Sini + subtle non-blocking sync status */}
           <div
             dir={languageMeta.dir}
-            className="w-full flex items-start justify-start"
+            className="w-full flex items-center justify-between"
           >
             <div
               data-testid="lobby-multiplier-box"
@@ -193,6 +197,17 @@ export function TitleOverlay({
                 x{multiplier}
               </span>
             </div>
+
+            {(!isOnline || hasPendingSync) && (
+              <div
+                dir={languageMeta.dir}
+                data-testid="sync-offline-pill"
+                className="inline-flex items-center gap-1 bg-[#1a0e06]/85 border border-[#78350f]/60 rounded-lg px-2 py-0.5 text-[9px] font-medium text-[#fde68a]/90 shadow select-none"
+              >
+                <span className={`w-1.5 h-1.5 rounded-full ${!isOnline ? 'bg-amber-400' : 'bg-emerald-400 animate-pulse'}`} />
+                <span>{!isOnline ? 'Cached (Offline)' : 'Syncing...'}</span>
+              </div>
+            )}
           </div>
         </div>
       </div>

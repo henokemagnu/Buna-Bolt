@@ -81,6 +81,7 @@ import {
   fetchGlobalLeaderboard,
   flushPendingCloudSync,
   generateRunId,
+  hasPendingSyncForUser,
   isStrictlyNewPersonalBest,
   loadCachedLeaderboard,
   loadLocalProfile,
@@ -196,9 +197,17 @@ function BunaBoltApp() {
   const [runStats, setRunStats] = useState<RunStats>(INITIAL_STATS);
   const [finalStats, setFinalStats] = useState<RunStats>(INITIAL_STATS);
 
-  const [profile, setProfile] = useState<PlayerProfile>(() => loadLocalProfile());
+  const [profile, setProfile] = useState<PlayerProfile>(() => {
+    const session = getLocalSession();
+    return loadLocalProfile(session?.uid);
+  });
   const profileRef = useRef(profile);
   profileRef.current = profile;
+
+  const [isOnline, setIsOnline] = useState<boolean>(() =>
+    typeof navigator !== 'undefined' ? navigator.onLine !== false : true,
+  );
+  const [hasPendingSync, setHasPendingSync] = useState(false);
 
   const [telegramUser, setTelegramUser] = useState<TelegramUser | null>(null);
   const telegramUserRef = useRef<TelegramUser | null>(null);
@@ -542,6 +551,108 @@ function BunaBoltApp() {
     };
   }, [persistTelegramSession, syncTelegramProfile]);
 
+  // Network and pending sync watcher
+  useEffect(() => {
+    const handleOnline = () => setIsOnline(true);
+    const handleOffline = () => setIsOnline(false);
+    window.addEventListener('online', handleOnline);
+    window.addEventListener('offline', handleOffline);
+
+    const checkPending = () => {
+      const uid = telegramUser?.uid ?? activeSession?.uid;
+      setHasPendingSync(hasPendingSyncForUser(uid));
+    };
+    checkPending();
+    const interval = window.setInterval(checkPending, 4000);
+
+    return () => {
+      window.removeEventListener('online', handleOnline);
+      window.removeEventListener('offline', handleOffline);
+      window.clearInterval(interval);
+    };
+  }, [telegramUser, activeSession, leaderboardSyncStatus]);
+
+  // Cross-device lifecycle synchronization:
+  // Re-sync progress and leaderboards on returning to Mini App (visibilitychange), window focus,
+  // network reconnection, and Telegram WebApp viewport change/resume.
+  useEffect(() => {
+    let debounceTimer: number | null = null;
+
+    const triggerReSync = () => {
+      const user = telegramUserRef.current;
+      if (!user) return;
+      // Do not interrupt active gameplay runs
+      if (gameStateRef.current !== 'title' && gameStateRef.current !== 'gameover' && openModalRef.current === null) {
+        return;
+      }
+      if (debounceTimer !== null) {
+        window.clearTimeout(debounceTimer);
+      }
+      debounceTimer = window.setTimeout(() => {
+        void flushPendingCloudSync(user.uid);
+        void syncTelegramProfile(user);
+        void reconcileAndRefreshLeaderboard(user.uid);
+      }, 350);
+    };
+
+    const handleVisibilityChange = () => {
+      if (document.visibilityState === 'visible') {
+        triggerReSync();
+      }
+    };
+
+    const handleFocus = () => {
+      triggerReSync();
+    };
+
+    const handleOnline = () => {
+      const user = telegramUserRef.current;
+      if (user) {
+        void flushPendingCloudSync(user.uid);
+      }
+      triggerReSync();
+    };
+
+    document.addEventListener('visibilitychange', handleVisibilityChange);
+    window.addEventListener('focus', handleFocus);
+    window.addEventListener('online', handleOnline);
+
+    const tgWin = typeof window !== 'undefined'
+      ? (window as unknown as {
+          Telegram?: {
+            WebApp?: {
+              onEvent?: (name: string, cb: () => void) => void;
+              offEvent?: (name: string, cb: () => void) => void;
+            };
+          };
+        })
+      : undefined;
+    const webApp = tgWin?.Telegram?.WebApp;
+    if (webApp?.onEvent) {
+      try {
+        webApp.onEvent('viewportChanged', triggerReSync);
+      } catch {
+        // Non-fatal if webview environment doesn't support event emitter
+      }
+    }
+
+    return () => {
+      if (debounceTimer !== null) {
+        window.clearTimeout(debounceTimer);
+      }
+      document.removeEventListener('visibilitychange', handleVisibilityChange);
+      window.removeEventListener('focus', handleFocus);
+      window.removeEventListener('online', handleOnline);
+      if (webApp?.offEvent) {
+        try {
+          webApp.offEvent('viewportChanged', triggerReSync);
+        } catch {
+          // Non-fatal
+        }
+      }
+    };
+  }, [reconcileAndRefreshLeaderboard, syncTelegramProfile]);
+
 
   const clearMissionToastState = useCallback(() => {
     if (missionGapTimerRef.current !== null) {
@@ -724,7 +835,7 @@ function BunaBoltApp() {
     // Always sync run state and score on every Game Over (deduplicated by runId with retry on failure).
     setLeaderboardSyncStatus(isNewBest ? 'saving' : 'idle');
     try {
-      const { profileRes, scoreRes } = await syncRunScore({
+      const { profileRes, scoreRes, updatedProfile: cloudSyncedProfile } = await syncRunScore({
         runId,
         uid: user.uid,
         runnerName: savedLocal.displayName,
@@ -732,6 +843,9 @@ function BunaBoltApp() {
         runStats: endedStats,
         updatedProfile: savedLocal,
       });
+      if (cloudSyncedProfile) {
+        setProfile(cloudSyncedProfile);
+      }
       if (Array.isArray(scoreRes.entries)) {
         setLeaderboardEntries(scoreRes.entries);
         const lowestTop = scoreRes.entries.length >= 10
@@ -1464,7 +1578,7 @@ function BunaBoltApp() {
       uid: targetUid,
     });
 
-    const freshProfile = clearAllLocalProgressAndCaches();
+    const freshProfile = clearAllLocalProgressAndCaches(targetUid);
     setProfile(freshProfile);
     setActiveSession(null);
     setTelegramUser(null);
@@ -1503,7 +1617,7 @@ function BunaBoltApp() {
       }
 
       setLeaderboardSyncStatus(finished.isNewBest ? 'saving' : 'idle');
-      const { profileRes, scoreRes } = await syncRunScore({
+      const { profileRes, scoreRes, updatedProfile: cloudSyncedProfile } = await syncRunScore({
         runId: finished.runId,
         uid: user.uid,
         runnerName: saved.displayName,
@@ -1511,6 +1625,9 @@ function BunaBoltApp() {
         runStats: finished.stats,
         updatedProfile: saved,
       });
+      if (cloudSyncedProfile) {
+        setProfile(cloudSyncedProfile);
+      }
       if (Array.isArray(scoreRes.entries)) {
         setLeaderboardEntries(scoreRes.entries);
         const lowestTop = scoreRes.entries.length >= 10
@@ -1971,6 +2088,8 @@ function BunaBoltApp() {
           isSignedIn={Boolean(activeSession || telegramUser)}
           signingIn={signingIn}
           muted={muted}
+          isOnline={isOnline}
+          hasPendingSync={hasPendingSync}
           exitOpacity={gameState === 'launching' ? (launchProgress?.lobbyUiOpacity ?? 0) : 1}
           exitOffsetY={gameState === 'launching' ? (launchProgress?.lobbyUiOffsetY ?? 14) : 0}
           isExiting={gameState === 'launching'}

@@ -209,6 +209,8 @@ export interface PlayerProfile {
   powerUpLevels: Record<PowerUpType, number>;
   upgrades?: PlayerUpgrades;
   freeSurpriseBoxes?: number;
+  updatedAtMs?: number;
+  resetAtMs?: number;
 }
 
 export interface LeaderboardEntry {
