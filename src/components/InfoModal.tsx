@@ -44,7 +44,7 @@ export function InfoModal({
   accountTypeLabel,
   onClose,
 }: InfoModalProps) {
-  const { language, languageMeta } = useLanguage();
+  const { language, languageMeta, t } = useLanguage();
   const buildInfo = useMemo(() => getAppBuildInfo(), []);
   const scrollContainerRef = useRef<HTMLDivElement | null>(null);
   const groupRefs = useRef<Record<InfoGroupId, HTMLDivElement | null>>({
@@ -60,6 +60,14 @@ export function InfoModal({
   const [bugCopyState, setBugCopyState] = useState<'idle' | 'copied' | 'fallback'>('idle');
   const copyTimerRef = useRef<number | null>(null);
   const bugTimerRef = useRef<number | null>(null);
+
+  const groupLabels: Record<InfoGroupId, string> = {
+    overview: t.infoTabOverview,
+    info: t.infoTabInfo,
+    credits: t.infoTabCredits,
+    legal: t.infoTabLegal,
+    support: t.infoTabSupport,
+  };
 
   useEffect(() => {
     return () => {
@@ -145,7 +153,7 @@ export function InfoModal({
           <div className="flex items-center gap-2 min-w-0">
             <InfoCircleSvgIcon className="w-5 h-5 text-[#facc15] shrink-0" />
             <h2 className="font-laser uppercase text-xl text-[#fde047] truncate">
-              Buna Bolt Info
+              {t.infoTitle}
             </h2>
           </div>
           <button
@@ -181,7 +189,7 @@ export function InfoModal({
                     : 'bg-[#1a0d05] text-[#fde68a]/85 border border-[#78350f]/70 hover:bg-[#341a0b]'
                 }`}
               >
-                {group.label}
+                {groupLabels[group.id] || group.label}
               </button>
             );
           })}
