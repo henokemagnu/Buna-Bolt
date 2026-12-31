@@ -410,7 +410,7 @@ test('strict personal-best sync rejects ties/duplicate runIds and empty leaderbo
     // Monotonic server profile bestScore reflects the higher run immediately
     assert.equal(getOrInitServerProfile(uid, 'PB Runner').bestScore, 1010);
 
-    // First run in a new UTC week posts live immediately even if prior-week entry was higher
+    // A lower run in a new UTC week never drops or overwrites the player's canonical all-time HS
     const nextWeekMs = getUtcWeekStartMs() + 7 * 24 * 60 * 60 * 1000 + 60_000;
     const rolloverRun = submitServerLeaderboardRun(
       uid,
@@ -426,9 +426,9 @@ test('strict personal-best sync rejects ties/duplicate runIds and empty leaderbo
       },
       nextWeekMs,
     );
-    assert.equal(rolloverRun.submitted, true);
-    assert.equal(rolloverRun.isNewBest, true);
-    assert.equal(rolloverRun.entry.score, 205);
+    assert.equal(rolloverRun.submitted, false);
+    assert.equal(rolloverRun.isNewBest, false);
+    assert.equal(rolloverRun.entry.score, 1010);
     // Profile all-time HS stays monotonic at 1010
     assert.equal(getOrInitServerProfile(uid, 'PB Runner').bestScore, 1010);
   } finally {
@@ -705,7 +705,7 @@ test('getUtcWeekStartMs aligns strictly to Monday 00:00:00 UTC and getCountryFla
   assert.equal(getCountryFlagEmoji(null), '🌍');
 });
 
-test('weekly leaderboard filters expired weeks at Monday 00:00 UTC, enriches photo/country, and caps at Top 10', () => {
+test('permanent leaderboard retains Top 10 across UTC week rollovers, enriches photo/country, and caps at Top 10', () => {
   const prevSundayMs = Date.UTC(2026, 2, 22, 23, 55, 0, 0);
   const newMondayMs = Date.UTC(2026, 2, 23, 0, 5, 0, 0);
   const testTgIds = Array.from({ length: 12 }, (_, idx) => `998800${idx}`);
@@ -737,10 +737,10 @@ test('weekly leaderboard filters expired weeks at Monday 00:00 UTC, enriches pho
     assert.equal(oldRun.entry.score, 10000);
     assert.equal(listServerLeaderboard(LEADERBOARD_TOP_LIMIT, prevSundayMs).some((e) => e.userId === `tg_${user0Id}`), true);
 
-    // At Monday 00:05 UTC, old-week run expires automatically and a lower new-week score is accepted
+    // At Monday 00:05 UTC, the canonical high score MUST remain on the Top 10 board and never be overwritten by a lower run
     assert.equal(
       listServerLeaderboard(LEADERBOARD_TOP_LIMIT, newMondayMs).some((e) => e.userId === `tg_${user0Id}`),
-      false,
+      true,
     );
     const freshWeekRun = submitServerLeaderboardRun(
       `tg_${user0Id}`,
@@ -748,9 +748,9 @@ test('weekly leaderboard filters expired weeks at Monday 00:00 UTC, enriches pho
       { distance: 250, multiplier: 1, sini: 0, powerups: 0, rekebots: 0 },
       newMondayMs,
     );
-    assert.equal(freshWeekRun.submitted, true);
-    assert.equal(freshWeekRun.isNewBest, true);
-    assert.equal(freshWeekRun.entry.score, 250);
+    assert.equal(freshWeekRun.submitted, false);
+    assert.equal(freshWeekRun.isNewBest, false);
+    assert.equal(freshWeekRun.entry.score, 10000);
     assert.equal(freshWeekRun.entry.photoUrl, 'https://t.me/i/userpic/320/dawit_weekly.jpg');
     assert.equal(freshWeekRun.entry.country, 'Ethiopia');
 
@@ -762,7 +762,7 @@ test('weekly leaderboard filters expired weeks at Monday 00:00 UTC, enriches pho
       country: 'Kenya',
     });
 
-    // Populate 11 more users in current week -> total 12 in week -> top 10 strictly returned
+    // Populate 11 more users in current week -> total 12 -> top 10 strictly returned
     for (let i = 1; i < testTgIds.length; i++) {
       submitServerLeaderboardRun(
         `tg_${testTgIds[i]}`,
@@ -774,11 +774,12 @@ test('weekly leaderboard filters expired weeks at Monday 00:00 UTC, enriches pho
 
     const top10 = listServerLeaderboard(LEADERBOARD_TOP_LIMIT, newMondayMs + 60_000);
     assert.equal(top10.length, 10);
+    assert.equal(top10.some((e) => e.userId === `tg_${user0Id}` && e.score === 10000), true);
     for (let i = 1; i < top10.length; i++) {
       assert.ok(top10[i - 1].score >= top10[i].score);
     }
 
-    // mergeLeaderboardEntries also drops previous-week entries and caps to 10
+    // mergeLeaderboardEntries also keeps prior-week Top 10 entries and caps to 10
     const merged = mergeLeaderboardEntries(
       [oldRun.entry],
       top10,
@@ -786,15 +787,8 @@ test('weekly leaderboard filters expired weeks at Monday 00:00 UTC, enriches pho
       newMondayMs + 60_000,
     );
     assert.equal(merged.length, 10);
-    assert.equal(merged.some((e) => e.score === 10000), false);
+    assert.equal(merged.some((e) => e.score === 10000), true);
 
-    // Ensure user 0 still retains updated photoUrl & country if submitted above threshold
-    submitServerLeaderboardRun(
-      `tg_${user0Id}`,
-      'Dawit Updated',
-      { distance: 1200, multiplier: 1, sini: 0, powerups: 0, rekebots: 0 },
-      newMondayMs + 120_000,
-    );
     const updatedTop = listServerLeaderboard(LEADERBOARD_TOP_LIMIT, newMondayMs + 120_000);
     const user0Row = updatedTop.find((e) => e.userId === `tg_${user0Id}`);
     assert.equal(user0Row?.runnerName, 'Dawit Updated');
@@ -1228,16 +1222,16 @@ test('always-synced leaderboard reconciles bestScore on save/reopen, blocks stal
     assert.equal('username' in (rowRenamed ?? {}), false);
     assert.equal('phoneNumber' in (rowRenamed ?? {}), false);
 
-    // 4. Reopening in a later week reconciles the player's highest score via sync-best / getOrInitServerProfile
+    // 4. Reopening in a later week keeps the player's highest score already in sync
     const syncRes = syncServerProfileBestToLeaderboard(uid, 'Renamed Legend', nextWeekMs);
-    assert.equal(syncRes.synced, true);
+    assert.equal(syncRes.synced, false);
     assert.equal(syncRes.entry?.score, 2450);
     const rowReopened = listServerLeaderboard(LEADERBOARD_TOP_LIMIT, nextWeekMs).find((e) => e.userId === uid);
     assert.equal(rowReopened?.score, 2450);
     assert.equal(rowReopened?.runnerName, 'Renamed Legend');
 
     // 5. Resetting progress clears leaderboard and sync-best MUST NOT resurrect a reset player
-    const resetProfile = resetServerProfileAndScore(uid, 'Renamed Legend');
+    const resetProfile = resetServerProfileAndScore(uid, 'Renamed Legend', nextWeekMs + 1000);
     assert.equal(resetProfile.bestScore, 0);
     assert.equal(listServerLeaderboard(LEADERBOARD_TOP_LIMIT, nextWeekMs + 1000).some((e) => e.userId === uid), false);
     const afterResetSync = syncServerProfileBestToLeaderboard(uid, 'Renamed Legend', nextWeekMs + 2000);
@@ -1245,7 +1239,7 @@ test('always-synced leaderboard reconciles bestScore on save/reopen, blocks stal
     assert.equal(listServerLeaderboard(LEADERBOARD_TOP_LIMIT, nextWeekMs + 2000).some((e) => e.userId === uid), false);
 
     // 6. getOrInitServerProfile also reconciles an existing positive bestScore automatically
-    saveServerProfile(uid, 'Renamed Legend', { uid, bestScore: 3100, bestDistance: 800 }, nextWeekMs + 3000);
+    saveServerProfile(uid, 'Renamed Legend', { uid, bestScore: 3100, bestDistance: 800, updatedAtMs: nextWeekMs + 3000 }, nextWeekMs + 3000);
     const loaded = getOrInitServerProfile(uid, 'Renamed Legend', nextWeekMs + 10 * 24 * 60 * 60 * 1000);
     assert.equal(loaded.bestScore, 3100);
     assert.equal(

@@ -49,8 +49,6 @@ import {
   ensureActiveAuthSession,
 } from './telegramAuth';
 import {
-  getUtcWeekStartMs,
-  isTimestampInUtcWeek,
   LEADERBOARD_TOP_LIMIT,
 } from './profileHelpers';
 
@@ -400,42 +398,31 @@ export function hasPendingSyncForUser(tgUserId?: string | null): boolean {
 }
 
 interface CachedLeaderboardPayload {
-  weekStartMs: number;
+  version: 2;
   entries: LeaderboardEntry[];
 }
 
-export function loadCachedLeaderboard(nowMs: number = Date.now()): LeaderboardEntry[] {
-  const currentWeekStart = getUtcWeekStartMs(nowMs);
-  const raw = safeReadJson<CachedLeaderboardPayload | LeaderboardEntry[]>(LEADERBOARD_CACHE_KEY);
+export function loadCachedLeaderboard(_nowMs: number = Date.now()): LeaderboardEntry[] {
+  const raw = safeReadJson<CachedLeaderboardPayload | { weekStartMs?: number; entries?: LeaderboardEntry[] } | LeaderboardEntry[]>(
+    LEADERBOARD_CACHE_KEY,
+  );
   if (!raw) return [];
   if (Array.isArray(raw)) {
-    return raw
-      .filter(
-        (entry) =>
-          entry.updatedAtMs !== undefined &&
-          isTimestampInUtcWeek(entry.updatedAtMs, currentWeekStart),
-      )
-      .slice(0, LEADERBOARD_TOP_LIMIT);
+    return raw.slice(0, LEADERBOARD_TOP_LIMIT);
   }
-  if (raw.weekStartMs !== currentWeekStart || !Array.isArray(raw.entries)) {
+  if (!Array.isArray(raw.entries)) {
     return [];
   }
-  return raw.entries
-    .filter(
-      (entry) =>
-        entry.updatedAtMs === undefined ||
-        isTimestampInUtcWeek(entry.updatedAtMs, currentWeekStart),
-    )
-    .slice(0, LEADERBOARD_TOP_LIMIT);
+  return raw.entries.slice(0, LEADERBOARD_TOP_LIMIT);
 }
 
 export function saveCachedLeaderboard(
   entries: LeaderboardEntry[],
-  nowMs: number = Date.now(),
+  _nowMs: number = Date.now(),
 ): void {
   if (!Array.isArray(entries)) return;
   const payload: CachedLeaderboardPayload = {
-    weekStartMs: getUtcWeekStartMs(nowMs),
+    version: 2,
     entries: entries.slice(0, LEADERBOARD_TOP_LIMIT),
   };
   safeWriteJson(LEADERBOARD_CACHE_KEY, payload);
@@ -864,6 +851,25 @@ export async function resetProgressProfile(
   saveLocalProfile(authoritativeProfile, resolvedUid);
   clearPendingProfileSync(resolvedUid);
   clearQueuedPendingRuns(resolvedUid);
+
+  // Also wipe matching legacy global keys so a stale single-key cache can never resurrect reset progress.
+  const legacyProfile = safeReadJson<Partial<PlayerProfile>>(LOCAL_PROFILE_KEY);
+  if (legacyProfile && legacyProfile.uid === resolvedUid) {
+    safeWriteJson(LOCAL_PROFILE_KEY, authoritativeProfile);
+  }
+  const legacyPending = safeReadJson<Partial<PlayerProfile>>(PENDING_PROFILE_SYNC_KEY);
+  if (legacyPending && legacyPending.uid === resolvedUid) {
+    safeRemoveKey(PENDING_PROFILE_SYNC_KEY);
+  }
+  const legacyRuns = safeReadJson<Array<{ uid?: string }>>(PENDING_RUNS_SYNC_KEY);
+  if (Array.isArray(legacyRuns)) {
+    const remaining = legacyRuns.filter((r) => r?.uid && r.uid !== resolvedUid);
+    if (remaining.length === 0) {
+      safeRemoveKey(PENDING_RUNS_SYNC_KEY);
+    } else if (remaining.length !== legacyRuns.length) {
+      safeWriteJson(PENDING_RUNS_SYNC_KEY, remaining);
+    }
+  }
   safeRemoveKey(LEADERBOARD_CACHE_KEY);
 
   return authoritativeProfile;
@@ -1627,4 +1633,16 @@ export function equipRunnerOutfit(
   };
 }
 
-
+export function recordRunStartActivity(): void {
+  if (typeof window === 'undefined' || !getActiveAuthToken()) return;
+  void fetchWithTimeout(
+    '/api/activity/run-start',
+    {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+    },
+    3500,
+  ).catch(() => {
+    // Best-effort activity ping; never block gameplay start.
+  });
+}

@@ -21,8 +21,6 @@ import {
 import type { LeaderboardEntry, PlayerProfile, RunnerId } from '../src/game/types.ts';
 import {
   getNameChangeCooldownStatus,
-  getUtcWeekStartMs,
-  isTimestampInUtcWeek,
   LEADERBOARD_TOP_LIMIT,
   normalizeAuthUsername,
   normalizeAuthUsernameKey,
@@ -58,7 +56,13 @@ export interface BunaBoltUserRecord {
   language?: string;
   lastNameChangedAt?: string;
   authMethod?: 'telegram';
+  permanent?: true;
   createdAt: string;
+  lastPlayedAt?: string;
+  lastPlayedAtMs?: number;
+  lastInactivityReminderSentAt?: string;
+  lastInactivityReminderSentAtMs?: number;
+  lastReminderBlockedAt?: string;
 }
 
 export type PublicServerUserRecord = Omit<BunaBoltUserRecord, 'passwordHash'> & {
@@ -879,18 +883,21 @@ export function markWebhookUpdateProcessed(updateId: number): void {
   }
 }
 
-export function createServerUserAccount(input: {
-  telegramId: string;
-  displayName: string;
-  username: string | null | undefined;
-  passwordHash?: string;
-  photoUrl: string | null;
-  phoneNumber: string | null | undefined;
-  age?: number | string;
-  gender?: unknown;
-  country?: unknown;
-  language?: unknown;
-}): BunaBoltUserRecord {
+export function createServerUserAccount(
+  input: {
+    telegramId: string;
+    displayName: string;
+    username: string | null | undefined;
+    passwordHash?: string;
+    photoUrl: string | null;
+    phoneNumber: string | null | undefined;
+    age?: number | string;
+    gender?: unknown;
+    country?: unknown;
+    language?: unknown;
+  },
+  nowMs: number = Date.now(),
+): BunaBoltUserRecord {
   const cleanId = String(input.telegramId).trim();
   if (!/^[a-zA-Z0-9_-]{1,100}$/.test(cleanId)) {
     throw new Error('Invalid Telegram user identifier');
@@ -990,7 +997,10 @@ export function createServerUserAccount(input: {
     ...(validatedCountry ? { country: validatedCountry } : {}),
     ...(cleanLanguage ? { language: cleanLanguage } : {}),
     authMethod: 'telegram',
-    createdAt: new Date().toISOString(),
+    permanent: true,
+    createdAt: new Date(nowMs).toISOString(),
+    lastPlayedAt: new Date(nowMs).toISOString(),
+    lastPlayedAtMs: nowMs,
   };
   const hadProfile = Object.prototype.hasOwnProperty.call(store.profiles, uid);
   const prevProfile = hadProfile ? store.profiles[uid] : undefined;
@@ -1178,7 +1188,22 @@ export function updateServerUserAccount(
     ...(resolvedLanguage ? { language: resolvedLanguage } : {}),
     ...(nextLastNameChangedAt ? { lastNameChangedAt: nextLastNameChangedAt } : {}),
     authMethod: 'telegram',
+    permanent: true,
     createdAt: existing?.createdAt || new Date(nowMs).toISOString(),
+    ...(existing?.lastPlayedAt ? { lastPlayedAt: existing.lastPlayedAt } : {}),
+    ...(typeof existing?.lastPlayedAtMs === 'number' && Number.isFinite(existing.lastPlayedAtMs)
+      ? { lastPlayedAtMs: existing.lastPlayedAtMs }
+      : {}),
+    ...(existing?.lastInactivityReminderSentAt
+      ? { lastInactivityReminderSentAt: existing.lastInactivityReminderSentAt }
+      : {}),
+    ...(typeof existing?.lastInactivityReminderSentAtMs === 'number' &&
+    Number.isFinite(existing.lastInactivityReminderSentAtMs)
+      ? { lastInactivityReminderSentAtMs: existing.lastInactivityReminderSentAtMs }
+      : {}),
+    ...(existing?.lastReminderBlockedAt
+      ? { lastReminderBlockedAt: existing.lastReminderBlockedAt }
+      : {}),
   };
   const hadUser = Object.prototype.hasOwnProperty.call(store.users, cleanId);
   const prevUser = hadUser ? store.users[cleanId] : undefined;
@@ -1235,6 +1260,168 @@ export function deleteServerUserByTelegramId(telegramId: string): void {
   if (store.users?.[cleanId]) {
     delete store.users[cleanId];
     persistStore();
+  }
+}
+
+export interface InactivityReminderCandidate {
+  telegramId: string;
+  uid: string;
+  displayName: string;
+  chatId: string;
+  lastPlayedAtMs: number;
+}
+
+function resolveUserByTelegramIdOrUid(
+  store: StoreData,
+  telegramIdOrUid: string,
+): { key: string; record: BunaBoltUserRecord } | null {
+  const clean = String(telegramIdOrUid ?? '').trim();
+  if (!clean || !store.users) return null;
+  if (store.users[clean]) {
+    return { key: clean, record: store.users[clean] };
+  }
+  const stripped = clean.startsWith('tg_') ? clean.slice(3) : clean;
+  if (stripped && store.users[stripped]) {
+    return { key: stripped, record: store.users[stripped] };
+  }
+  for (const [key, entry] of Object.entries(store.users)) {
+    if (entry?.uid === clean || entry?.telegramId === stripped) {
+      return { key, record: entry };
+    }
+  }
+  return null;
+}
+
+function applyUserActivityUpdate(
+  store: StoreData,
+  telegramIdOrUid: string,
+  nowMs: number,
+): BunaBoltUserRecord | null {
+  const found = resolveUserByTelegramIdOrUid(store, telegramIdOrUid);
+  if (!found) return null;
+  const prevMs =
+    typeof found.record.lastPlayedAtMs === 'number' && Number.isFinite(found.record.lastPlayedAtMs)
+      ? found.record.lastPlayedAtMs
+      : 0;
+  const effectiveNowMs = Math.max(prevMs, nowMs);
+  const {
+    lastInactivityReminderSentAt: _clearedSentIso,
+    lastInactivityReminderSentAtMs: _clearedSentMs,
+    ...rest
+  } = found.record;
+  const updated: BunaBoltUserRecord = {
+    ...rest,
+    permanent: true,
+    lastPlayedAt: new Date(effectiveNowMs).toISOString(),
+    lastPlayedAtMs: effectiveNowMs,
+  };
+  store.users![found.key] = updated;
+  return updated;
+}
+
+export function recordServerUserActivity(
+  telegramIdOrUid: string,
+  nowMs: number = Date.now(),
+): BunaBoltUserRecord | null {
+  const store = getStore();
+  const found = resolveUserByTelegramIdOrUid(store, telegramIdOrUid);
+  if (!found) return null;
+  const prevRecord = found.record;
+  const updated = applyUserActivityUpdate(store, telegramIdOrUid, nowMs);
+  if (!updated) return null;
+  try {
+    persistStore(true);
+  } catch (err) {
+    store.users![found.key] = prevRecord;
+    throw err;
+  }
+  return { ...updated };
+}
+
+function getEffectiveLastPlayedMs(user: BunaBoltUserRecord): number {
+  if (
+    typeof user.lastPlayedAtMs === 'number' &&
+    Number.isFinite(user.lastPlayedAtMs) &&
+    user.lastPlayedAtMs > 0
+  ) {
+    return user.lastPlayedAtMs;
+  }
+  const fromLastPlayed = user.lastPlayedAt ? Date.parse(user.lastPlayedAt) : Number.NaN;
+  if (Number.isFinite(fromLastPlayed) && fromLastPlayed > 0) {
+    return fromLastPlayed;
+  }
+  const fromCreated = user.createdAt ? Date.parse(user.createdAt) : Number.NaN;
+  if (Number.isFinite(fromCreated) && fromCreated > 0) {
+    return fromCreated;
+  }
+  return 0;
+}
+
+export function listInactivityReminderCandidates(
+  nowMs: number = Date.now(),
+  thresholdMs: number = 90 * 24 * 60 * 60 * 1000,
+): InactivityReminderCandidate[] {
+  const store = getStore();
+  const users = store.users ?? {};
+  const candidates: InactivityReminderCandidate[] = [];
+
+  for (const user of Object.values(users)) {
+    if (!user?.telegramId) continue;
+    const effectiveLastPlayedMs = getEffectiveLastPlayedMs(user);
+    if (effectiveLastPlayedMs <= 0) continue;
+    if (nowMs - effectiveLastPlayedMs < thresholdMs) continue;
+
+    const sentMs =
+      typeof user.lastInactivityReminderSentAtMs === 'number' &&
+      Number.isFinite(user.lastInactivityReminderSentAtMs) &&
+      user.lastInactivityReminderSentAtMs > 0
+        ? user.lastInactivityReminderSentAtMs
+        : user.lastInactivityReminderSentAt
+          ? Date.parse(user.lastInactivityReminderSentAt)
+          : 0;
+    if (Number.isFinite(sentMs) && sentMs > 0 && sentMs >= effectiveLastPlayedMs) {
+      continue;
+    }
+
+    const chatId = store.botChats?.[user.telegramId]?.chatId || user.telegramId;
+    candidates.push({
+      telegramId: user.telegramId,
+      uid: user.uid,
+      displayName: sanitizeDisplayName(user.displayName || user.name, 40),
+      chatId,
+      lastPlayedAtMs: effectiveLastPlayedMs,
+    });
+  }
+
+  return candidates.sort((a, b) => a.lastPlayedAtMs - b.lastPlayedAtMs);
+}
+
+export function markInactivityReminderResult(
+  telegramId: string,
+  result: { status: 'sent' | 'blocked'; nowMs?: number },
+): void {
+  const store = getStore();
+  const found = resolveUserByTelegramIdOrUid(store, telegramId);
+  if (!found) return;
+  const nowMs = result.nowMs ?? Date.now();
+  const nowIso = new Date(nowMs).toISOString();
+  const prevRecord = found.record;
+  const next: BunaBoltUserRecord = {
+    ...prevRecord,
+    permanent: true,
+    lastInactivityReminderSentAt: nowIso,
+    lastInactivityReminderSentAtMs: nowMs,
+    ...(result.status === 'blocked' ? { lastReminderBlockedAt: nowIso } : {}),
+  };
+  if (result.status === 'sent') {
+    delete next.lastReminderBlockedAt;
+  }
+  store.users![found.key] = next;
+  try {
+    persistStore(true);
+  } catch (err) {
+    store.users![found.key] = prevRecord;
+    throw err;
   }
 }
 
@@ -1335,20 +1522,13 @@ function applyProfileBestToLeaderboardEntry(
   profile: PlayerProfile,
   displayNameFallback: string,
   nowMs: number,
-  options?: { onlyIfCurrentWeekExists?: boolean },
 ): boolean {
   const bestScore = Math.max(0, Math.floor(profile.bestScore));
   if (bestScore <= 0) {
     return false;
   }
-  const weekStartMs = getUtcWeekStartMs(nowMs);
   const existing = store.leaderboard[uid];
-  const existingInCurrentWeek = existing ? isTimestampInUtcWeek(existing.updatedAtMs, weekStartMs) : false;
-
-  if (options?.onlyIfCurrentWeekExists && !existingInCurrentWeek) {
-    return false;
-  }
-  if (existing && existingInCurrentWeek && existing.score >= bestScore) {
+  if (existing && existing.score >= bestScore) {
     return false;
   }
 
@@ -1361,6 +1541,10 @@ function applyProfileBestToLeaderboardEntry(
     : sanitizeAvatarOrPresetUrl(existing?.photoUrl ?? null);
   const country = publicMeta.country ?? validateOnboardingCountry(existing?.country ?? null);
   const distance = Math.max(existing?.distance ?? 0, Math.max(0, Math.floor(profile.bestDistance)));
+  const achievementTs =
+    typeof profile.updatedAtMs === 'number' && Number.isFinite(profile.updatedAtMs) && profile.updatedAtMs > 0
+      ? profile.updatedAtMs
+      : nowMs;
 
   store.leaderboard[uid] = {
     userId: uid,
@@ -1376,7 +1560,7 @@ function applyProfileBestToLeaderboardEntry(
     characterId: VALID_RUNNERS.includes(profile.selectedRunner)
       ? profile.selectedRunner
       : existing?.characterId ?? 'abebe',
-    updatedAtMs: nowMs,
+    updatedAtMs: achievementTs,
     ...(existing?.lastRunId ? { lastRunId: existing.lastRunId } : {}),
   };
   return true;
@@ -1479,7 +1663,12 @@ export function saveServerProfile(
     return prevProfile!;
   }
 
-  // Cross-device monotonic merge: union unlocks, take max of stats/currencies/upgrades, preserve recent outfit choices
+  // Guard against a stale device cache overwriting newer display/runner/outfit choices.
+  const prevUpdatedAtMs = prevProfile?.updatedAtMs ?? 0;
+  const isStaleIncoming =
+    Boolean(prevProfile) && prevUpdatedAtMs > 0 && incomingUpdatedAtMs > 0 && incomingUpdatedAtMs < prevUpdatedAtMs;
+
+  // Cross-device monotonic merge: union unlocks, take max of stats/currencies/upgrades, preserve newer choices
   const mergedRunners = Array.from(
     new Set([...(prevProfile?.unlockedRunners ?? ['abebe']), ...sanitizedIncoming.unlockedRunners]),
   ).filter((r): r is RunnerId => VALID_RUNNERS.includes(r as RunnerId));
@@ -1493,8 +1682,11 @@ export function saveServerProfile(
     dawit: Array.from(new Set([...prevUnlockedOutfits.dawit, ...incomingUnlockedOutfits.dawit])),
   });
 
+  const preferredEquipped = isStaleIncoming
+    ? prevProfile?.equippedOutfits ?? sanitizedIncoming.equippedOutfits
+    : sanitizedIncoming.equippedOutfits ?? prevProfile?.equippedOutfits;
   const mergedEquippedOutfits = sanitizeEquippedOutfits(
-    sanitizedIncoming.equippedOutfits ?? prevProfile?.equippedOutfits,
+    preferredEquipped,
     mergedUnlockedOutfits,
   );
 
@@ -1503,17 +1695,24 @@ export function saveServerProfile(
     ...sanitizedIncoming.completedMissionIds,
   ]).slice(0, 5000);
 
+  const preferredRunner = isStaleIncoming
+    ? prevProfile?.selectedRunner ?? sanitizedIncoming.selectedRunner
+    : sanitizedIncoming.selectedRunner;
+  const preferredDisplayName = isStaleIncoming
+    ? prevProfile?.displayName || sanitizedIncoming.displayName || displayNameFallback
+    : sanitizedIncoming.displayName || prevProfile?.displayName || displayNameFallback;
+
   const clean: PlayerProfile = {
-    ...sanitizedIncoming,
-    displayName: sanitizeDisplayName(sanitizedIncoming.displayName || prevProfile?.displayName || displayNameFallback, 40),
+    ...(isStaleIncoming && prevProfile ? prevProfile : sanitizedIncoming),
+    displayName: sanitizeDisplayName(preferredDisplayName, 40),
     totalSini: Math.max(prevProfile?.totalSini ?? 0, sanitizedIncoming.totalSini),
     totalRekebots: Math.max(prevProfile?.totalRekebots ?? 0, sanitizedIncoming.totalRekebots),
     bestScore: Math.max(prevProfile?.bestScore ?? 0, sanitizedIncoming.bestScore),
     bestDistance: Math.max(prevProfile?.bestDistance ?? 0, sanitizedIncoming.bestDistance),
     runsCompleted: Math.max(prevProfile?.runsCompleted ?? 0, sanitizedIncoming.runsCompleted),
     freeSurpriseBoxes: Math.max(prevProfile?.freeSurpriseBoxes ?? 0, sanitizedIncoming.freeSurpriseBoxes ?? 0),
-    selectedRunner: mergedRunners.includes(sanitizedIncoming.selectedRunner)
-      ? sanitizedIncoming.selectedRunner
+    selectedRunner: mergedRunners.includes(preferredRunner)
+      ? preferredRunner
       : prevProfile?.selectedRunner ?? 'abebe',
     unlockedRunners: mergedRunners.slice(0, 10),
     unlockedOutfits: mergedUnlockedOutfits,
@@ -1536,7 +1735,9 @@ export function saveServerProfile(
       ),
     },
     missionStats: mergeMissionStats(prevProfile?.missionStats, sanitizedIncoming.missionStats),
-    updatedAtMs: Math.max(prevProfile?.updatedAtMs ?? 0, incomingUpdatedAtMs, nowMs),
+    updatedAtMs: isStaleIncoming
+      ? prevUpdatedAtMs
+      : Math.max(prevUpdatedAtMs, incomingUpdatedAtMs, nowMs),
     resetAtMs: Math.max(serverResetAtMs, incomingResetAtMs) || undefined,
   };
 
@@ -1572,7 +1773,12 @@ export function resetServerProfileAndScore(
   const hadLeaderboard = Object.prototype.hasOwnProperty.call(store.leaderboard, uid);
   const prevLeaderboard = store.leaderboard[uid];
 
-  // Reset only gameplay progress & leaderboard entry; preserve store.users identity untouched.
+  // Reset only gameplay progress & leaderboard entry; preserve permanent store.users identity untouched.
+  const userLookup = resolveUserByTelegramIdOrUid(store, uid);
+  const prevUser = userLookup?.record;
+  if (userLookup && prevUser && !prevUser.permanent) {
+    store.users![userLookup.key] = { ...prevUser, permanent: true };
+  }
   const fresh = createServerDefaultProfile(uid, displayName);
   fresh.resetAtMs = nowMs;
   fresh.updatedAtMs = nowMs;
@@ -1631,14 +1837,14 @@ export function submitServerLeaderboardRun(
   // Enforce exact scoring formula server-side (+1/Sini, +3/Rekebot, +5/s active power-up)
   const score = calculateFinalScore(distance, multiplier, sini, rekebots, powerUpScoreBonus);
   const cleanName = sanitizeDisplayName(runnerName, 32);
-  const weekStartMs = getUtcWeekStartMs(nowMs);
   const existing = store.leaderboard[uid];
-  const existingInCurrentWeek = existing ? isTimestampInUtcWeek(existing.updatedAtMs, weekStartMs) : false;
 
   if (existing && cleanRunId && existing.lastRunId === cleanRunId) {
     return { submitted: false, isNewBest: false, duplicate: true, entry: existing };
   }
 
+  const userLookup = resolveUserByTelegramIdOrUid(store, uid);
+  const prevUserRecord = userLookup?.record;
   const hadProfile = Object.prototype.hasOwnProperty.call(store.profiles, uid);
   const prevProfile = hadProfile ? store.profiles[uid] : undefined;
   const hadLeaderboard = Object.prototype.hasOwnProperty.call(store.leaderboard, uid);
@@ -1650,10 +1856,14 @@ export function submitServerLeaderboardRun(
   const profileNeedsBestUpdate =
     nextProfileBest > existingProfileBest || nextProfileBestDistance > existingProfileBestDistance;
 
-  // Only overwrite the leaderboard entry when no current-week entry exists or the score is strictly higher.
-  const shouldUpdateLeaderboard = !existing || !existingInCurrentWeek || score > existing.score;
+  // Record player activity on run submission so 90-day inactivity reminder eligibility resets.
+  const activityUpdated = Boolean(applyUserActivityUpdate(store, uid, nowMs));
+
+  // Canonical all-time Top 10: only overwrite the leaderboard entry when no entry exists or the score is strictly higher.
+  // Ties preserve the existing entry so the earliest achievement timestamp wins deterministically.
+  const shouldUpdateLeaderboard = !existing || score > existing.score;
   if (!shouldUpdateLeaderboard) {
-    let mutated = false;
+    let mutated = activityUpdated;
     if (profileNeedsBestUpdate) {
       const updatedProfile = sanitizeServerProfile(uid, cleanName, {
         ...(prevProfile ?? createServerDefaultProfile(uid, cleanName)),
@@ -1663,20 +1873,18 @@ export function submitServerLeaderboardRun(
       store.profiles[uid] = updatedProfile;
       mutated = true;
     }
-    // If a current-week leaderboard row somehow lagged behind profile.bestScore, heal it automatically.
+    // If the leaderboard row somehow lagged behind profile.bestScore, heal it automatically.
     const activeProfile = store.profiles[uid];
-    if (
-      activeProfile &&
-      applyProfileBestToLeaderboardEntry(store, uid, activeProfile, cleanName, nowMs, {
-        onlyIfCurrentWeekExists: true,
-      })
-    ) {
+    if (activeProfile && applyProfileBestToLeaderboardEntry(store, uid, activeProfile, cleanName, nowMs)) {
       mutated = true;
     }
     if (mutated) {
       try {
         persistStore(true);
       } catch (err) {
+        if (userLookup && prevUserRecord) {
+          store.users![userLookup.key] = prevUserRecord;
+        }
         if (hadProfile && prevProfile) {
           store.profiles[uid] = prevProfile;
         } else {
@@ -1731,6 +1939,9 @@ export function submitServerLeaderboardRun(
   try {
     persistStore(true);
   } catch (err) {
+    if (userLookup && prevUserRecord) {
+      store.users![userLookup.key] = prevUserRecord;
+    }
     if (hadLeaderboard && prevLeaderboard) {
       store.leaderboard[uid] = prevLeaderboard;
     } else {
@@ -1746,56 +1957,130 @@ export function submitServerLeaderboardRun(
 
   return {
     submitted: true,
-    isNewBest: !existingInCurrentWeek || score > existing.score,
+    isNewBest: !existing || score > existing.score,
     entry: nextEntry,
   };
+}
+
+export function compareLeaderboardEntries(a: LeaderboardEntry, b: LeaderboardEntry): number {
+  if (b.score !== a.score) {
+    return b.score - a.score;
+  }
+  const aTs =
+    typeof a.updatedAtMs === 'number' && Number.isFinite(a.updatedAtMs) && a.updatedAtMs > 0
+      ? a.updatedAtMs
+      : Number.MAX_SAFE_INTEGER;
+  const bTs =
+    typeof b.updatedAtMs === 'number' && Number.isFinite(b.updatedAtMs) && b.updatedAtMs > 0
+      ? b.updatedAtMs
+      : Number.MAX_SAFE_INTEGER;
+  if (aTs !== bTs) {
+    return aTs - bTs;
+  }
+  return String(a.userId).localeCompare(String(b.userId));
+}
+
+function shouldReplaceLeaderboardCandidate(prev: LeaderboardEntry, next: LeaderboardEntry): boolean {
+  if (next.score !== prev.score) {
+    return next.score > prev.score;
+  }
+  const nextTs =
+    typeof next.updatedAtMs === 'number' && Number.isFinite(next.updatedAtMs) && next.updatedAtMs > 0
+      ? next.updatedAtMs
+      : Number.MAX_SAFE_INTEGER;
+  const prevTs =
+    typeof prev.updatedAtMs === 'number' && Number.isFinite(prev.updatedAtMs) && prev.updatedAtMs > 0
+      ? prev.updatedAtMs
+      : Number.MAX_SAFE_INTEGER;
+  return nextTs < prevTs;
 }
 
 export function mergeLeaderboardEntries(
   primary: LeaderboardEntry[],
   secondary: LeaderboardEntry[],
   limitCount = LEADERBOARD_TOP_LIMIT,
-  nowMs: number = Date.now(),
+  _nowMs: number = Date.now(),
 ): LeaderboardEntry[] {
-  const weekStartMs = getUtcWeekStartMs(nowMs);
   const byUser = new Map<string, LeaderboardEntry>();
   for (const entry of [...secondary, ...primary]) {
-    if (
-      entry.updatedAtMs !== undefined &&
-      !isTimestampInUtcWeek(entry.updatedAtMs, weekStartMs)
-    ) {
+    if (!entry?.userId || !Number.isFinite(entry.score) || entry.score <= 0) {
       continue;
     }
     const prev = byUser.get(entry.userId);
-    if (!prev || entry.score > prev.score) {
+    if (!prev || shouldReplaceLeaderboardCandidate(prev, entry)) {
       byUser.set(entry.userId, entry);
     }
   }
   return Array.from(byUser.values())
-    .sort((a, b) => b.score - a.score)
+    .sort(compareLeaderboardEntries)
     .slice(0, limitCount);
 }
 
 export function listServerLeaderboard(
   limitCount = LEADERBOARD_TOP_LIMIT,
-  nowMs: number = Date.now(),
+  _nowMs: number = Date.now(),
 ): LeaderboardEntry[] {
   const store = getStore();
-  const weekStartMs = getUtcWeekStartMs(nowMs);
-  return Object.values(store.leaderboard)
-    .filter((entry) => isTimestampInUtcWeek(entry.updatedAtMs, weekStartMs))
-    .map((entry) => {
-      const publicMeta = lookupPublicUserLeaderboardMeta(store, entry.userId);
-      return {
-        ...entry,
-        runnerName: publicMeta.displayName ?? sanitizeDisplayName(entry.runnerName, 32),
-        photoUrl: publicMeta.hasUser
-          ? publicMeta.photoUrl
-          : sanitizeAvatarOrPresetUrl(entry.photoUrl ?? null),
-        country: publicMeta.country ?? validateOnboardingCountry(entry.country ?? null),
-      };
-    })
-    .sort((a, b) => b.score - a.score)
+  const byUser = new Map<string, LeaderboardEntry>();
+
+  for (const entry of Object.values(store.leaderboard)) {
+    if (!entry?.userId || !Number.isFinite(entry.score) || entry.score <= 0) {
+      continue;
+    }
+    const publicMeta = lookupPublicUserLeaderboardMeta(store, entry.userId);
+    byUser.set(entry.userId, {
+      ...entry,
+      runnerName: publicMeta.displayName ?? sanitizeDisplayName(entry.runnerName, 32),
+      photoUrl: publicMeta.hasUser
+        ? publicMeta.photoUrl
+        : sanitizeAvatarOrPresetUrl(entry.photoUrl ?? null),
+      country: publicMeta.country ?? validateOnboardingCountry(entry.country ?? null),
+    });
+  }
+
+  // Reconcile every registered account's canonical profile.bestScore so qualifying Top 10
+  // players are never dropped even if a leaderboard row was missing or lagged behind.
+  const users = store.users ?? {};
+  for (const user of Object.values(users)) {
+    if (!user?.uid) continue;
+    const profile = store.profiles[user.uid];
+    if (!profile) continue;
+    const bestScore = Math.max(0, Math.floor(profile.bestScore));
+    if (bestScore <= 0) continue;
+
+    const existing = byUser.get(user.uid);
+    if (existing && existing.score >= bestScore) {
+      continue;
+    }
+
+    const publicMeta = lookupPublicUserLeaderboardMeta(store, user.uid);
+    const tsMs =
+      typeof profile.updatedAtMs === 'number' && Number.isFinite(profile.updatedAtMs) && profile.updatedAtMs > 0
+        ? profile.updatedAtMs
+        : getEffectiveLastPlayedMs(user);
+    byUser.set(user.uid, {
+      userId: user.uid,
+      runnerName:
+        publicMeta.displayName ?? sanitizeDisplayName(existing?.runnerName || profile.displayName, 32),
+      photoUrl: publicMeta.hasUser
+        ? publicMeta.photoUrl
+        : sanitizeAvatarOrPresetUrl(existing?.photoUrl ?? null),
+      country: publicMeta.country ?? validateOnboardingCountry(existing?.country ?? null),
+      score: bestScore,
+      distance: Math.max(existing?.distance ?? 0, Math.max(0, Math.floor(profile.bestDistance))),
+      multiplier: Math.max(1, existing?.multiplier ?? 1),
+      sini: Math.max(0, existing?.sini ?? 0),
+      powerups: Math.max(0, existing?.powerups ?? 0),
+      rekebots: Math.max(0, existing?.rekebots ?? 0),
+      characterId: VALID_RUNNERS.includes(profile.selectedRunner)
+        ? profile.selectedRunner
+        : existing?.characterId ?? 'abebe',
+      updatedAtMs: tsMs || undefined,
+    });
+  }
+
+  return Array.from(byUser.values())
+    .sort(compareLeaderboardEntries)
     .slice(0, limitCount);
 }
 

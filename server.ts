@@ -41,6 +41,7 @@ import {
   PhoneInvalidError,
   PhoneRequiredError,
   recordBotChatStart,
+  recordServerUserActivity,
   resetServerProfileAndScore,
   saveServerProfile,
   submitServerLeaderboardRun,
@@ -52,10 +53,12 @@ import {
   UsernameRequiredError,
   verifyPasswordScrypt,
 } from './server/store.ts';
+import {
+  REMINDER_SWEEP_INTERVAL_MS,
+  runInactivityReminderSweep,
+} from './server/inactivityReminder.ts';
 import type { LeaderboardEntry, RunnerId } from './src/game/types.ts';
 import {
-  getUtcWeekStartMs,
-  isTimestampInUtcWeek,
   LEADERBOARD_TOP_LIMIT,
   sanitizeAvatarOrPresetUrl,
   TELEGRAM_BOT_URL,
@@ -91,6 +94,43 @@ function verifyWebhookSecretHeader(headerValue: unknown): boolean {
     return false;
   }
   return crypto.timingSafeEqual(a, b);
+}
+
+function verifyInactivityCronHeader(req: express.Request): {
+  configured: boolean;
+  authorized: boolean;
+} {
+  const expected = (
+    process.env['INACTIVITY_CRON_SECRET'] ||
+    process.env['TELEGRAM_WEBHOOK_SECRET'] ||
+    ''
+  ).trim();
+  if (!expected) {
+    // Fail closed when no secret is configured.
+    return { configured: false, authorized: false };
+  }
+  const authHeader = req.headers['authorization'];
+  const bearerToken =
+    typeof authHeader === 'string' && /^Bearer\s+/i.test(authHeader)
+      ? authHeader.replace(/^Bearer\s+/i, '').trim()
+      : '';
+  const candidate =
+    (typeof req.headers['x-inactivity-cron-secret'] === 'string'
+      ? req.headers['x-inactivity-cron-secret'].trim()
+      : '') ||
+    (typeof req.headers['x-telegram-bot-api-secret-token'] === 'string'
+      ? req.headers['x-telegram-bot-api-secret-token'].trim()
+      : '') ||
+    bearerToken;
+  if (!candidate) {
+    return { configured: true, authorized: false };
+  }
+  const a = Buffer.from(candidate, 'utf8');
+  const b = Buffer.from(expected, 'utf8');
+  if (a.length !== b.length) {
+    return { configured: true, authorized: false };
+  }
+  return { configured: true, authorized: crypto.timingSafeEqual(a, b) };
 }
 
 const app = express();
@@ -1449,7 +1489,6 @@ async function fetchPublicFirestoreLeaderboard(): Promise<LeaderboardEntry[]> {
     }>;
 
     const validRunners = new Set<RunnerId>(['abebe', 'selam', 'dawit']);
-    const weekStartMs = getUtcWeekStartMs();
     const parsed: LeaderboardEntry[] = [];
     for (const row of rows) {
       const fields = row.document?.fields;
@@ -1471,9 +1510,6 @@ async function fetchPublicFirestoreLeaderboard(): Promise<LeaderboardEntry[]> {
           : Number.isFinite(updatedFromDoc) && updatedFromDoc > 0
             ? updatedFromDoc
             : 0;
-      if (!isTimestampInUtcWeek(updatedAtMs, weekStartMs)) {
-        continue;
-      }
       parsed.push({
         userId: fields['userId']?.stringValue || docId,
         runnerName: fields['runnerName']?.stringValue || 'Runner',
@@ -1622,6 +1658,74 @@ app.post('/api/leaderboard', requireTelegramMiniApp, async (req, res) => {
   }
 });
 
+app.post('/api/activity/run-start', requireTelegramMiniApp, (req, res) => {
+  if (!checkOriginIfPresent(req, res)) {
+    return;
+  }
+  const auth = resolveAuthenticatedSession(req, res, { allowVerifiedInitDataSession: true });
+  if (!auth.ok) {
+    res.status(401).json({
+      ok: false,
+      code: 'NOT_SIGNED_IN',
+      reason: auth.primaryReason,
+      error: 'Not signed in with Telegram',
+    });
+    return;
+  }
+  try {
+    const updated = recordServerUserActivity(auth.user.telegramId, Date.now());
+    res.status(200).json({
+      ok: true,
+      lastPlayedAt: updated?.lastPlayedAt ?? null,
+    });
+  } catch (err) {
+    console.error('[activity:run-start] Failed to record user activity:', err);
+    res.status(500).json({
+      ok: false,
+      code: 'ACTIVITY_UPDATE_FAILED',
+      error: 'Unable to record activity.',
+    });
+  }
+});
+
+app.post('/api/internal/inactivity-reminders/run', async (req, res) => {
+  const auth = verifyInactivityCronHeader(req);
+  if (!auth.configured) {
+    res.status(503).json({
+      ok: false,
+      code: 'CRON_SECRET_NOT_CONFIGURED',
+      error: 'Inactivity reminder secret is not configured on the server.',
+    });
+    return;
+  }
+  if (!auth.authorized) {
+    res.status(401).json({
+      ok: false,
+      code: 'UNAUTHORIZED',
+      error: 'Invalid inactivity reminder secret.',
+    });
+    return;
+  }
+  try {
+    const liveMiniAppUrl = resolveLiveMiniAppUrl(
+      req.headers['x-forwarded-host'] || req.headers.host,
+      req.headers['x-forwarded-proto'],
+    );
+    const summary = await runInactivityReminderSweep({
+      nowMs: Date.now(),
+      miniAppUrl: liveMiniAppUrl || process.env['APP_URL'] || null,
+    });
+    res.status(200).json({ ok: true, summary });
+  } catch (err) {
+    console.error('[inactivity-reminders] Sweep failed:', err);
+    res.status(500).json({
+      ok: false,
+      code: 'REMINDER_SWEEP_FAILED',
+      error: 'Inactivity reminder sweep failed.',
+    });
+  }
+});
+
 app.post('/api/telegram/webhook', async (req, res) => {
   if (!verifyWebhookSecretHeader(req.headers['x-telegram-bot-api-secret-token'])) {
     res.status(401).json({ ok: false, error: 'Invalid webhook secret' });
@@ -1722,6 +1826,31 @@ async function startServer() {
   }
   app.listen(port, '0.0.0.0', () => {
     console.log(`Server listening on http://0.0.0.0:${port}`);
+
+    // Lightweight hourly inactivity reminder sweep when bot token is configured.
+    if (resolveTelegramBotToken()) {
+      let sweepRunning = false;
+      const runScheduledSweep = () => {
+        if (sweepRunning) return;
+        sweepRunning = true;
+        const appUrl = (process.env['APP_URL'] || '').trim() || null;
+        void runInactivityReminderSweep({ miniAppUrl: appUrl })
+          .then((summary) => {
+            if (summary.scanned > 0) {
+              console.log(
+                `[inactivity-reminders] scanned=${summary.scanned} sent=${summary.sent} blocked=${summary.blocked} rateLimited=${summary.rateLimited} failed=${summary.failed}`,
+              );
+            }
+          })
+          .catch((err) => {
+            console.error('[inactivity-reminders] Scheduled sweep error:', err);
+          })
+          .finally(() => {
+            sweepRunning = false;
+          });
+      };
+      setInterval(runScheduledSweep, REMINDER_SWEEP_INTERVAL_MS).unref();
+    }
   });
 }
 

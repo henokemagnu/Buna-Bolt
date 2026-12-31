@@ -95,6 +95,7 @@ import {
   openRunUnopenedAgelgel,
   purchaseProfileUpgrade,
   purchaseSurpriseBox,
+  recordRunStartActivity,
   resetProgressProfile,
   saveCloudProfileWithQueue,
   saveLocalProfile,
@@ -1015,6 +1016,9 @@ function BunaBoltApp() {
       getMultiplierForCompletedMissions(profileRef.current.completedMissionIds),
     );
     worldRef.current?.startRun();
+    if (telegramUserRef.current) {
+      recordRunStartActivity();
+    }
   }, [clearMilestoneToastState, clearMissionToastState, initMissionRunTrack]);
 
   const handleLaunchFromLobby = useCallback(() => {
@@ -1045,6 +1049,9 @@ function BunaBoltApp() {
       getMultiplierForCompletedMissions(profileRef.current.completedMissionIds),
     );
     worldRef.current?.launchFromLobby();
+    if (telegramUserRef.current) {
+      recordRunStartActivity();
+    }
   }, [clearMilestoneToastState, clearMissionToastState, initMissionRunTrack]);
 
   const handleSkipLaunch = useCallback(() => {

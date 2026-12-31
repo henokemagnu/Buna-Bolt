@@ -599,6 +599,7 @@ export async function sendTelegramBotMessage(params: {
   httpStatus?: number;
   botApiError?: string;
   botNotStarted?: boolean;
+  retryAfterSec?: number;
 }> {
   const botToken = (params.botToken ?? resolveTelegramBotToken())?.trim() || null;
   if (!botToken) {
@@ -623,15 +624,22 @@ export async function sendTelegramBotMessage(params: {
     const data = (await resp.json().catch(() => ({}))) as {
       ok?: boolean;
       description?: string;
+      parameters?: { retry_after?: number };
     };
 
     if (!resp.ok || !data.ok) {
       const desc = data.description || `Telegram Bot API returned HTTP ${resp.status}`;
+      const rawRetry = data.parameters?.retry_after;
+      const retryAfterSec =
+        resp.status === 429 && typeof rawRetry === 'number' && Number.isFinite(rawRetry) && rawRetry > 0
+          ? Math.ceil(rawRetry)
+          : undefined;
       return {
         ok: false,
         httpStatus: resp.status,
         botApiError: desc,
         botNotStarted: isTelegramBotNotStartedError(resp.status, desc),
+        ...(retryAfterSec !== undefined ? { retryAfterSec } : {}),
       };
     }
 
