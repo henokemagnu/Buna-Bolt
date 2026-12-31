@@ -3638,7 +3638,7 @@ export function mountBunaWorld(
                 col.siniState = 'popping';
                 col.popElapsed = 0;
                 surpriseBoxesCollected += 1;
-                audioManager.playRekebotPickup(col.lane);
+                audioManager.playAgelgelPickup(col.lane);
                 emitParticles(col.mesh.position.x, col.mesh.position.y + 0.16, col.z, 0xfde047, 16);
                 emitParticles(col.mesh.position.x, col.mesh.position.y + 0.08, col.z, 0x7c3f1c, 10);
                 triggerGlowRing(col.mesh.position.x, col.mesh.position.y + 0.12, col.z);

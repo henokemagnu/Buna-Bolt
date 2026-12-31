@@ -149,16 +149,6 @@ export function HudOverlay({
                   </span>
                 </span>
               </div>
-              {(stats.surpriseBoxesCollected ?? 0) > 0 && (
-                <div
-                  data-testid="hud-surprise-boxes"
-                  aria-label="Agelgel"
-                  className="bg-[#231208]/90 border border-[#fbbf24]/70 rounded-lg px-2 py-1 flex items-center gap-1 shadow text-xs font-bold tabular-nums text-[#fde047] leading-none"
-                >
-                  <AgelgelSvgIcon className="w-4 h-4 shrink-0" />
-                  <span>{stats.surpriseBoxesCollected}</span>
-                </div>
-              )}
             </div>
           </div>
 

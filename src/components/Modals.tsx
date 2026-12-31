@@ -732,7 +732,7 @@ export function GameOverModal({
         )}
 
         {/* Free Surprise Box Earned / Banked */}
-        {(collectedBoxesThisRun > 0 || freeBoxesAvailable > 0 || freeBoxReward !== null) && (
+        {(collectedBoxesThisRun > 0 || freeBoxReward !== null) && (
           <div
             data-testid="gameover-free-box-card"
             className="rounded-2xl bg-[#331807] border border-[#f59e0b]/80 p-3 mb-4 space-y-2 text-center"

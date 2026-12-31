@@ -226,6 +226,27 @@ class BunaAudioManager {
     });
   }
 
+  public playAgelgelPickup(lane: LaneIndex | number = 1) {
+    const ctx = this.ensureContext();
+    const out = this.createPannedNode(this.laneToPan(lane));
+    if (!ctx || !out) return;
+    const now = ctx.currentTime;
+    [587.33, 783.99, 1174.66, 1567.98].forEach((f, idx) => {
+      const osc = ctx.createOscillator();
+      const gain = ctx.createGain();
+      const t = now + idx * 0.05;
+      osc.type = 'sine';
+      osc.frequency.setValueAtTime(f, t);
+      gain.gain.setValueAtTime(0.001, t);
+      gain.gain.linearRampToValueAtTime(0.18, t + 0.012);
+      gain.gain.exponentialRampToValueAtTime(0.001, t + 0.26);
+      osc.connect(gain);
+      gain.connect(out);
+      osc.start(t);
+      osc.stop(t + 0.28);
+    });
+  }
+
   public playJump() {
     const ctx = this.ensureContext();
     const out = this.createPannedNode(0);
