@@ -22,7 +22,6 @@ import {
   Sparkles,
   Trash2,
   Trophy,
-  Upload,
   User,
   X,
   Zap,
@@ -102,7 +101,6 @@ import {
   type PhoneAvailabilityState,
 } from './InternationalPhoneField';
 import { PasswordRuleChecklist } from './PasswordRuleChecklist';
-import { processAvatarUploadFile } from '../services/avatarUpload';
 import {
   formatSubscriberDigits,
   getPhoneCountryTemplate,
@@ -135,12 +133,12 @@ import {
   ONBOARDING_MAX_AGE,
   ONBOARDING_MIN_AGE,
   PRESET_AVATARS,
+  sanitizeAvatarId,
+  sanitizeAvatarOrPresetUrl,
   validateDeleteAccountCaptchaInput,
   validateOnboardingAge,
   validateOnboardingCountry,
   validateOnboardingGender,
-  validateOptionalAuthPassword,
-  validateStrictAuthUsername,
   type OnboardingGender,
 } from '../services/profileHelpers';
 import { useLanguage } from './LanguageContext';
@@ -1266,10 +1264,12 @@ export function MissionsModal({ profile, onClose }: MissionsModalProps) {
 }
 
 function LeaderboardAvatar({
+  avatarId,
   photoUrl,
   name,
   ringClass,
 }: {
+  avatarId?: string | null;
   photoUrl?: string | null;
   name: string;
   ringClass: string;
@@ -1278,10 +1278,10 @@ function LeaderboardAvatar({
 
   useEffect(() => {
     setImgFailed(false);
-  }, [photoUrl]);
+  }, [avatarId, photoUrl]);
 
-  const trimmed = typeof photoUrl === 'string' ? photoUrl.trim() : '';
-  const resolvedSrc = !imgFailed && trimmed ? trimmed : DEFAULT_PROFILE_ICON_URL;
+  const sanitizedSrc = sanitizeAvatarOrPresetUrl(avatarId ?? photoUrl ?? null);
+  const resolvedSrc = !imgFailed && sanitizedSrc ? sanitizedSrc : DEFAULT_PROFILE_ICON_URL;
   const isDefaultIcon = resolvedSrc === DEFAULT_PROFILE_ICON_URL;
 
   return (
@@ -1339,7 +1339,6 @@ export function LeaderboardModal({
   loading,
   error,
   modalSyncStatus = 'live',
-  lastSyncedAtMs = null,
   profile,
   isSignedIn,
   currentUserPhotoUrl,
@@ -1352,14 +1351,9 @@ export function LeaderboardModal({
   const topEntries = [...entries]
     .sort(compareLeaderboardEntriesClient)
     .slice(0, LEADERBOARD_TOP_LIMIT);
-  const showEmptyState =
-    !loading && !error && modalSyncStatus === 'live' && topEntries.length === 0;
-  const showBlockingError =
-    !loading && topEntries.length === 0 && (Boolean(error) || modalSyncStatus === 'offline' || modalSyncStatus === 'error');
-  const lastSyncLabel =
-    lastSyncedAtMs && Number.isFinite(lastSyncedAtMs)
-      ? new Date(lastSyncedAtMs).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })
-      : null;
+  const hasSyncError = Boolean(error) || modalSyncStatus === 'error' || modalSyncStatus === 'offline';
+  const showEmptyState = !loading && !hasSyncError && topEntries.length === 0;
+  const showBlockingError = hasSyncError && topEntries.length === 0;
 
   return (
     <div
@@ -1389,38 +1383,16 @@ export function LeaderboardModal({
             </div>
           </div>
           <div className="flex items-center gap-1.5 shrink-0">
-            {modalSyncStatus === 'syncing' ? (
-              <span
-                data-testid="leaderboard-sync-badge"
-                data-status="syncing"
-                className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-full bg-[#381d0e] border border-[#f59e0b]/60 text-[11px] font-bold text-[#fde68a]"
-              >
-                <RefreshCw className="w-3 h-3 animate-spin" />
-                <span>{t.syncSyncing}</span>
-              </span>
-            ) : modalSyncStatus === 'offline' || modalSyncStatus === 'error' ? (
+            {hasSyncError && (
               <button
                 type="button"
-                data-testid="leaderboard-sync-badge"
-                data-status={modalSyncStatus}
+                data-testid="leaderboard-retry-btn"
                 onClick={onRefresh}
-                title={error || (lastSyncLabel ? `${lastSyncLabel}` : undefined)}
+                title={error || t.retry}
                 className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-full bg-[#451a03] hover:bg-[#78350f]/70 border border-[#f97316]/70 text-[11px] font-bold text-[#fed7aa] cursor-pointer"
               >
                 <RefreshCw className="w-3 h-3" />
-                <span>{modalSyncStatus === 'offline' ? t.syncOffline : t.syncRetrying}</span>
-              </button>
-            ) : (
-              <button
-                type="button"
-                data-testid="leaderboard-sync-badge"
-                data-status="live"
-                onClick={onRefresh}
-                title={lastSyncLabel ? `${t.syncLive} · ${lastSyncLabel}` : t.syncLive}
-                className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-full bg-[#14532d]/60 hover:bg-[#14532d]/85 border border-[#4ade80]/60 text-[11px] font-bold text-[#bbf7d0] cursor-pointer"
-              >
-                <span className="w-1.5 h-1.5 rounded-full bg-[#4ade80]" />
-                <span>{t.syncLive}</span>
+                <span>{t.retry}</span>
               </button>
             )}
             <button
@@ -1451,14 +1423,12 @@ export function LeaderboardModal({
         )}
 
         <div className="overflow-y-auto flex-1 space-y-2 pr-1">
-          {loading && topEntries.length === 0 ? (
-            <div className="py-10 text-center text-sm text-[#fde68a]">{t.loadingRankings}</div>
-          ) : showBlockingError ? (
+          {showBlockingError ? (
             <div
               data-testid="leaderboard-error-state"
               className="py-8 text-center text-xs text-[#fca5a5]"
             >
-              <p className="mb-3">{error || (modalSyncStatus === 'offline' ? t.syncOffline : t.syncRetrying)}</p>
+              <p className="mb-3">{error || (modalSyncStatus === 'offline' ? t.syncOffline : t.retry)}</p>
               <button
                 type="button"
                 onClick={onRefresh}
@@ -1475,10 +1445,16 @@ export function LeaderboardModal({
               {t.noOnlineRuns}
             </div>
           ) : topEntries.length === 0 ? (
-            <div className="py-10 text-center text-sm text-[#fde68a]">{t.syncSyncing}</div>
+            <div
+              data-testid="leaderboard-empty-state"
+              className="py-10 text-center text-sm text-[#fde68a]/80 px-3"
+            >
+              {t.noOnlineRuns}
+            </div>
           ) : (
             topEntries.map((entry, idx) => {
               const isMe = entry.userId === profile.uid;
+              const resolvedAvatarId = entry.avatarId ?? null;
               const resolvedPhotoUrl =
                 entry.photoUrl || (isMe ? (currentUserPhotoUrl ?? null) : null);
               const resolvedCountry =
@@ -1543,6 +1519,7 @@ export function LeaderboardModal({
                       </span>
 
                       <LeaderboardAvatar
+                        avatarId={resolvedAvatarId}
                         photoUrl={resolvedPhotoUrl}
                         name={entry.runnerName}
                         ringClass={avatarRingClass}
@@ -4007,17 +3984,9 @@ export function TelegramAuthNoticeModal({
           </p>
 
           <div className="rounded-2xl bg-[#1a0d05] border border-[#0284c7]/60 p-3 flex items-center gap-3">
-            {tgUser.photoUrl ? (
-              <img
-                src={tgUser.photoUrl}
-                alt={previewName}
-                className="w-11 h-11 rounded-full object-cover border border-[#38bdf8]/70 shrink-0"
-              />
-            ) : (
-              <div className="w-11 h-11 rounded-full bg-[#0c4a6e] border border-[#38bdf8]/70 flex items-center justify-center text-sm font-black text-[#e0f2fe] shrink-0">
-                {initialChar}
-              </div>
-            )}
+            <div className="w-11 h-11 rounded-full bg-[#0c4a6e] border border-[#38bdf8]/70 flex items-center justify-center text-sm font-black text-[#e0f2fe] shrink-0">
+              {initialChar}
+            </div>
             <div className="min-w-0 flex-1">
               <div className="text-xs font-bold text-[#e0f2fe] truncate">{previewName}</div>
               <div className="text-[11px] text-[#7dd3fc] truncate">
@@ -4154,14 +4123,11 @@ export function TelegramAuthNoticeModal({
 
 export interface ProfileUpdatePayload {
   name: string;
+  avatarId?: string | null;
   photoUrl: string | null;
   age: number;
   gender: OnboardingGender;
   country: string;
-  username?: string;
-  password?: string;
-  phoneNumber?: string;
-  countryDialCode?: string;
 }
 
 interface ProfileModalProps {
@@ -4184,7 +4150,8 @@ export function ProfileModal({
   const { t, languageMeta } = useLanguage();
   const initialName =
     session?.name || session?.displayName || telegramUser?.displayName || profile.displayName;
-  const initialPhoto = session?.photoUrl ?? telegramUser?.photoUrl ?? null;
+  const initialAvatarId = sanitizeAvatarId(session?.avatarId ?? session?.photoUrl ?? null);
+  const initialPhoto = sanitizeAvatarOrPresetUrl(session?.avatarId ?? session?.photoUrl ?? null);
   const initialAge = typeof session?.age === 'number' ? String(session.age) : '';
   const initialGender: OnboardingGender = session?.gender ?? 'Male';
   const initialCountry = session?.country ?? DEFAULT_COUNTRY_NAME;
@@ -4206,25 +4173,13 @@ export function ProfileModal({
   const hasPasswordSet = Boolean(session?.hasPassword ?? localAccountRecord?.hasPassword);
 
   const [nameInput, setNameInput] = useState(initialName);
-  const [usernameInput, setUsernameInput] = useState(initialUsername);
-  const [passwordInput, setPasswordInput] = useState('');
-  const [showPassword, setShowPassword] = useState(false);
-  const [phoneCountryIso, setPhoneCountryIso] = useState<string>(
-    () => hydratePhoneFieldFromE164(initialPhoneE164).iso,
-  );
-  const [phoneDigitsDisplay, setPhoneDigitsDisplay] = useState<string>(
-    () => hydratePhoneFieldFromE164(initialPhoneE164).digitsDisplay,
-  );
-  const [phoneError, setPhoneError] = useState<string | null>(null);
-  const [phoneAvail, setPhoneAvail] = useState<PhoneAvailabilityState>('idle');
-  const [countryPickerOpen, setCountryPickerOpen] = useState(false);
+  const [selectedAvatarId, setSelectedAvatarId] = useState<string | null>(initialAvatarId);
   const [photoUrl, setPhotoUrl] = useState<string | null>(initialPhoto);
   const [ageInput, setAgeInput] = useState(initialAge);
   const [gender, setGender] = useState<OnboardingGender>(initialGender);
   const [country, setCountry] = useState<string>(initialCountry);
 
   const [imgError, setImgError] = useState(false);
-  const [uploadingPhoto, setUploadingPhoto] = useState(false);
   const [saving, setSaving] = useState(false);
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
   const [savedNotice, setSavedNotice] = useState(false);
@@ -4235,20 +4190,10 @@ export function ProfileModal({
   const [captchaError, setCaptchaError] = useState<string | null>(null);
   const [deleteBusy, setDeleteBusy] = useState(false);
 
-  const fileInputRef = useRef<HTMLInputElement | null>(null);
-  const phoneInputRef = useRef<HTMLInputElement | null>(null);
-  const phoneFocusTimerRef = useRef<number | null>(null);
-  const phoneReqIdRef = useRef(0);
-  const phoneTemplate = getPhoneCountryTemplate(phoneCountryIso);
-  const initialPhoneHydrated = hydratePhoneFieldFromE164(initialPhoneE164);
-
   const isProfileDirty =
     nameInput !== initialName ||
-    usernameInput !== initialUsername ||
-    passwordInput.length > 0 ||
-    phoneCountryIso !== initialPhoneHydrated.iso ||
-    phoneDigitsDisplay !== initialPhoneHydrated.digitsDisplay ||
     photoUrl !== initialPhoto ||
+    selectedAvatarId !== initialAvatarId ||
     ageInput !== initialAge ||
     gender !== initialGender ||
     country !== initialCountry;
@@ -4258,23 +4203,12 @@ export function ProfileModal({
   }, [photoUrl]);
 
   useEffect(() => {
-    return () => {
-      if (phoneFocusTimerRef.current !== null) {
-        window.clearTimeout(phoneFocusTimerRef.current);
-        phoneFocusTimerRef.current = null;
-      }
-    };
-  }, []);
-
-  useEffect(() => {
-    if (!countryPickerOpen && deleteStage === 'idle') return;
+    if (deleteStage === 'idle') return;
     const onKeyDown = (e: KeyboardEvent) => {
       if (e.code === 'Escape') {
         e.preventDefault();
         e.stopPropagation();
-        if (countryPickerOpen) {
-          setCountryPickerOpen(false);
-        } else if (deleteStage !== 'idle' && !deleteBusy) {
+        if (!deleteBusy) {
           setDeleteStage('idle');
           setCaptchaInput('');
           setCaptchaError(null);
@@ -4283,73 +4217,7 @@ export function ProfileModal({
     };
     window.addEventListener('keydown', onKeyDown, true);
     return () => window.removeEventListener('keydown', onKeyDown, true);
-  }, [countryPickerOpen, deleteStage, deleteBusy]);
-
-  const schedulePhoneFocus = () => {
-    if (phoneFocusTimerRef.current !== null) window.clearTimeout(phoneFocusTimerRef.current);
-    phoneFocusTimerRef.current = window.setTimeout(() => {
-      phoneFocusTimerRef.current = null;
-      phoneInputRef.current?.focus();
-    }, 30);
-  };
-
-  const handleOpenPhoneCountryPicker = () => {
-    if (saving || uploadingPhoto) return;
-    setCountryPickerOpen(true);
-  };
-
-  const handleClosePhoneCountryPicker = () => {
-    setCountryPickerOpen(false);
-    schedulePhoneFocus();
-  };
-
-  const handleSelectPhoneCountryTemplate = (tpl: PhoneCountryTemplate) => {
-    setPhoneCountryIso(tpl.iso);
-    setPhoneDigitsDisplay((prev) => formatSubscriberDigits(prev, tpl));
-    setPhoneError(null);
-    setPhoneAvail('idle');
-    setSavedNotice(false);
-    setErrorMsg(null);
-    phoneReqIdRef.current += 1;
-    setCountryPickerOpen(false);
-    schedulePhoneFocus();
-  };
-
-  const handlePhoneBlur = async () => {
-    if (!phoneDigitsDisplay.trim()) {
-      setPhoneAvail('idle');
-      setPhoneError(PHONE_AUTH_ERRORS.REQUIRED);
-      return;
-    }
-    const parsed = normalizeToE164Phone(phoneDigitsDisplay, phoneTemplate);
-    if (!parsed.ok) {
-      setPhoneAvail('idle');
-      setPhoneError(parsed.error);
-      return;
-    }
-    const reqId = ++phoneReqIdRef.current;
-    setPhoneAvail('checking');
-    setPhoneError(null);
-    try {
-      const result = await checkAuthAvailability({
-        phoneNumber: parsed.e164,
-        countryDialCode: `+${phoneTemplate.dialCode}`,
-      });
-      if (reqId !== phoneReqIdRef.current) return;
-      if (result.phone && !result.phone.available) {
-        setPhoneAvail('taken');
-        setPhoneError(result.phone.error || PHONE_AUTH_ERRORS.DUPLICATE_ACCOUNT);
-      } else if (result.phone?.available) {
-        setPhoneAvail('available');
-        setPhoneError(null);
-      } else {
-        setPhoneAvail('idle');
-      }
-    } catch {
-      if (reqId !== phoneReqIdRef.current) return;
-      setPhoneAvail('idle');
-    }
-  };
+  }, [deleteStage, deleteBusy]);
 
   const handleOpenDeleteWarning = () => {
     audioManager.playMenuClick();
@@ -4402,27 +4270,9 @@ export function ProfileModal({
   const avatarSrc = usingFallbackIcon ? DEFAULT_PROFILE_ICON_URL : photoUrl;
   const username = session?.username ?? telegramUser?.username ?? null;
 
-  const handlePhotoFileChange = async (e: React.ChangeEvent<HTMLInputElement>) => {
-    const file = e.target.files?.[0];
-    e.target.value = '';
-    if (!file) return;
-    setErrorMsg(null);
-    setSavedNotice(false);
-    setUploadingPhoto(true);
-    try {
-      const dataUrl = await processAvatarUploadFile(file);
-      setPhotoUrl(dataUrl);
-      setImgError(false);
-    } catch (err) {
-      setErrorMsg(err instanceof Error ? err.message : 'Unable to load image file.');
-    } finally {
-      setUploadingPhoto(false);
-    }
-  };
-
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
-    if (saving || uploadingPhoto) return;
+    if (saving) return;
 
     setErrorMsg(null);
     setSavedNotice(false);
@@ -4462,70 +4312,20 @@ export function ProfileModal({
       return;
     }
 
-    const usernameCheck = validateStrictAuthUsername(usernameInput);
-    if (!usernameCheck.valid) {
-      setErrorMsg(usernameCheck.error);
-      return;
-    }
-
-    if (!phoneDigitsDisplay.trim()) {
-      setPhoneError(PHONE_AUTH_ERRORS.REQUIRED);
-      setErrorMsg(PHONE_AUTH_ERRORS.REQUIRED);
-      phoneInputRef.current?.focus();
-      return;
-    }
-    const parsedPhone = normalizeToE164Phone(phoneDigitsDisplay, phoneTemplate);
-    if (!parsedPhone.ok) {
-      setPhoneError(parsedPhone.error);
-      setErrorMsg(parsedPhone.error);
-      phoneInputRef.current?.focus();
-      return;
-    }
-    if (phoneAvail === 'taken') {
-      const msg = phoneError || PHONE_AUTH_ERRORS.DUPLICATE_ACCOUNT;
-      setPhoneError(msg);
-      setErrorMsg(msg);
-      phoneInputRef.current?.focus();
-      return;
-    }
-
-    const passwordCheck = validateOptionalAuthPassword(passwordInput);
-    if (!passwordCheck.valid) {
-      setErrorMsg(passwordCheck.error);
-      return;
-    }
-
     setSaving(true);
     try {
       await onSaveProfile({
         name: nameToSave,
-        photoUrl,
+        avatarId: selectedAvatarId,
+        photoUrl: sanitizeAvatarOrPresetUrl(selectedAvatarId ?? photoUrl),
         age: ageCheck.age,
         gender: validGender,
         country: validCountry,
-        username: usernameCheck.username,
-        phoneNumber: parsedPhone.e164,
-        countryDialCode: `+${phoneTemplate.dialCode}`,
-        ...(passwordCheck.password ? { password: passwordCheck.password } : {}),
       });
       setNameInput(nameToSave);
-      setUsernameInput(usernameCheck.username);
-      setPhoneError(null);
-      setPhoneAvail('available');
-      setPasswordInput('');
-      setShowPassword(false);
       setSavedNotice(true);
     } catch (err) {
       const msg = err instanceof Error ? err.message : 'Unable to save profile changes.';
-      const code = err instanceof TelegramAuthError ? err.errorCode : undefined;
-      if (
-        code === 'PHONE_TAKEN' ||
-        code === 'PHONE_REQUIRED' ||
-        code === 'PHONE_INVALID'
-      ) {
-        setPhoneError(msg);
-        if (code === 'PHONE_TAKEN') setPhoneAvail('taken');
-      }
       setErrorMsg(msg);
     } finally {
       setSaving(false);
@@ -4542,10 +4342,8 @@ export function ProfileModal({
         if (
           e.target === e.currentTarget &&
           !isProfileDirty &&
-          !countryPickerOpen &&
           deleteStage === 'idle' &&
           !saving &&
-          !uploadingPhoto &&
           !deleteBusy
         ) {
           onClose();
@@ -4554,24 +4352,11 @@ export function ProfileModal({
       className="absolute inset-0 z-30 bg-black/75 flex items-center justify-center p-4"
     >
       <div
-        className={`w-full max-w-sm rounded-3xl bg-[#261409] border-2 border-[#f59e0b] p-5 text-[#fff8eb] shadow-2xl ${
-          countryPickerOpen
-            ? 'h-[min(86vh,560px)] flex flex-col overflow-hidden'
-            : 'max-h-[90vh] overflow-y-auto space-y-4'
-        }`}
+        className="w-full max-w-sm rounded-3xl bg-[#261409] border-2 border-[#f59e0b] p-5 text-[#fff8eb] shadow-2xl max-h-[90vh] overflow-y-auto space-y-4"
       >
-        {countryPickerOpen ? (
-          <CountryDialCodeOverlay
-            selectedIso={phoneCountryIso}
-            onSelectTemplate={handleSelectPhoneCountryTemplate}
-            onClose={handleClosePhoneCountryPicker}
-            testIdPrefix="profile-edit-phone-country"
-          />
-        ) : (
-          <>
-            <div className="flex items-center justify-between gap-2">
-              <div className="flex items-center gap-2 min-w-0">
-                <User className="w-5 h-5 text-[#fbbf24] shrink-0" />
+        <div className="flex items-center justify-between gap-2">
+          <div className="flex items-center gap-2 min-w-0">
+            <User className="w-5 h-5 text-[#fbbf24] shrink-0" />
                 <h2 className="font-laser uppercase text-xl text-[#fde68a] truncate">Profile</h2>
               </div>
               <button
@@ -4653,36 +4438,26 @@ export function ProfileModal({
 
         {/* Editable Profile Form */}
         <form onSubmit={handleSubmit} className="space-y-3" data-testid="profile-edit-form">
-          {/* Photo Picker */}
+          {/* Ceremony Avatar Picker (strictly 18 icons, no uploads) */}
           <div className="rounded-2xl bg-[#1a0d05] border border-[#78350f] p-3 space-y-2">
             <div className="flex items-center justify-between gap-2">
               <span className="text-[11px] font-bold uppercase tracking-wider text-[#fcd34d]">
-                Photo
+                Avatar
               </span>
-              <div className="flex items-center gap-1.5">
-                <button
-                  type="button"
-                  disabled={uploadingPhoto || saving}
-                  onClick={() => fileInputRef.current?.click()}
-                  className="px-2.5 py-1 rounded-lg bg-[#381d0e] hover:bg-[#4a2612] border border-[#d97706]/60 text-[11px] font-bold text-[#fef3c7] flex items-center gap-1 cursor-pointer disabled:opacity-60"
-                >
-                  <Upload className="w-3 h-3 shrink-0" />
-                  <span>{uploadingPhoto ? 'Loading...' : 'Upload'}</span>
-                </button>
-                <button
-                  type="button"
-                  disabled={uploadingPhoto || saving || !photoUrl}
-                  onClick={() => {
-                    setPhotoUrl(null);
-                    setImgError(false);
-                    setSavedNotice(false);
-                    setErrorMsg(null);
-                  }}
-                  className="px-2.5 py-1 rounded-lg bg-[#261409] hover:bg-[#381d0e] disabled:opacity-45 border border-[#78350f] text-[11px] font-bold text-[#fde68a] cursor-pointer"
-                >
-                  Default
-                </button>
-              </div>
+              <button
+                type="button"
+                disabled={saving || !selectedAvatarId}
+                onClick={() => {
+                  setSelectedAvatarId(null);
+                  setPhotoUrl(null);
+                  setImgError(false);
+                  setSavedNotice(false);
+                  setErrorMsg(null);
+                }}
+                className="px-2.5 py-1 rounded-lg bg-[#261409] hover:bg-[#381d0e] disabled:opacity-45 border border-[#78350f] text-[11px] font-bold text-[#fde68a] cursor-pointer"
+              >
+                Default
+              </button>
             </div>
 
             <div
@@ -4692,7 +4467,7 @@ export function ProfileModal({
               className="grid grid-cols-6 gap-2 py-1"
             >
               {PRESET_AVATARS.map((preset) => {
-                const isSelected = photoUrl === preset.dataUrl;
+                const isSelected = selectedAvatarId === preset.id;
                 return (
                   <button
                     key={preset.id}
@@ -4702,6 +4477,7 @@ export function ProfileModal({
                     aria-pressed={isSelected}
                     data-testid={`profile-avatar-${preset.id}`}
                     onClick={() => {
+                      setSelectedAvatarId(preset.id);
                       setPhotoUrl(preset.dataUrl);
                       setImgError(false);
                       setSavedNotice(false);
@@ -4722,14 +4498,6 @@ export function ProfileModal({
                 );
               })}
             </div>
-
-            <input
-              ref={fileInputRef}
-              type="file"
-              accept="image/png,image/jpeg,image/webp"
-              className="hidden"
-              onChange={handlePhotoFileChange}
-            />
           </div>
 
           {/* Name (locked for 7 days after post-signup rename) */}
@@ -4776,126 +4544,76 @@ export function ProfileModal({
             )}
           </div>
 
-          {/* Username (required) & Password */}
-          <div className="space-y-2.5">
+          {/* Locked Account Credentials (immutable after Sign-Up) */}
+          <div className="space-y-2.5 rounded-2xl bg-[#140a04]/90 border border-[#78350f]/60 p-3">
+            <div className="flex items-center justify-between gap-2">
+              <span className="flex items-center gap-1.5 text-[10px] font-bold uppercase tracking-wider text-[#fcd34d]">
+                <Lock className="w-3 h-3 text-[#fbbf24]" aria-hidden="true" />
+                <span>Registered Credentials</span>
+              </span>
+              <span className="text-[10px] font-semibold text-[#fde68a]/60">Locked</span>
+            </div>
+
             <div>
               <label
                 htmlFor="profile-edit-username"
-                className="block text-[11px] font-bold uppercase tracking-wider text-[#fcd34d] mb-1"
+                className="block text-[10px] font-bold uppercase tracking-wider text-[#fde68a]/70 mb-1"
               >
-                {t.authUsernameLabel}{' '}
-                <span aria-hidden="true" className="text-[#fbbf24]">
-                  *
-                </span>
+                {t.authUsernameLabel}
               </label>
               <input
                 id="profile-edit-username"
                 data-testid="profile-edit-username"
                 type="text"
-                required
-                autoComplete="username"
-                autoCapitalize="none"
-                autoCorrect="off"
-                spellCheck={false}
-                maxLength={30}
-                disabled={saving}
-                value={usernameInput}
-                onChange={(e) => {
-                  setUsernameInput(e.target.value.toLowerCase());
-                  setSavedNotice(false);
-                  if (errorMsg) setErrorMsg(null);
-                }}
-                placeholder={t.authUsernamePlaceholder}
-                className={`w-full rounded-xl bg-[#1a0d05] border ${
-                  !validateStrictAuthUsername(usernameInput).valid
-                    ? 'border-[#f87171] focus:border-[#f87171]'
-                    : 'border-[#78350f] focus:border-[#f59e0b]'
-                } focus:outline-none px-3 py-2 text-sm font-semibold text-[#fff8eb] placeholder:text-[#fde68a]/35`}
+                readOnly
+                disabled
+                value={initialUsername}
+                className="w-full rounded-xl bg-[#1a0d05] border border-[#78350f]/50 px-3 py-2 text-sm font-semibold text-[#fde68a]/70 cursor-not-allowed"
               />
-              {!validateStrictAuthUsername(usernameInput).valid && (
-                <p
-                  data-testid="profile-edit-username-error"
-                  className="mt-1 text-[11px] font-bold text-[#f87171] leading-snug"
-                >
-                  {(validateStrictAuthUsername(usernameInput) as { valid: false; error: string }).error}
-                </p>
-              )}
+            </div>
+
+            <div>
+              <label
+                htmlFor="profile-edit-phone"
+                className="block text-[10px] font-bold uppercase tracking-wider text-[#fde68a]/70 mb-1"
+              >
+                {t.authPhoneNumberLabel}
+              </label>
+              <input
+                id="profile-edit-phone"
+                data-testid="profile-edit-phone"
+                type="text"
+                readOnly
+                disabled
+                value={initialPhoneE164 ?? 'Not registered'}
+                className="w-full rounded-xl bg-[#1a0d05] border border-[#78350f]/50 px-3 py-2 text-sm font-semibold text-[#fde68a]/70 cursor-not-allowed tabular-nums"
+              />
             </div>
 
             <div>
               <label
                 htmlFor="profile-edit-password"
-                className="block text-[11px] font-bold uppercase tracking-wider text-[#fcd34d] mb-1"
+                className="block text-[10px] font-bold uppercase tracking-wider text-[#fde68a]/70 mb-1"
               >
-                {t.authPasswordLabel}{' '}
-                <span className="text-[#fde68a]/50 font-medium normal-case">
-                  {hasPasswordSet ? '(set — leave blank to keep)' : t.authOptionalLabel}
-                </span>
+                {t.authPasswordLabel}
               </label>
-              <div className="relative">
-                <input
-                  id="profile-edit-password"
-                  data-testid="profile-edit-password"
-                  type={showPassword ? 'text' : 'password'}
-                  autoComplete="new-password"
-                  maxLength={128}
-                  disabled={saving}
-                  value={passwordInput}
-                  onChange={(e) => {
-                    setPasswordInput(e.target.value);
-                    setSavedNotice(false);
-                    if (errorMsg) setErrorMsg(null);
-                  }}
-                  placeholder={t.authNewPasswordPlaceholder}
-                  className="w-full rounded-xl bg-[#1a0d05] border border-[#78350f] focus:border-[#f59e0b] focus:outline-none pl-3 pr-10 py-2 text-sm font-semibold text-[#fff8eb] placeholder:text-[#fde68a]/35"
-                />
-                <button
-                  type="button"
-                  onClick={() => setShowPassword((prev) => !prev)}
-                  aria-label={showPassword ? t.authHidePassword : t.authShowPassword}
-                  data-testid="profile-edit-toggle-password-btn"
-                  className="absolute right-0.5 top-1/2 -translate-y-1/2 w-9 h-9 rounded-lg text-[#fde68a]/70 hover:text-[#fde047] flex items-center justify-center cursor-pointer"
-                >
-                  {showPassword ? (
-                    <EyeOff className="w-4 h-4" />
-                  ) : (
-                    <Eye className="w-4 h-4" />
-                  )}
-                </button>
-              </div>
-              <PasswordRuleChecklist password={passwordInput} testIdPrefix="profile-edit-pw-rule" />
+              <input
+                id="profile-edit-password"
+                data-testid="profile-edit-password"
+                type="password"
+                readOnly
+                disabled
+                value={hasPasswordSet ? '••••••••••••' : ''}
+                placeholder="Locked"
+                className="w-full rounded-xl bg-[#1a0d05] border border-[#78350f]/50 px-3 py-2 text-sm font-semibold text-[#fde68a]/70 cursor-not-allowed"
+              />
             </div>
-          </div>
 
-          {/* Phone Number (with 230+ Country Dial-Code Picker, independent from Profile Country) */}
-          <InternationalPhoneField
-            id="profile-edit-phone"
-            label={t.authPhoneNumberLabel}
-            required
-            template={phoneTemplate}
-            value={phoneDigitsDisplay}
-            onChange={(formatted) => {
-              setPhoneDigitsDisplay(formatted);
-              phoneReqIdRef.current += 1;
-              setPhoneAvail('idle');
-              setSavedNotice(false);
-              if (phoneError) setPhoneError(null);
-              if (errorMsg) setErrorMsg(null);
-            }}
-            onBlur={() => void handlePhoneBlur()}
-            onOpenCountryPicker={handleOpenPhoneCountryPicker}
-            countryPickerExpanded={countryPickerOpen}
-            disabled={saving}
-            error={phoneError}
-            availability={phoneAvail}
-            checkingLabel={t.authChecking}
-            inputRef={phoneInputRef}
-            labelClassName="block text-[11px] font-bold uppercase tracking-wider text-[#fcd34d]"
-            countryBtnTestId="profile-edit-phone-country-btn"
-            inputTestId="profile-edit-phone"
-            errorTestId="profile-edit-phone-error"
-            availableTestId="profile-edit-phone-available"
-          />
+            <p className="text-[10px] text-[#fde68a]/65 leading-snug">
+              Username, phone number, and password are permanently locked after Sign-Up. Need help? Contact{' '}
+              <span className="font-bold text-[#7dd3fc]">t.me/spursfanforever (Heni Martin)</span>.
+            </p>
+          </div>
 
           {/* Age & Gender */}
           <div className="grid grid-cols-2 gap-2.5">
@@ -5010,7 +4728,7 @@ export function ProfileModal({
             <button
               type="submit"
               data-testid="profile-save-btn"
-              disabled={saving || uploadingPhoto}
+              disabled={saving}
               className="flex-1 min-h-[42px] py-2 px-4 rounded-xl bg-[#f59e0b] hover:bg-[#fbbf24] disabled:opacity-60 active:scale-[0.98] text-[#231208] font-laser uppercase text-sm border border-[#fef08a] shadow-[0_3px_0_#92400e] flex items-center justify-center gap-1.5 cursor-pointer"
             >
               {saving ? (
@@ -5033,7 +4751,7 @@ export function ProfileModal({
           <button
             type="button"
             data-testid="profile-delete-account-btn"
-            disabled={saving || uploadingPhoto || deleteBusy}
+            disabled={saving || deleteBusy}
             onClick={handleOpenDeleteWarning}
             className="w-full min-h-[42px] py-2.5 px-4 rounded-xl bg-[#450a0a]/90 hover:bg-[#7f1d1d] disabled:opacity-60 active:scale-[0.98] border border-[#ef4444]/80 text-xs font-extrabold uppercase tracking-wide text-[#fecaca] flex items-center justify-center gap-2 cursor-pointer transition-colors"
           >
@@ -5041,8 +4759,6 @@ export function ProfileModal({
             <span>Delete Account</span>
           </button>
         </div>
-          </>
-        )}
       </div>
 
       {/* Step 1: Warning Modal before Account Deletion */}

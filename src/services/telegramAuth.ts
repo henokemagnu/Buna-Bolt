@@ -8,6 +8,7 @@ import {
 import { normalizePhoneToE164, PHONE_AUTH_ERRORS, sanitizeE164Phone } from './phoneFormat';
 import {
   normalizeAuthUsername,
+  sanitizeAvatarId,
   validateStrictAuthPassword,
   validateStrictAuthUsername,
 } from './profileHelpers';
@@ -29,6 +30,7 @@ export interface TelegramUser {
   telegramId: string;
   displayName: string;
   username: string | null;
+  avatarId?: string | null;
   photoUrl: string | null;
   phoneNumber?: string;
   country?: string;
@@ -863,22 +865,95 @@ async function verifyTelegramAuthWithBackend(
 }
 
 
+export async function checkPhoneRegistered(params: {
+  phoneNumber: string;
+  countryDialCode?: string;
+}): Promise<{ registered: boolean; error?: string; code?: string }> {
+  const defaultDial = params.countryDialCode?.trim() || '+251';
+  const cleanPhone =
+    normalizePhoneToE164(params.phoneNumber, defaultDial) ?? sanitizeE164Phone(params.phoneNumber);
+  if (!cleanPhone) {
+    return {
+      registered: false,
+      code: 'INVALID_FORMAT',
+      error: PHONE_AUTH_ERRORS.INVALID_FORMAT,
+    };
+  }
+  const resp = await fetchWithTimeout(
+    '/api/auth/check-phone-registered',
+    {
+      method: 'POST',
+      credentials: 'include',
+      headers: {
+        'Content-Type': 'application/json',
+        'X-Requested-With': 'BunaBolt',
+      },
+      body: JSON.stringify({
+        phoneNumber: cleanPhone,
+        ...(params.countryDialCode ? { countryDialCode: params.countryDialCode } : {}),
+      }),
+    },
+    6000,
+  );
+  const data = (await resp.json().catch(() => ({}))) as {
+    ok?: boolean;
+    registered?: boolean;
+    code?: string;
+    error?: string;
+  };
+  if (!resp.ok || !data.registered) {
+    return {
+      registered: false,
+      code: typeof data.code === 'string' ? data.code : 'PHONE_NOT_REGISTERED',
+      error:
+        data.error ||
+        'This phone number is not registered. Please Sign-Up to create an account.',
+    };
+  }
+  return { registered: true };
+}
+
 export async function signInWithUsernamePassword(params: {
-  username: string;
+  username?: string;
+  phoneNumber?: string;
+  countryDialCode?: string;
   password: string;
 }): Promise<{ user: TelegramUser; account: BunaBoltUserRecord; profile?: PlayerProfile }> {
-  const cleanUsername = normalizeAuthUsername(params.username);
+  const rawPhone = typeof params.phoneNumber === 'string' ? params.phoneNumber.trim() : '';
+  const cleanUsername = params.username ? normalizeAuthUsername(params.username) : '';
   const rawPassword = typeof params.password === 'string' ? params.password : '';
-  if (!cleanUsername || !rawPassword) {
-    throw new TelegramAuthError('Please enter your username and password.', {
+  if ((!cleanUsername && !rawPhone) || !rawPassword) {
+    throw new TelegramAuthError('Please enter your username or registered phone number and password.', {
       errorCode: 'CREDENTIALS_REQUIRED',
     });
   }
-  const usernameCheck = validateStrictAuthUsername(cleanUsername);
-  if (!usernameCheck.valid) {
-    throw new TelegramAuthError(usernameCheck.error, {
-      errorCode: 'INVALID_USERNAME',
-    });
+
+  let bodyPayload: Record<string, string>;
+  if (rawPhone) {
+    const defaultDial = params.countryDialCode?.trim() || '+251';
+    const normalizedPhone =
+      normalizePhoneToE164(rawPhone, defaultDial) ?? sanitizeE164Phone(rawPhone);
+    if (!normalizedPhone) {
+      throw new TelegramAuthError(PHONE_AUTH_ERRORS.INVALID_FORMAT, {
+        errorCode: 'INVALID_FORMAT',
+      });
+    }
+    bodyPayload = {
+      phoneNumber: normalizedPhone,
+      ...(params.countryDialCode ? { countryDialCode: params.countryDialCode } : {}),
+      password: rawPassword,
+    };
+  } else {
+    const usernameCheck = validateStrictAuthUsername(cleanUsername);
+    if (!usernameCheck.valid) {
+      throw new TelegramAuthError(usernameCheck.error, {
+        errorCode: 'INVALID_USERNAME',
+      });
+    }
+    bodyPayload = {
+      username: usernameCheck.username,
+      password: rawPassword,
+    };
   }
 
   const resp = await fetchWithTimeout(
@@ -890,10 +965,7 @@ export async function signInWithUsernamePassword(params: {
         'Content-Type': 'application/json',
         'X-Requested-With': 'BunaBolt',
       },
-      body: JSON.stringify({
-        username: usernameCheck.username,
-        password: rawPassword,
-      }),
+      body: JSON.stringify(bodyPayload),
     },
     8000,
   );
@@ -1145,7 +1217,9 @@ export async function signUpWithCredentials(params: {
         password: passwordCheck.password,
         ...(cleanDisplayName ? { displayName: cleanDisplayName, name: cleanDisplayName } : {}),
         ...(params.language ? { language: params.language } : {}),
-        ...(params.photoUrl !== undefined ? { photoUrl: params.photoUrl } : {}),
+        ...(params.photoUrl !== undefined
+          ? { avatarId: sanitizeAvatarId(params.photoUrl) }
+          : {}),
       }),
     },
     8000,
@@ -1214,7 +1288,9 @@ export async function completeTelegramAccountCreation(params: {
         name: cleanName,
         ...(params.username !== undefined ? { username: params.username } : {}),
         ...(params.password ? { password: params.password } : {}),
-        ...(params.photoUrl !== undefined ? { photoUrl: params.photoUrl } : {}),
+        ...(params.photoUrl !== undefined
+          ? { avatarId: sanitizeAvatarId(params.photoUrl) }
+          : {}),
         ...(params.age !== undefined ? { age: params.age } : {}),
         ...(params.gender !== undefined ? { gender: params.gender } : {}),
         ...(params.country !== undefined ? { country: params.country } : {}),
@@ -1254,6 +1330,7 @@ export async function updateTelegramAccountProfile(params: {
   phoneNumber?: string;
   countryDialCode?: string;
   password?: string;
+  avatarId?: string | null;
   photoUrl: string | null;
   age: number;
   gender: string;
@@ -1311,7 +1388,7 @@ export async function updateTelegramAccountProfile(params: {
         ...(validatedPhone !== undefined ? { phoneNumber: validatedPhone } : {}),
         ...(params.countryDialCode ? { countryDialCode: params.countryDialCode } : {}),
         ...(params.password ? { password: params.password } : {}),
-        photoUrl: params.photoUrl,
+        avatarId: sanitizeAvatarId(params.avatarId ?? params.photoUrl),
         age: params.age,
         gender: params.gender,
         country: params.country,

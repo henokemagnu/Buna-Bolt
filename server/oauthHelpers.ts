@@ -6,6 +6,10 @@ import {
   isPersistedSessionRevoked,
   savePersistedSession,
 } from './store.ts';
+import {
+  getCeremonyAvatarDataUrlById,
+  sanitizeAvatarId,
+} from '../src/services/profileHelpers.ts';
 
 const STATE_TTL_MS = 10 * 60 * 1000; // 10 minutes
 const MAX_PENDING_STATES = 1000;
@@ -17,6 +21,7 @@ export interface TelegramSessionUser {
   telegramId: string;
   displayName: string;
   username: string | null;
+  avatarId?: string | null;
   photoUrl: string | null;
   phoneNumber?: string;
   country?: string;
@@ -364,7 +369,8 @@ export function createSignedSessionToken(
       telegramId: user.telegramId,
       displayName: user.displayName,
       username: user.username,
-      photoUrl: user.photoUrl,
+      avatarId: sanitizeAvatarId(user.avatarId ?? user.photoUrl),
+      photoUrl: null,
       ...(user.phoneNumber ? { phoneNumber: user.phoneNumber } : {}),
       ...(user.country ? { country: user.country } : {}),
       ...(user.language ? { language: user.language } : {}),
@@ -450,13 +456,18 @@ function verifySignedSessionToken(
 
   const tgId = parsed.user.telegramId.trim();
   const persistedUser = findServerUserByTelegramId(tgId);
+  const persistedAvatarId = persistedUser
+    ? sanitizeAvatarId(persistedUser.avatarId ?? persistedUser.photoUrl)
+    : null;
+  const tokenAvatarId = sanitizeAvatarId(parsed.user.avatarId ?? parsed.user.photoUrl);
   const resolvedUser: TelegramSessionUser = persistedUser
     ? {
         uid: persistedUser.uid,
         telegramId: persistedUser.telegramId,
         displayName: persistedUser.displayName,
         username: persistedUser.username,
-        photoUrl: persistedUser.photoUrl,
+        avatarId: persistedAvatarId,
+        photoUrl: persistedAvatarId ? getCeremonyAvatarDataUrlById(persistedAvatarId) : null,
         ...(persistedUser.phoneNumber ? { phoneNumber: persistedUser.phoneNumber } : {}),
         ...(persistedUser.country ? { country: persistedUser.country } : {}),
         ...(persistedUser.language ? { language: persistedUser.language } : {}),
@@ -469,7 +480,8 @@ function verifySignedSessionToken(
             ? parsed.user.displayName.trim()
             : 'Runner',
         username: typeof parsed.user.username === 'string' ? parsed.user.username : null,
-        photoUrl: typeof parsed.user.photoUrl === 'string' ? parsed.user.photoUrl : null,
+        avatarId: tokenAvatarId,
+        photoUrl: tokenAvatarId ? getCeremonyAvatarDataUrlById(tokenAvatarId) : null,
         ...(typeof parsed.user.phoneNumber === 'string' && parsed.user.phoneNumber
           ? { phoneNumber: parsed.user.phoneNumber }
           : {}),

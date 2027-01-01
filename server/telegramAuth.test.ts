@@ -45,6 +45,7 @@ import {
 } from './telegramAuth.ts';
 import {
   createServerUserAccount,
+  CredentialImmutableError,
   deletePhoneToChatByTelegramId,
   deleteServerAccountCompletely,
   deleteServerUserByTelegramId,
@@ -71,6 +72,7 @@ import {
   getUtcWeekStartMs,
   isTimestampInUtcWeek,
   LEADERBOARD_TOP_LIMIT,
+  PRESET_AVATARS,
   validateOnboardingCountry,
 } from '../src/services/profileHelpers.ts';
 import { TRANSLATIONS } from '../src/game/i18n.ts';
@@ -679,7 +681,8 @@ test('verifyTelegramWebAppInitData validates signed Mini App initData and reject
   assert.equal(verified.telegramId, '77889900');
   assert.equal(verified.displayName, 'Hanna Buna');
   assert.equal(verified.username, 'hanna_tg');
-  assert.equal(verified.photoUrl, 'https://t.me/i/userpic/320/hanna.jpg');
+  // Telegram profile photos are strictly isolated and never synced into Buna Bolt
+  assert.equal(verified.photoUrl, null);
 
   // Non-https photo_url is stripped
   const httpPhotoInitData = signTelegramWebAppInitData(
@@ -756,13 +759,14 @@ test('permanent leaderboard retains Top 10 across UTC week rollovers, enriches p
       deleteServerAccountCompletely(tgId, `tg_${tgId}`);
     }
 
-    // Create user 0 with custom photo & country and submit a massive previous-week run
+    // Create user 0 with ceremony avatar & country (Telegram photo_url must be ignored)
     const user0Id = testTgIds[0];
     createServerUserAccount({
       telegramId: user0Id,
       displayName: 'Dawit Weekly',
       username: 'dawit_secret_handle',
       phoneNumber: '+251911998800',
+      avatarId: PRESET_AVATARS[0].id,
       photoUrl: 'https://t.me/i/userpic/320/dawit_weekly.jpg',
       age: 26,
       gender: 'Male',
@@ -792,14 +796,16 @@ test('permanent leaderboard retains Top 10 across UTC week rollovers, enriches p
     assert.equal(freshWeekRun.submitted, false);
     assert.equal(freshWeekRun.isNewBest, false);
     assert.equal(freshWeekRun.entry.score, 10000);
-    assert.equal(freshWeekRun.entry.photoUrl, 'https://t.me/i/userpic/320/dawit_weekly.jpg');
+    assert.equal(freshWeekRun.entry.avatarId, PRESET_AVATARS[0].id);
+    assert.equal(freshWeekRun.entry.photoUrl, PRESET_AVATARS[0].dataUrl);
     assert.equal(freshWeekRun.entry.country, 'Ethiopia');
 
-    // Profile edit syncs updated photo & country onto existing leaderboard entry
+    // Profile edit syncs updated ceremony avatar & country onto existing leaderboard entry
     updateServerUserAccount({
       telegramId: user0Id,
       displayName: 'Dawit Updated',
-      photoUrl: 'https://t.me/i/userpic/320/dawit_v2.jpg',
+      avatarId: PRESET_AVATARS[1].id,
+      photoUrl: PRESET_AVATARS[1].dataUrl,
       country: 'Kenya',
     });
 
@@ -840,7 +846,8 @@ test('permanent leaderboard retains Top 10 across UTC week rollovers, enriches p
     const updatedTop = listServerLeaderboard(LEADERBOARD_TOP_LIMIT, newMondayMs + 120_000);
     const user0Row = updatedTop.find((e) => e.userId === `tg_${user0Id}`);
     assert.equal(user0Row?.runnerName, 'Dawit Updated');
-    assert.equal(user0Row?.photoUrl, 'https://t.me/i/userpic/320/dawit_v2.jpg');
+    assert.equal(user0Row?.avatarId, PRESET_AVATARS[1].id);
+    assert.equal(user0Row?.photoUrl, PRESET_AVATARS[1].dataUrl);
     assert.equal(user0Row?.country, 'Kenya');
     assert.equal('username' in (user0Row ?? {}), false);
     assert.equal('age' in (user0Row ?? {}), false);
@@ -925,7 +932,7 @@ test('phone number accounts support E.164 lookup and duplicate prevention on dir
     });
     assert.equal(updatedA.phoneNumber, phoneA);
 
-    // Updating account B to use A's phone throws PhoneConflictError
+    // Updating account B to use A's phone throws CredentialImmutableError (locked after Sign-Up)
     assert.throws(
       () =>
         updateServerUserAccount({
@@ -934,7 +941,7 @@ test('phone number accounts support E.164 lookup and duplicate prevention on dir
           photoUrl: null,
           phoneNumber: phoneA,
         }),
-      PhoneConflictError,
+      CredentialImmutableError,
     );
   } finally {
     deletePendingRegistration(pendingToken);
@@ -1319,6 +1326,7 @@ test('leaderboard preserves avatar when omitted, prefers live user avatar/countr
       displayName: 'Flag Hero',
       username: 'flag_hero',
       phoneNumber: '+251911220099',
+      avatarId: PRESET_AVATARS[2].id,
       photoUrl: 'https://t.me/i/userpic/320/flag_hero_v1.jpg',
       age: 23,
       gender: 'Male',
@@ -1333,17 +1341,19 @@ test('leaderboard preserves avatar when omitted, prefers live user avatar/countr
     );
 
     const row1 = listServerLeaderboard(LEADERBOARD_TOP_LIMIT, nowMs).find((e) => e.userId === uid);
-    assert.equal(row1?.photoUrl, 'https://t.me/i/userpic/320/flag_hero_v1.jpg');
+    assert.equal(row1?.avatarId, PRESET_AVATARS[2].id);
+    assert.equal(row1?.photoUrl, PRESET_AVATARS[2].dataUrl);
     assert.equal(row1?.country, 'Ethiopia');
 
-    // Omitting photoUrl during account update preserves the existing profile picture
+    // Omitting avatarId/photoUrl during account update preserves the existing ceremony avatar
     updateServerUserAccount({
       telegramId: tgId,
       displayName: 'Flag Hero',
       country: 'Japan',
     });
     const row2 = listServerLeaderboard(LEADERBOARD_TOP_LIMIT, nowMs + 1000).find((e) => e.userId === uid);
-    assert.equal(row2?.photoUrl, 'https://t.me/i/userpic/320/flag_hero_v1.jpg');
+    assert.equal(row2?.avatarId, PRESET_AVATARS[2].id);
+    assert.equal(row2?.photoUrl, PRESET_AVATARS[2].dataUrl);
     assert.equal(row2?.country, 'Japan');
 
     // Explicitly passing photoUrl: null clears it on both user record and leaderboard
@@ -1354,6 +1364,7 @@ test('leaderboard preserves avatar when omitted, prefers live user avatar/countr
       country: 'Ethiopia',
     });
     const row3 = listServerLeaderboard(LEADERBOARD_TOP_LIMIT, nowMs + 2000).find((e) => e.userId === uid);
+    assert.equal(row3?.avatarId, null);
     assert.equal(row3?.photoUrl, null);
     assert.equal(row3?.country, 'Ethiopia');
   } finally {

@@ -20,16 +20,18 @@ import {
 } from '../src/game/outfits.ts';
 import type { LeaderboardEntry, PlayerProfile, RunnerId } from '../src/game/types.ts';
 import {
+  getCeremonyAvatarDataUrlById,
   getNameChangeCooldownStatus,
   LEADERBOARD_TOP_LIMIT,
   normalizeAuthUsername,
   normalizeAuthUsernameKey,
-  sanitizeAvatarOrPresetUrl,
+  sanitizeAvatarId,
   sanitizeLastNameChangedAt,
   validateOnboardingAge,
   validateOnboardingCountry,
   validateOnboardingGender,
   validateStrictAuthUsername,
+  type CeremonyAvatarId,
   type OnboardingGender,
 } from '../src/services/profileHelpers.ts';
 import {
@@ -78,6 +80,7 @@ export interface BunaBoltUserRecord {
   name?: string;
   username: string | null;
   passwordHash?: string;
+  avatarId?: CeremonyAvatarId | null;
   photoUrl: string | null;
   phoneNumber?: string;
   age?: number;
@@ -101,8 +104,11 @@ export type PublicServerUserRecord = Omit<BunaBoltUserRecord, 'passwordHash'> & 
 
 export function toPublicServerUserRecord(record: BunaBoltUserRecord): PublicServerUserRecord {
   const { passwordHash, ...rest } = record;
+  const avatarId = sanitizeAvatarId(rest.avatarId ?? rest.photoUrl ?? null);
   return {
     ...rest,
+    avatarId,
+    photoUrl: avatarId ? getCeremonyAvatarDataUrlById(avatarId) : null,
     hasPassword: Boolean(passwordHash),
   };
 }
@@ -164,6 +170,19 @@ export class NameChangeCooldownError extends Error {
     this.name = 'NameChangeCooldownError';
     this.nextAvailableAtIso = nextAvailableAtIso;
     this.remainingDays = remainingDays;
+  }
+}
+
+export class CredentialImmutableError extends Error {
+  readonly code = 'CREDENTIALS_LOCKED';
+  readonly field: 'username' | 'phoneNumber' | 'password';
+  constructor(field: 'username' | 'phoneNumber' | 'password', message?: string) {
+    super(
+      message ??
+        'Your registered username, phone number, and password are permanently locked after Sign-Up. Contact t.me/spursfanforever (Heni Martin) for assistance.',
+    );
+    this.name = 'CredentialImmutableError';
+    this.field = field;
   }
 }
 
@@ -240,6 +259,7 @@ export interface PersistedSessionUser {
   telegramId: string;
   displayName: string;
   username: string | null;
+  avatarId?: string | null;
   photoUrl: string | null;
   phoneNumber?: string;
   country?: string;
@@ -303,6 +323,7 @@ export function createServerDefaultProfile(uid: string, displayName: string): Pl
     upgrades: { ...DEFAULT_PLAYER_UPGRADES },
     freeSurpriseBoxes: 0,
     missionStats: createEmptyMissionStats(),
+    revision: 0,
   };
 }
 
@@ -329,6 +350,10 @@ export function sanitizeServerProfile(
 
   const unlockedOutfits = sanitizeUnlockedOutfits(input.unlockedOutfits);
   const equippedOutfits = sanitizeEquippedOutfits(input.equippedOutfits, unlockedOutfits);
+  const cleanLanguage =
+    typeof input.language === 'string' && /^[a-z]{2,8}$/i.test(input.language.trim())
+      ? input.language.trim().toLowerCase()
+      : undefined;
 
   return {
     uid,
@@ -355,6 +380,8 @@ export function sanitizeServerProfile(
     },
     freeSurpriseBoxes: toInt(input.freeSurpriseBoxes, 0),
     missionStats: sanitizeMissionStats(input.missionStats),
+    ...(cleanLanguage ? { language: cleanLanguage } : {}),
+    revision: toInt(input.revision, 0),
     updatedAtMs:
       typeof input.updatedAtMs === 'number' && Number.isFinite(input.updatedAtMs)
         ? Math.max(0, Math.floor(input.updatedAtMs))
@@ -923,6 +950,7 @@ export function createServerUserAccount(
     displayName: string;
     username: string | null | undefined;
     passwordHash?: string;
+    avatarId?: string | null;
     photoUrl: string | null;
     phoneNumber: string | null | undefined;
     age?: number | string;
@@ -1014,6 +1042,9 @@ export function createServerUserAccount(
     return { ...existing };
   }
 
+  const resolvedAvatarId = sanitizeAvatarId(
+    input.avatarId !== undefined ? input.avatarId : input.photoUrl,
+  );
   const uid = `tg_${cleanId}`;
   const record: BunaBoltUserRecord = {
     uid,
@@ -1024,7 +1055,8 @@ export function createServerUserAccount(
     ...(typeof input.passwordHash === 'string' && input.passwordHash
       ? { passwordHash: input.passwordHash }
       : {}),
-    photoUrl: sanitizeAvatarOrPresetUrl(input.photoUrl),
+    avatarId: resolvedAvatarId,
+    photoUrl: resolvedAvatarId ? getCeremonyAvatarDataUrlById(resolvedAvatarId) : null,
     phoneNumber: validatedPhone,
     ...(validatedAge !== undefined ? { age: validatedAge } : {}),
     ...(validatedGender ? { gender: validatedGender } : {}),
@@ -1063,6 +1095,7 @@ export function updateServerUserAccount(
     displayName: string;
     username?: string | null;
     passwordHash?: string;
+    avatarId?: string | null;
     photoUrl?: string | null;
     phoneNumber?: string | null;
     age?: number | string;
@@ -1088,8 +1121,17 @@ export function updateServerUserAccount(
   const existing = store.users[cleanId];
   const uid = existing?.uid || `tg_${cleanId}`;
 
+  // Permanently lock username once registered at Sign-Up.
   let validatedUsername: string | undefined;
-  if (input.username !== undefined) {
+  if (existing?.username) {
+    if (input.username !== undefined) {
+      const normalizedIncoming = normalizeAuthUsername(input.username);
+      if (normalizedIncoming !== normalizeAuthUsername(existing.username)) {
+        throw new CredentialImmutableError('username');
+      }
+    }
+    validatedUsername = existing.username;
+  } else if (input.username !== undefined) {
     const check = validateStrictAuthUsername(input.username);
     if (!check.valid) {
       if (check.code === 'USERNAME_REQUIRED') {
@@ -1103,11 +1145,7 @@ export function updateServerUserAccount(
     }
     validatedUsername = check.username;
   } else {
-    const existingUsernameCheck = validateStrictAuthUsername(existing?.username);
-    if (!existingUsernameCheck.valid) {
-      throw new UsernameRequiredError('Username is required and cannot be empty.');
-    }
-    validatedUsername = existingUsernameCheck.username;
+    throw new UsernameRequiredError('Username is required and cannot be empty.');
   }
 
   let validatedAge: number | undefined;
@@ -1137,8 +1175,19 @@ export function updateServerUserAccount(
     validatedCountry = parsedCountry;
   }
 
+  // Permanently lock normalized E.164 phoneNumber once registered at Sign-Up.
   let validatedPhone: string | undefined;
-  if (input.phoneNumber !== undefined) {
+  const existingPhone = existing?.phoneNumber ? sanitizeE164Phone(existing.phoneNumber) : null;
+  if (existingPhone) {
+    if (input.phoneNumber !== undefined) {
+      const normalizedIncoming =
+        normalizePhoneToE164(input.phoneNumber) ?? sanitizeE164Phone(input.phoneNumber);
+      if (!normalizedIncoming || normalizedIncoming !== existingPhone) {
+        throw new CredentialImmutableError('phoneNumber');
+      }
+    }
+    validatedPhone = existingPhone;
+  } else if (input.phoneNumber !== undefined) {
     if (input.phoneNumber === null || String(input.phoneNumber).trim() === '') {
       throw new PhoneRequiredError('Phone number is required and cannot be empty.');
     }
@@ -1153,11 +1202,12 @@ export function updateServerUserAccount(
     }
     validatedPhone = cleanPhone;
   } else {
-    const existingPhone = existing?.phoneNumber ? sanitizeE164Phone(existing.phoneNumber) : null;
-    if (!existingPhone) {
-      throw new PhoneRequiredError('Phone number is required and cannot be empty.');
-    }
-    validatedPhone = existingPhone;
+    throw new PhoneRequiredError('Phone number is required and cannot be empty.');
+  }
+
+  // Permanently lock passwordHash once registered at Sign-Up.
+  if (existing && typeof input.passwordHash === 'string' && input.passwordHash) {
+    throw new CredentialImmutableError('password');
   }
 
   const cleanLanguage =
@@ -1186,11 +1236,18 @@ export function updateServerUserAccount(
     ? new Date(nowMs).toISOString()
     : previousLastNameChangedAt;
 
-  const resolvedPasswordHash =
-    typeof input.passwordHash === 'string' && input.passwordHash
-      ? input.passwordHash
-      : existing?.passwordHash;
+  const resolvedPasswordHash = existing?.passwordHash ?? input.passwordHash;
   const resolvedLanguage = cleanLanguage ?? existing?.language;
+
+  const resolvedAvatarId =
+    input.avatarId !== undefined
+      ? sanitizeAvatarId(input.avatarId)
+      : input.photoUrl !== undefined
+        ? sanitizeAvatarId(input.photoUrl)
+        : sanitizeAvatarId(existing?.avatarId ?? existing?.photoUrl ?? null);
+  const resolvedPhotoUrl = resolvedAvatarId
+    ? getCeremonyAvatarDataUrlById(resolvedAvatarId)
+    : null;
 
   const updated: BunaBoltUserRecord = {
     uid,
@@ -1199,10 +1256,8 @@ export function updateServerUserAccount(
     name: trimmedName,
     username: validatedUsername,
     ...(resolvedPasswordHash ? { passwordHash: resolvedPasswordHash } : {}),
-    photoUrl:
-      input.photoUrl === undefined
-        ? sanitizeAvatarOrPresetUrl(existing?.photoUrl ?? null)
-        : sanitizeAvatarOrPresetUrl(input.photoUrl),
+    avatarId: resolvedAvatarId,
+    photoUrl: resolvedPhotoUrl,
     phoneNumber: validatedPhone,
     ...(validatedAge !== undefined
       ? { age: validatedAge }
@@ -1252,13 +1307,15 @@ export function updateServerUserAccount(
     store.profiles[uid] = {
       ...store.profiles[uid],
       displayName: trimmedName,
+      ...(resolvedLanguage ? { language: resolvedLanguage } : {}),
     };
   }
   if (store.leaderboard[uid]) {
     store.leaderboard[uid] = {
       ...store.leaderboard[uid],
       runnerName: trimmedName,
-      photoUrl: updated.photoUrl ?? null,
+      avatarId: resolvedAvatarId,
+      photoUrl: resolvedPhotoUrl,
       country: updated.country ?? null,
     };
   }
@@ -1530,7 +1587,13 @@ export function deleteServerAccountCompletely(telegramId: string, uid?: string):
 function lookupPublicUserLeaderboardMeta(
   store: StoreData,
   uid: string,
-): { hasUser: boolean; displayName: string | null; photoUrl: string | null; country: string | null } {
+): {
+  hasUser: boolean;
+  displayName: string | null;
+  avatarId: CeremonyAvatarId | null;
+  photoUrl: string | null;
+  country: string | null;
+} {
   const users = store.users ?? {};
   const tgKey = uid.startsWith('tg_') ? uid.slice(3) : uid;
   let user: BunaBoltUserRecord | undefined = users[tgKey];
@@ -1542,10 +1605,12 @@ function lookupPublicUserLeaderboardMeta(
     : typeof user?.name === 'string' && user.name.trim()
       ? user.name
       : null;
+  const avatarId = sanitizeAvatarId(user?.avatarId ?? user?.photoUrl ?? null);
   return {
     hasUser: Boolean(user),
     displayName: rawName ? sanitizeDisplayName(rawName, 32) : null,
-    photoUrl: sanitizeAvatarOrPresetUrl(user?.photoUrl ?? null),
+    avatarId,
+    photoUrl: avatarId ? getCeremonyAvatarDataUrlById(avatarId) : null,
     country: validateOnboardingCountry(user?.country ?? null),
   };
 }
@@ -1574,7 +1639,6 @@ function applyProfileBestToLeaderboardEntry(
   const runnerName =
     publicMeta.displayName ??
     sanitizeDisplayName(existing?.runnerName || profile.displayName || displayNameFallback, 32);
-  const photoUrl = publicMeta.photoUrl;
   const country = publicMeta.country ?? validateOnboardingCountry(existing?.country ?? null);
   const distance = Math.max(existing?.distance ?? 0, Math.max(0, Math.floor(profile.bestDistance)));
   const achievementTs =
@@ -1585,7 +1649,8 @@ function applyProfileBestToLeaderboardEntry(
   store.leaderboard[uid] = {
     userId: uid,
     runnerName,
-    photoUrl,
+    avatarId: publicMeta.avatarId,
+    photoUrl: publicMeta.photoUrl,
     country,
     score: bestScore,
     distance,
@@ -1665,6 +1730,7 @@ export function syncServerProfileBestToLeaderboard(
         displayName: publicMeta.displayName ?? base.displayName,
         bestScore: Math.max(base.bestScore, candidateBest),
         bestDistance: Math.max(base.bestDistance, candidateDistance),
+        revision: (prevProfile?.revision ?? 0) + 1,
         updatedAtMs: Math.max(base.updatedAtMs ?? 0, achievementTs),
       });
       store.profiles[uid] = activeProfile;
@@ -1777,8 +1843,12 @@ export function saveServerProfile(
 
   // Guard against a stale device cache overwriting newer display/runner/outfit choices.
   const prevUpdatedAtMs = prevProfile?.updatedAtMs ?? 0;
+  const prevRevision = prevProfile?.revision ?? 0;
+  const incomingRevision = sanitizedIncoming.revision ?? 0;
   const isStaleIncoming =
-    Boolean(prevProfile) && prevUpdatedAtMs > 0 && incomingUpdatedAtMs > 0 && incomingUpdatedAtMs < prevUpdatedAtMs;
+    Boolean(prevProfile) &&
+    ((prevRevision > 0 && incomingRevision > 0 && incomingRevision < prevRevision) ||
+      (prevUpdatedAtMs > 0 && incomingUpdatedAtMs > 0 && incomingUpdatedAtMs < prevUpdatedAtMs));
 
   // Cross-device monotonic merge: union unlocks, take max of stats/currencies/upgrades, preserve newer choices
   const mergedRunners = Array.from(
@@ -1847,6 +1917,14 @@ export function saveServerProfile(
       ),
     },
     missionStats: mergeMissionStats(prevProfile?.missionStats, sanitizedIncoming.missionStats),
+    ...(sanitizedIncoming.language || prevProfile?.language
+      ? {
+          language: isStaleIncoming
+            ? prevProfile?.language ?? sanitizedIncoming.language
+            : sanitizedIncoming.language ?? prevProfile?.language,
+        }
+      : {}),
+    revision: Math.max(prevProfile?.revision ?? 0, sanitizedIncoming.revision ?? 0) + (isStaleIncoming ? 0 : 1),
     updatedAtMs: isStaleIncoming
       ? prevUpdatedAtMs
       : Math.max(prevUpdatedAtMs, incomingUpdatedAtMs, nowMs),
@@ -1894,6 +1972,7 @@ export function resetServerProfileAndScore(
   const fresh = createServerDefaultProfile(uid, displayName);
   fresh.resetAtMs = nowMs;
   fresh.updatedAtMs = nowMs;
+  fresh.revision = (prevProfile?.revision ?? 0) + 1;
   store.profiles[uid] = fresh;
   delete store.leaderboard[uid];
 
@@ -1981,6 +2060,8 @@ export function submitServerLeaderboardRun(
         ...(prevProfile ?? createServerDefaultProfile(uid, cleanName)),
         bestScore: nextProfileBest,
         bestDistance: nextProfileBestDistance,
+        revision: (prevProfile?.revision ?? 0) + 1,
+        updatedAtMs: nowMs,
       });
       store.profiles[uid] = updatedProfile;
       mutated = true;
@@ -2014,10 +2095,8 @@ export function submitServerLeaderboardRun(
   }
 
   const publicMeta = lookupPublicUserLeaderboardMeta(store, uid);
-  const photoUrl =
-    payload.photoUrl !== undefined
-      ? sanitizeAvatarOrPresetUrl(payload.photoUrl) ?? publicMeta.photoUrl
-      : publicMeta.photoUrl;
+  const avatarId = publicMeta.avatarId;
+  const photoUrl = publicMeta.photoUrl;
   const country =
     payload.country !== undefined
       ? validateOnboardingCountry(payload.country) ?? publicMeta.country
@@ -2026,6 +2105,7 @@ export function submitServerLeaderboardRun(
   const nextEntry: LeaderboardEntry & { updatedAtMs: number; lastRunId?: string } = {
     userId: uid,
     runnerName: publicMeta.displayName ?? cleanName,
+    avatarId,
     photoUrl,
     country,
     score,
@@ -2047,6 +2127,8 @@ export function submitServerLeaderboardRun(
       ...(prevProfile ?? createServerDefaultProfile(uid, cleanName)),
       bestScore: nextProfileBest,
       bestDistance: nextProfileBestDistance,
+      revision: (prevProfile?.revision ?? 0) + 1,
+      updatedAtMs: nowMs,
     });
   }
 
@@ -2153,6 +2235,7 @@ export function listServerLeaderboard(
     byUser.set(entry.userId, {
       ...entry,
       runnerName: publicMeta.displayName ?? sanitizeDisplayName(entry.runnerName, 32),
+      avatarId: publicMeta.avatarId,
       photoUrl: publicMeta.photoUrl,
       country: publicMeta.country ?? validateOnboardingCountry(entry.country ?? null),
     });
@@ -2182,9 +2265,8 @@ export function listServerLeaderboard(
       userId: user.uid,
       runnerName:
         publicMeta.displayName ?? sanitizeDisplayName(existing?.runnerName || profile.displayName, 32),
-      photoUrl: publicMeta.hasUser
-        ? publicMeta.photoUrl
-        : sanitizeAvatarOrPresetUrl(existing?.photoUrl ?? null),
+      avatarId: publicMeta.avatarId,
+      photoUrl: publicMeta.photoUrl,
       country: publicMeta.country ?? validateOnboardingCountry(existing?.country ?? null),
       score: bestScore,
       distance: Math.max(existing?.distance ?? 0, Math.max(0, Math.floor(profile.bestDistance))),

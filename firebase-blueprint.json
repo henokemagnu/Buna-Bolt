@@ -2,12 +2,12 @@
   "entities": {
     "UserProfile": {
       "title": "UserProfile",
-      "description": "Authenticated player profile storing accumulated ሲኒ balance, Rekebots, mission progress, personal bests, and unlocked runners.",
+      "description": "Authenticated player profile storing accumulated ሲኒ balance, Rekebots, mission progress, outfits, upgrades, personal bests, monotonic sync revision/reset epochs, ceremony avatarId, and immutable registered credentials.",
       "type": "object",
       "properties": {
         "uid": {
           "type": "string",
-          "description": "Firebase Auth UID of the player.",
+          "description": "Canonical account UID (e.g. tg_<telegramId>).",
           "maxLength": 128,
           "pattern": "^[a-zA-Z0-9_\\-]+$"
         },
@@ -16,6 +16,56 @@
           "description": "Player runner display name.",
           "minLength": 1,
           "maxLength": 40
+        },
+        "username": {
+          "type": "string",
+          "description": "Immutable registered username locked after Sign-Up.",
+          "minLength": 3,
+          "maxLength": 30
+        },
+        "phoneNumber": {
+          "type": "string",
+          "description": "Immutable registered E.164 phone number locked after Sign-Up.",
+          "minLength": 7,
+          "maxLength": 20,
+          "pattern": "^\\+[1-9][0-9]{6,14}$"
+        },
+        "passwordHash": {
+          "type": "string",
+          "description": "Immutable server-generated scrypt password hash locked after Sign-Up.",
+          "minLength": 16,
+          "maxLength": 512
+        },
+        "avatarId": {
+          "type": ["string", "null"],
+          "description": "Selected Ethiopian coffee ceremony avatar ID (strict 18-value allowlist; never external URLs or Telegram photos).",
+          "enum": [
+            "jebena_pour",
+            "sini_trio",
+            "green_buna_beans",
+            "roasted_buna",
+            "mitad_roaster",
+            "buna_smoke",
+            "rekebot_stand",
+            "kolo_bowl",
+            "chechebsa_flatbread",
+            "tena_adam_herb",
+            "abujedid_cloth",
+            "habesha_trim",
+            "coal_brazier",
+            "abol_round",
+            "tona_round",
+            "baraka_round",
+            "bolt_jebena",
+            "espresso_crema_swirl",
+            null
+          ]
+        },
+        "language": {
+          "type": "string",
+          "description": "Preferred UI/loading-tip language code.",
+          "minLength": 2,
+          "maxLength": 12
         },
         "totalSini": {
           "type": "integer",
@@ -47,13 +97,41 @@
           "type": "array",
           "description": "List of unlocked runner IDs (max 10)."
         },
+        "unlockedOutfits": {
+          "type": "object",
+          "description": "Map of unlocked outfit IDs per runner (abebe, selam, dawit)."
+        },
+        "equippedOutfits": {
+          "type": "object",
+          "description": "Map of equipped outfit ID per runner (abebe, selam, dawit)."
+        },
         "completedMissionIds": {
           "type": "array",
-          "description": "List of completed mission IDs (max 30)."
+          "description": "List of completed mission IDs across escalating sets (max 300)."
         },
         "missionStats": {
           "type": "object",
-          "description": "Cumulative mission tracking counters."
+          "description": "Cumulative and single-run mission tracking counters."
+        },
+        "powerUpLevels": {
+          "type": "object",
+          "description": "Upgrade levels for buna_magnet, jebena_boost, and teff_shield."
+        },
+        "upgrades": {
+          "type": "object",
+          "description": "Account upgrade tiers (multiplierSiniTier, surpriseBoxCadenceTier, powerUpAbundanceTier)."
+        },
+        "freeSurpriseBoxes": {
+          "type": "integer",
+          "description": "Banked free Agelgel surprise boxes awarded by mission sets."
+        },
+        "revision": {
+          "type": "integer",
+          "description": "Monotonic server-side write revision counter for deterministic cross-device force-sync."
+        },
+        "resetAtMs": {
+          "type": "integer",
+          "description": "Epoch timestamp in milliseconds of the last Reset All Progress operation."
         },
         "createdAt": {
           "type": "string",
@@ -84,7 +162,7 @@
     },
     "LeaderboardEntry": {
       "title": "LeaderboardEntry",
-      "description": "Public competitive leaderboard best-run record per verified player (contains no PII).",
+      "description": "Public competitive leaderboard best-run record per verified player (contains zero PII and only ceremony avatarId).",
       "type": "object",
       "properties": {
         "userId": {
@@ -99,9 +177,39 @@
           "minLength": 1,
           "maxLength": 32
         },
+        "avatarId": {
+          "type": ["string", "null"],
+          "description": "Selected Ethiopian coffee ceremony avatar ID (strict 18-value allowlist).",
+          "enum": [
+            "jebena_pour",
+            "sini_trio",
+            "green_buna_beans",
+            "roasted_buna",
+            "mitad_roaster",
+            "buna_smoke",
+            "rekebot_stand",
+            "kolo_bowl",
+            "chechebsa_flatbread",
+            "tena_adam_herb",
+            "abujedid_cloth",
+            "habesha_trim",
+            "coal_brazier",
+            "abol_round",
+            "tona_round",
+            "baraka_round",
+            "bolt_jebena",
+            "espresso_crema_swirl",
+            null
+          ]
+        },
+        "country": {
+          "type": ["string", "null"],
+          "description": "Optional public player country display name.",
+          "maxLength": 80
+        },
         "score": {
           "type": "integer",
-          "description": "Final score computed as (distance * multiplier) + (sini * powerups)."
+          "description": "Final score computed as (distance * multiplier) + sini + (rekebots * 3) + powerUpScoreBonus."
         },
         "distance": {
           "type": "integer",
@@ -123,11 +231,19 @@
           "type": "integer",
           "description": "Rekebots collected in the run."
         },
+        "powerUpScoreBonus": {
+          "type": "integer",
+          "description": "Bonus score granted by active power-ups during the run."
+        },
         "characterId": {
           "type": "string",
           "description": "Runner character used.",
           "enum": ["abebe", "selam", "dawit"],
           "maxLength": 20
+        },
+        "updatedAtMs": {
+          "type": "integer",
+          "description": "Deterministic millisecond tie-breaker timestamp."
         },
         "createdAt": {
           "type": "string",
@@ -149,6 +265,7 @@
         "sini",
         "powerups",
         "rekebots",
+        "powerUpScoreBonus",
         "characterId",
         "createdAt",
         "updatedAt"
@@ -160,13 +277,13 @@
       "schema": {
         "$ref": "#/entities/UserProfile"
       },
-      "description": "Private player progression, ሲኒ balance, and mission stats."
+      "description": "Private player progression, ሲኒ balance, outfits, upgrades, mission stats, sync revision/reset epochs, and immutable registered credentials."
     },
     "/leaderboard/{entryId}": {
       "schema": {
         "$ref": "#/entities/LeaderboardEntry"
       },
-      "description": "Public global competitive leaderboard keyed by userId."
+      "description": "Public global competitive leaderboard keyed by userId with zero PII."
     }
   }
 }

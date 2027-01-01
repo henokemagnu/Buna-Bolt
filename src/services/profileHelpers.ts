@@ -38,9 +38,6 @@ export const COUNTRY_OPTIONS: readonly CountryOption[] = [
   { code: 'OTHER', name: 'Other', flag: '🌍' },
 ];
 
-const ALLOWED_DATA_IMAGE_REGEX = /^data:image\/(png|jpe?g|webp);base64,[A-Za-z0-9+/=]+$/;
-const MAX_AVATAR_DATA_URL_LENGTH = 120_000;
-const MAX_AVATAR_HTTPS_LENGTH = 500;
 
 export function validateOnboardingAge(
   raw: string | number,
@@ -187,42 +184,53 @@ export function validateOptionalAuthPassword(
   return validateStrictAuthPassword(raw);
 }
 
-export function sanitizeAvatarPhotoUrl(raw: unknown): string | null {
-  if (typeof raw !== 'string') return null;
-  const trimmed = raw.trim();
-  if (!trimmed) return null;
-
-  if (trimmed.startsWith('data:')) {
-    if (trimmed.length > MAX_AVATAR_DATA_URL_LENGTH) return null;
-    return ALLOWED_DATA_IMAGE_REGEX.test(trimmed) ? trimmed : null;
-  }
-
-  try {
-    const parsed = new URL(trimmed);
-    if (parsed.protocol !== 'https:') return null;
-    return parsed.toString().slice(0, MAX_AVATAR_HTTPS_LENGTH);
-  } catch {
-    return null;
-  }
+export function sanitizeAvatarPhotoUrl(_raw: unknown): string | null {
+  // Telegram profile photos and custom image uploads are strictly blocked.
+  return null;
 }
 
 import {
+  CEREMONY_AVATAR_IDS,
   ETHIOPIAN_COFFEE_CEREMONY_AVATARS,
+  getCeremonyAvatarDataUrlById,
+  getCeremonyAvatarIdByDataUrl,
+  isValidCeremonyAvatarId,
+  type CeremonyAvatarId,
   type PresetAvatarOption,
 } from './coffeeCeremonyAvatars.ts';
 
-export type { PresetAvatarOption };
+export {
+  CEREMONY_AVATAR_IDS,
+  getCeremonyAvatarDataUrlById,
+  getCeremonyAvatarIdByDataUrl,
+  isValidCeremonyAvatarId,
+};
+export type { CeremonyAvatarId, PresetAvatarOption };
 
 export const PRESET_AVATARS: readonly PresetAvatarOption[] = ETHIOPIAN_COFFEE_CEREMONY_AVATARS;
 
 export function isPresetAvatarDataUrl(raw: unknown): boolean {
-  if (typeof raw !== 'string') return false;
-  return PRESET_AVATARS.some((preset) => preset.dataUrl === raw);
+  return getCeremonyAvatarIdByDataUrl(raw) !== null;
+}
+
+/**
+ * Resolves a strict in-game ceremony `avatarId` from either an explicit ID
+ * or a matching bundled ceremony preset data URL. Rejects Telegram photo URLs
+ * and custom uploaded images.
+ */
+export function sanitizeAvatarId(raw: unknown): CeremonyAvatarId | null {
+  if (typeof raw !== 'string') return null;
+  const trimmed = raw.trim();
+  if (!trimmed) return null;
+  if (isValidCeremonyAvatarId(trimmed)) {
+    return trimmed;
+  }
+  return getCeremonyAvatarIdByDataUrl(trimmed);
 }
 
 export function sanitizeAvatarOrPresetUrl(raw: unknown): string | null {
-  if (isPresetAvatarDataUrl(raw)) return raw as string;
-  return sanitizeAvatarPhotoUrl(raw);
+  const id = sanitizeAvatarId(raw);
+  return id ? getCeremonyAvatarDataUrlById(id) : null;
 }
 
 export const NAME_CHANGE_COOLDOWN_DAYS = 7;

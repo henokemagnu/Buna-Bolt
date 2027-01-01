@@ -198,14 +198,14 @@ export function TitleOverlay({
               </span>
             </div>
 
-            {(!isOnline || hasPendingSync) && (
+            {!isOnline && (
               <div
                 dir={languageMeta.dir}
                 data-testid="sync-offline-pill"
                 className="inline-flex items-center gap-1 bg-[#1a0e06]/85 border border-[#78350f]/60 rounded-lg px-2 py-0.5 text-[9px] font-medium text-[#fde68a]/90 shadow select-none"
               >
-                <span className={`w-1.5 h-1.5 rounded-full ${!isOnline ? 'bg-amber-400' : 'bg-emerald-400 animate-pulse'}`} />
-                <span>{!isOnline ? 'Cached (Offline)' : 'Syncing...'}</span>
+                <span className="w-1.5 h-1.5 rounded-full bg-amber-400" />
+                <span>Cached (Offline)</span>
               </div>
             )}
           </div>

@@ -1,11 +1,13 @@
 import {
+  getCeremonyAvatarDataUrlById,
   getNameChangeCooldownStatus,
-  sanitizeAvatarOrPresetUrl,
+  sanitizeAvatarId,
   sanitizeLastNameChangedAt,
   validateOnboardingAge,
   validateOnboardingCountry,
   validateOnboardingGender,
   validateStrictAuthUsername,
+  type CeremonyAvatarId,
   type OnboardingGender,
 } from './profileHelpers.ts';
 import { normalizePhoneToE164, PHONE_AUTH_ERRORS, sanitizeE164Phone } from './phoneFormat.ts';
@@ -20,6 +22,7 @@ export interface BunaBoltUserRecord {
   name?: string;
   username: string | null;
   hasPassword?: boolean;
+  avatarId?: CeremonyAvatarId | null;
   photoUrl: string | null;
   phoneNumber?: string;
   age?: number;
@@ -39,6 +42,7 @@ export interface BunaBoltSessionRecord {
   username?: string | null;
   hasPassword?: boolean;
   telegramId: string;
+  avatarId?: CeremonyAvatarId | null;
   photoUrl: string | null;
   phoneNumber?: string;
   country?: string;
@@ -105,6 +109,7 @@ export function listLocalUserRecords(
       const validPhone = sanitizeE164Phone(rec.phoneNumber) ?? undefined;
       const validLastNameChangedAt = sanitizeLastNameChangedAt(rec.lastNameChangedAt);
 
+      const validAvatarId = sanitizeAvatarId(rec.avatarId ?? rec.photoUrl);
       clean[telegramId] = {
         uid: typeof rec.uid === 'string' && rec.uid ? rec.uid : `tg_${telegramId}`,
         telegramId,
@@ -119,7 +124,8 @@ export function listLocalUserRecords(
         ...(validLastNameChangedAt ? { lastNameChangedAt: validLastNameChangedAt } : {}),
         authMethod: 'telegram',
         username: typeof rec.username === 'string' && rec.username.trim() ? rec.username.trim() : null,
-        photoUrl: sanitizeAvatarOrPresetUrl(rec.photoUrl),
+        avatarId: validAvatarId,
+        photoUrl: validAvatarId ? getCeremonyAvatarDataUrlById(validAvatarId) : null,
         createdAt: typeof rec.createdAt === 'string' && rec.createdAt ? rec.createdAt : new Date().toISOString(),
       };
     }
@@ -169,6 +175,9 @@ export function saveLocalUserRecord(
   const validPhone = sanitizeE164Phone(record.phoneNumber) ?? undefined;
   const validLastNameChangedAt = sanitizeLastNameChangedAt(record.lastNameChangedAt);
 
+  const validAvatarId = sanitizeAvatarId(
+    record.avatarId !== undefined ? record.avatarId : record.photoUrl,
+  );
   const normalized: BunaBoltUserRecord = {
     uid: record.uid || `tg_${cleanTelegramId}`,
     telegramId: cleanTelegramId,
@@ -183,7 +192,8 @@ export function saveLocalUserRecord(
     ...(validLastNameChangedAt ? { lastNameChangedAt: validLastNameChangedAt } : {}),
     authMethod: 'telegram',
     username: record.username ?? null,
-    photoUrl: sanitizeAvatarOrPresetUrl(record.photoUrl),
+    avatarId: validAvatarId,
+    photoUrl: validAvatarId ? getCeremonyAvatarDataUrlById(validAvatarId) : null,
     createdAt: record.createdAt || new Date().toISOString(),
   };
 
@@ -280,6 +290,7 @@ export function getLocalSession(
     const validPhone = sanitizeE164Phone(parsed.phoneNumber) ?? undefined;
     const validLastNameChangedAt = sanitizeLastNameChangedAt(parsed.lastNameChangedAt);
 
+    const validAvatarId = sanitizeAvatarId(parsed.avatarId ?? parsed.photoUrl);
     return {
       uid,
       authMethod: 'telegram',
@@ -288,7 +299,8 @@ export function getLocalSession(
       ...(parsed.username !== undefined ? { username: parsed.username } : {}),
       ...(typeof parsed.hasPassword === 'boolean' ? { hasPassword: parsed.hasPassword } : {}),
       telegramId,
-      photoUrl: sanitizeAvatarOrPresetUrl(parsed.photoUrl),
+      avatarId: validAvatarId,
+      photoUrl: validAvatarId ? getCeremonyAvatarDataUrlById(validAvatarId) : null,
       ...(validPhone ? { phoneNumber: validPhone } : {}),
       ...(validCountry ? { country: validCountry } : {}),
       ...(typeof parsed.language === 'string' && parsed.language ? { language: parsed.language } : {}),
@@ -308,12 +320,16 @@ export function saveLocalSession(
   storage: StorageLike | null = getDefaultStorage(),
 ): BunaBoltSessionRecord {
   const cleanName = sanitizeAccountDisplayName(session.name || session.displayName);
+  const validAvatarId = sanitizeAvatarId(
+    session.avatarId !== undefined ? session.avatarId : session.photoUrl,
+  );
   const normalized: BunaBoltSessionRecord = {
     ...session,
     authMethod: 'telegram',
     displayName: cleanName || 'Runner',
     name: cleanName || 'Runner',
-    photoUrl: sanitizeAvatarOrPresetUrl(session.photoUrl),
+    avatarId: validAvatarId,
+    photoUrl: validAvatarId ? getCeremonyAvatarDataUrlById(validAvatarId) : null,
     signedInAt: session.signedInAt || new Date().toISOString(),
     createdAt: session.createdAt || new Date().toISOString(),
   };
@@ -353,7 +369,11 @@ export function saveSessionFromUserRecord(
       username: record.username ?? null,
       ...(typeof record.hasPassword === 'boolean' ? { hasPassword: record.hasPassword } : {}),
       telegramId: record.telegramId,
-      photoUrl: record.photoUrl ?? null,
+      avatarId: sanitizeAvatarId(record.avatarId ?? record.photoUrl),
+      photoUrl: (() => {
+        const id = sanitizeAvatarId(record.avatarId ?? record.photoUrl);
+        return id ? getCeremonyAvatarDataUrlById(id) : null;
+      })(),
       ...(validPhone ? { phoneNumber: validPhone } : {}),
       ...(record.country ? { country: record.country } : {}),
       ...(record.language ? { language: record.language } : {}),
@@ -383,6 +403,7 @@ export function updateLocalUserProfileAndSession(
     phoneNumber?: string | null;
     hasPassword?: boolean;
     name: string;
+    avatarId?: string | null;
     photoUrl: string | null;
     age: number;
     gender: OnboardingGender;
@@ -453,6 +474,9 @@ export function updateLocalUserProfileAndSession(
     if (!usernameCheck.valid) {
       throw new Error(usernameCheck.error);
     }
+    if (resolvedUsername && usernameCheck.username !== resolvedUsername) {
+      throw new Error('Your registered username is permanently locked after Sign-Up.');
+    }
     resolvedUsername = usernameCheck.username;
   }
 
@@ -467,12 +491,23 @@ export function updateLocalUserProfileAndSession(
     if (!cleanPhone) {
       throw new Error(PHONE_AUTH_ERRORS.INVALID_FORMAT);
     }
+    if (resolvedPhoneNumber && cleanPhone !== sanitizeE164Phone(resolvedPhoneNumber)) {
+      throw new Error('Your registered phone number is permanently locked after Sign-Up.');
+    }
     const phoneOwner = getLocalUserByPhoneNumber(cleanPhone, storage);
     if (phoneOwner && phoneOwner.telegramId !== cleanTelegramId) {
       throw new Error(PHONE_AUTH_ERRORS.DUPLICATE_ACCOUNT);
     }
     resolvedPhoneNumber = cleanPhone;
   }
+
+  const nextAvatarId =
+    input.avatarId !== undefined
+      ? sanitizeAvatarId(input.avatarId)
+      : input.photoUrl === undefined
+        ? sanitizeAvatarId(existingRecord?.avatarId ?? existingRecord?.photoUrl ?? currentSession?.avatarId ?? currentSession?.photoUrl ?? null)
+        : sanitizeAvatarId(input.photoUrl);
+  const nextPhotoUrl = nextAvatarId ? getCeremonyAvatarDataUrlById(nextAvatarId) : null;
 
   const updatedAccount = saveLocalUserRecord(
     {
@@ -482,10 +517,8 @@ export function updateLocalUserProfileAndSession(
       name: cleanName,
       username: resolvedUsername,
       ...(typeof resolvedHasPassword === 'boolean' ? { hasPassword: resolvedHasPassword } : {}),
-      photoUrl:
-        input.photoUrl === undefined
-          ? sanitizeAvatarOrPresetUrl(existingRecord?.photoUrl ?? currentSession?.photoUrl ?? null)
-          : sanitizeAvatarOrPresetUrl(input.photoUrl),
+      avatarId: nextAvatarId,
+      photoUrl: nextPhotoUrl,
       ...(resolvedPhoneNumber ? { phoneNumber: resolvedPhoneNumber } : {}),
       age: ageCheck.age,
       gender: validGender,
@@ -509,6 +542,7 @@ export function updateLocalUserProfileAndSession(
         ? { hasPassword: updatedAccount.hasPassword }
         : {}),
       telegramId: updatedAccount.telegramId,
+      avatarId: updatedAccount.avatarId ?? null,
       photoUrl: updatedAccount.photoUrl,
       ...(updatedAccount.phoneNumber ? { phoneNumber: updatedAccount.phoneNumber } : {}),
       country: updatedAccount.country,

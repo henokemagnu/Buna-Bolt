@@ -568,7 +568,7 @@ test('lobby lifecycle parks Auntie off-frustum, disposes swapped runner rigs, re
   assert.ok(modalsSrc.includes('data-testid="leaderboard-modal-backdrop"'), 'LeaderboardModal must support outside-tap dismiss');
   assert.ok(modalsSrc.includes('data-testid="settings-modal-backdrop"'), 'SettingsModal must support guarded outside-tap dismiss');
   assert.ok(modalsSrc.includes('!isProfileDirty'), 'ProfileModal outside-tap dismiss must guard dirty edits');
-  assert.ok(modalsSrc.includes('freeBoxTimerRef') && modalsSrc.includes('boxOpenTimerRef') && modalsSrc.includes('phoneFocusTimerRef'), 'modal timeouts must be tracked for unmount cleanup');
+  assert.ok(modalsSrc.includes('freeBoxTimerRef') && modalsSrc.includes('boxOpenTimerRef'), 'modal timeouts must be tracked for unmount cleanup');
 
   const appSrc = readFileSync('src/App.tsx', 'utf8');
   assert.ok(appSrc.includes('launchLockRef.current'), 'RUN NOW handler must enforce synchronous single-flight launch lock');

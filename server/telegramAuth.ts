@@ -96,17 +96,9 @@ export function formatTelegramDisplayName(data: {
   return candidate.replace(/\s+/g, ' ').slice(0, 40);
 }
 
-export function sanitizePhotoUrl(raw: unknown): string | null {
-  if (typeof raw !== 'string') return null;
-  const trimmed = raw.trim();
-  if (!trimmed) return null;
-  try {
-    const parsed = new URL(trimmed);
-    if (parsed.protocol !== 'https:') return null;
-    return parsed.toString().slice(0, 500);
-  } catch {
-    return null;
-  }
+export function sanitizePhotoUrl(_raw: unknown): string | null {
+  // In-game avatars are strictly decoupled from Telegram profile pictures.
+  return null;
 }
 
 export function decodeTgAuthResultBase64(raw: string): Record<string, unknown> {
@@ -185,7 +177,8 @@ export function verifyTelegramBotAuthPayload(
       lastName: payload['last_name'],
       username: payload['username'],
     }),
-    photoUrl: sanitizePhotoUrl(payload['photo_url']),
+    avatarId: null,
+    photoUrl: null,
   };
 }
 
@@ -364,7 +357,8 @@ export function sanitizeTelegramMiniAppUser(rawUser: unknown): TelegramSessionUs
       name: userObj['name'],
       username: userObj['username'],
     }),
-    photoUrl: sanitizePhotoUrl(userObj['photo_url']),
+    avatarId: null,
+    photoUrl: null,
   };
 }
 
@@ -467,7 +461,8 @@ export function decodeAndValidateTelegramIdToken(
       lastName: claims['family_name'] ?? claims['last_name'],
       username,
     }),
-    photoUrl: sanitizePhotoUrl(claims['picture'] ?? claims['photo_url']),
+    avatarId: null,
+    photoUrl: null,
   };
 }
 

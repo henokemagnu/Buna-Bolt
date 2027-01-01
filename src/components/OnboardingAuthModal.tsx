@@ -8,6 +8,7 @@ import {
   EyeOff,
   KeyRound,
   Loader2,
+  Lock,
   LogIn,
   UserPlus,
   X,
@@ -15,7 +16,6 @@ import {
 import { LANGUAGE_OPTIONS, type LanguageCode } from '../game/i18n';
 import { LanguageFlagDropdown } from './LanguageFlagDropdown';
 import type { PlayerProfile } from '../game/types';
-import { processAvatarUploadFile } from '../services/avatarUpload';
 import {
   DEFAULT_PHONE_COUNTRY_ISO,
   formatSubscriberDigits,
@@ -34,7 +34,8 @@ import {
   ONBOARDING_MAX_AGE,
   ONBOARDING_MIN_AGE,
   PRESET_AVATARS,
-  sanitizeAvatarPhotoUrl,
+  sanitizeAvatarId,
+  sanitizeAvatarOrPresetUrl,
   validateOnboardingAge,
   validateStrictAuthPassword,
   validateStrictAuthUsername,
@@ -42,8 +43,8 @@ import {
 } from '../services/profileHelpers';
 import {
   checkAuthAvailability,
+  checkPhoneRegistered,
   getTelegramMiniAppUser,
-  resetPasswordWithPhone,
   setMiniAppSignedOutThisSession,
   signInWithUsernamePassword,
   signUpWithCredentials,
@@ -91,13 +92,15 @@ export function OnboardingAuthModal({ onAuthenticated }: OnboardingAuthModalProp
   const miniAppUser = useMemo(() => getTelegramMiniAppUser(), []);
   const [step, setStep] = useState<AuthStep>('auth');
   const [activeTab, setActiveTab] = useState<AuthTab>('signin');
-  const [busyAction, setBusyAction] = useState<
-    'signin' | 'signup' | 'profile' | 'forgot-confirm' | null
-  >(null);
+  const [busyAction, setBusyAction] = useState<'signin' | 'signup' | 'profile' | null>(null);
   const languageChangedInModalRef = useRef(false);
 
-  // Username + Password Sign-In state
+  // Username / Phone + Password Sign-In state
+  const [signInMode, setSignInMode] = useState<'username' | 'phone'>('username');
   const [signInUsername, setSignInUsername] = useState('');
+  const [signInPhoneCountryIso, setSignInPhoneCountryIso] = useState<string>(DEFAULT_PHONE_COUNTRY_ISO);
+  const [signInPhoneDigits, setSignInPhoneDigits] = useState('');
+  const [signInPhoneError, setSignInPhoneError] = useState<string | null>(null);
   const [signInPassword, setSignInPassword] = useState('');
   const [showSignInPassword, setShowSignInPassword] = useState(false);
   const [signInError, setSignInError] = useState<string | null>(null);
@@ -114,15 +117,6 @@ export function OnboardingAuthModal({ onAuthenticated }: OnboardingAuthModalProp
     };
   }, []);
 
-  // Forgot Password recovery sub-view state (Username + Registered Phone + New Password)
-  const [forgotUsername, setForgotUsername] = useState('');
-  const [forgotCountryIso, setForgotCountryIso] = useState<string>(DEFAULT_PHONE_COUNTRY_ISO);
-  const [forgotPhoneDigits, setForgotPhoneDigits] = useState('');
-  const [forgotPhoneError, setForgotPhoneError] = useState<string | null>(null);
-  const [forgotNewPassword, setForgotNewPassword] = useState('');
-  const [showForgotNewPassword, setShowForgotNewPassword] = useState(false);
-  const [forgotError, setForgotError] = useState<string | null>(null);
-
   // Sign-Up mandatory Username + Phone Number + Password state
   const [signUpUsername, setSignUpUsername] = useState('');
   const [signUpUsernameError, setSignUpUsernameError] = useState<string | null>(null);
@@ -134,25 +128,20 @@ export function OnboardingAuthModal({ onAuthenticated }: OnboardingAuthModalProp
   const [signUpGeneralError, setSignUpGeneralError] = useState<string | null>(null);
   const [signUpSubmitAttempted, setSignUpSubmitAttempted] = useState(false);
 
-  // Shared 230+ Country Overlay target across Sign-Up, Forgot Password & Complete Profile
-  const [countryPickerTarget, setCountryPickerTarget] = useState<
-    'signup' | 'forgot-password' | 'complete-profile' | null
-  >(null);
+  // Shared 230+ Country Overlay target across Sign-In & Sign-Up
+  const [countryPickerTarget, setCountryPickerTarget] = useState<'signin' | 'signup' | null>(null);
 
   // International phone entry state (Sign-Up)
   const [selectedCountryIso, setSelectedCountryIso] = useState<string>(DEFAULT_PHONE_COUNTRY_ISO);
   const [phoneDigitsDisplay, setPhoneDigitsDisplay] = useState('');
   const [phoneError, setPhoneError] = useState<string | null>(null);
   const [phoneAvail, setPhoneAvail] = useState<PhoneAvailabilityState>('idle');
+  const signInPhoneInputRef = useRef<HTMLInputElement | null>(null);
   const signUpUsernameInputRef = useRef<HTMLInputElement | null>(null);
   const phoneInputRef = useRef<HTMLInputElement | null>(null);
-  const forgotPhoneInputRef = useRef<HTMLInputElement | null>(null);
-  const profilePhoneInputRef = useRef<HTMLInputElement | null>(null);
   const signUpPasswordInputRef = useRef<HTMLInputElement | null>(null);
   const signUpUsernameReqIdRef = useRef(0);
   const signUpPhoneReqIdRef = useRef(0);
-  const profileUsernameReqIdRef = useRef(0);
-  const profilePhoneReqIdRef = useRef(0);
 
   // Created account & Profile Adjusting fields
   const [createdAccount, setCreatedAccount] = useState<{
@@ -162,31 +151,23 @@ export function OnboardingAuthModal({ onAuthenticated }: OnboardingAuthModalProp
   } | null>(null);
   const [fullName, setFullName] = useState('');
   const [profileUsername, setProfileUsername] = useState('');
-  const [profileUsernameError, setProfileUsernameError] = useState<string | null>(null);
-  const [profileUsernameAvail, setProfileUsernameAvail] =
-    useState<PhoneAvailabilityState>('idle');
   const [profilePhoneCountryIso, setProfilePhoneCountryIso] =
     useState<string>(DEFAULT_PHONE_COUNTRY_ISO);
   const [profilePhoneDigits, setProfilePhoneDigits] = useState('');
-  const [profilePhoneError, setProfilePhoneError] = useState<string | null>(null);
-  const [profilePhoneAvail, setProfilePhoneAvail] = useState<PhoneAvailabilityState>('idle');
   const [photoUrl, setPhotoUrl] = useState<string | null>(null);
   const [ageInput, setAgeInput] = useState('');
   const [gender, setGender] = useState<OnboardingGender>('Male');
   const [country, setCountry] = useState<string>(DEFAULT_COUNTRY_NAME);
   const [profileError, setProfileError] = useState<string | null>(null);
   const [photoError, setPhotoError] = useState<string | null>(null);
-  const [uploadingPhoto, setUploadingPhoto] = useState(false);
 
-  const fileInputRef = useRef<HTMLInputElement | null>(null);
-
+  const signInPhoneTemplate = useMemo(
+    () => getPhoneCountryTemplate(signInPhoneCountryIso),
+    [signInPhoneCountryIso],
+  );
   const selectedTemplate = useMemo(
     () => getPhoneCountryTemplate(selectedCountryIso),
     [selectedCountryIso],
-  );
-  const forgotTemplate = useMemo(
-    () => getPhoneCountryTemplate(forgotCountryIso),
-    [forgotCountryIso],
   );
   const profilePhoneTemplate = useMemo(
     () => getPhoneCountryTemplate(profilePhoneCountryIso),
@@ -212,19 +193,14 @@ export function OnboardingAuthModal({ onAuthenticated }: OnboardingAuthModalProp
     }
   };
 
-  const focusPhoneInputForTarget = (
-    target: 'signup' | 'forgot-password' | 'complete-profile' | null,
-  ) => {
+  const focusPhoneInputForTarget = (target: 'signin' | 'signup' | null) => {
     window.setTimeout(() => {
-      if (target === 'signup') phoneInputRef.current?.focus();
-      else if (target === 'forgot-password') forgotPhoneInputRef.current?.focus();
-      else if (target === 'complete-profile') profilePhoneInputRef.current?.focus();
+      if (target === 'signin') signInPhoneInputRef.current?.focus();
+      else if (target === 'signup') phoneInputRef.current?.focus();
     }, 30);
   };
 
-  const handleOpenCountryPicker = (
-    target: 'signup' | 'forgot-password' | 'complete-profile',
-  ) => {
+  const handleOpenCountryPicker = (target: 'signin' | 'signup') => {
     if (busyAction) return;
     setCountryPickerTarget(target);
   };
@@ -237,25 +213,18 @@ export function OnboardingAuthModal({ onAuthenticated }: OnboardingAuthModalProp
 
   const handleSelectCountryTemplate = (tpl: PhoneCountryTemplate) => {
     const activeTarget = countryPickerTarget;
-    if (activeTarget === 'signup') {
+    if (activeTarget === 'signin') {
+      setSignInPhoneCountryIso(tpl.iso);
+      setSignInPhoneDigits((prev) => formatSubscriberDigits(prev, tpl));
+      setSignInPhoneError(null);
+      setSignInError(null);
+    } else if (activeTarget === 'signup') {
       setSelectedCountryIso(tpl.iso);
       setPhoneDigitsDisplay((prev) => formatSubscriberDigits(prev, tpl));
       setPhoneError(null);
       setPhoneAvail('idle');
       setSignUpGeneralError(null);
       signUpPhoneReqIdRef.current += 1;
-    } else if (activeTarget === 'forgot-password') {
-      setForgotCountryIso(tpl.iso);
-      setForgotPhoneDigits((prev) => formatSubscriberDigits(prev, tpl));
-      setForgotPhoneError(null);
-      setForgotError(null);
-    } else if (activeTarget === 'complete-profile') {
-      setProfilePhoneCountryIso(tpl.iso);
-      setProfilePhoneDigits((prev) => formatSubscriberDigits(prev, tpl));
-      setProfilePhoneError(null);
-      setProfilePhoneAvail('idle');
-      setProfileError(null);
-      profilePhoneReqIdRef.current += 1;
     }
     setCountryPickerTarget(null);
     focusPhoneInputForTarget(activeTarget);
@@ -351,74 +320,6 @@ export function OnboardingAuthModal({ onAuthenticated }: OnboardingAuthModalProp
     }
   };
 
-  const handleProfileUsernameBlur = async () => {
-    const check = validateStrictAuthUsername(profileUsername);
-    if (!check.valid) {
-      setProfileUsernameAvail('idle');
-      setProfileUsernameError(check.error);
-      return;
-    }
-
-    const reqId = ++profileUsernameReqIdRef.current;
-    setProfileUsernameAvail('checking');
-    setProfileUsernameError(null);
-    try {
-      const result = await checkAuthAvailability({ username: check.username });
-      if (reqId !== profileUsernameReqIdRef.current) return;
-      if (result.username && !result.username.available) {
-        setProfileUsernameAvail('taken');
-        setProfileUsernameError(
-          result.username.error || 'This username is already taken. Please choose another one.',
-        );
-      } else if (result.username?.available) {
-        setProfileUsernameAvail('available');
-        setProfileUsernameError(null);
-      } else {
-        setProfileUsernameAvail('idle');
-      }
-    } catch {
-      if (reqId !== profileUsernameReqIdRef.current) return;
-      setProfileUsernameAvail('idle');
-    }
-  };
-
-  const handleProfilePhoneBlur = async () => {
-    if (!profilePhoneDigits.trim()) {
-      setProfilePhoneAvail('idle');
-      setProfilePhoneError(PHONE_AUTH_ERRORS.REQUIRED);
-      return;
-    }
-    const parsed = normalizeToE164Phone(profilePhoneDigits, profilePhoneTemplate);
-    if (!parsed.ok) {
-      setProfilePhoneAvail('idle');
-      setProfilePhoneError(parsed.error);
-      return;
-    }
-
-    const reqId = ++profilePhoneReqIdRef.current;
-    setProfilePhoneAvail('checking');
-    setProfilePhoneError(null);
-    try {
-      const result = await checkAuthAvailability({
-        phoneNumber: parsed.e164,
-        countryDialCode: `+${profilePhoneTemplate.dialCode}`,
-      });
-      if (reqId !== profilePhoneReqIdRef.current) return;
-      if (result.phone && !result.phone.available) {
-        setProfilePhoneAvail('taken');
-        setProfilePhoneError(result.phone.error || PHONE_AUTH_ERRORS.DUPLICATE_ACCOUNT);
-      } else if (result.phone?.available) {
-        setProfilePhoneAvail('available');
-        setProfilePhoneError(null);
-      } else {
-        setProfilePhoneAvail('idle');
-      }
-    } catch {
-      if (reqId !== profilePhoneReqIdRef.current) return;
-      setProfilePhoneAvail('idle');
-    }
-  };
-
   const signInUsernameValidation = useMemo(() => {
     if (!signInUsername.trim()) return { valid: true as const };
     return validateStrictAuthUsername(signInUsername);
@@ -455,24 +356,70 @@ export function OnboardingAuthModal({ onAuthenticated }: OnboardingAuthModalProp
     e.preventDefault();
     if (busyAction) return;
     setSignInError(null);
+    setSignInPhoneError(null);
 
-    const usernameCheck = validateStrictAuthUsername(signInUsername);
-    if (!usernameCheck.valid) {
-      setSignInError(usernameCheck.error);
-      return;
-    }
-    if (!signInPassword) {
-      setSignInError('Please enter your password.');
-      return;
+    let attemptKey = '';
+    let signInPayload: { username?: string; phoneNumber?: string; countryDialCode?: string; password: string };
+
+    if (signInMode === 'phone') {
+      if (!signInPhoneDigits.trim()) {
+        setSignInPhoneError(PHONE_AUTH_ERRORS.REQUIRED);
+        setSignInError(PHONE_AUTH_ERRORS.REQUIRED);
+        signInPhoneInputRef.current?.focus();
+        return;
+      }
+      const parsedPhone = normalizeToE164Phone(signInPhoneDigits, signInPhoneTemplate);
+      if (!parsedPhone.ok) {
+        setSignInPhoneError(parsedPhone.error);
+        setSignInError(parsedPhone.error);
+        signInPhoneInputRef.current?.focus();
+        return;
+      }
+      if (!signInPassword) {
+        setSignInError('Please enter your password.');
+        return;
+      }
+      setBusyAction('signin');
+      const phoneStatus = await checkPhoneRegistered({
+        phoneNumber: parsedPhone.e164,
+        countryDialCode: `+${signInPhoneTemplate.dialCode}`,
+      }).catch(() => null);
+      if (phoneStatus && !phoneStatus.registered) {
+        setBusyAction(null);
+        const msg =
+          phoneStatus.error ||
+          'This phone number is not registered. Please Sign-Up to create an account.';
+        setSignInPhoneError(msg);
+        setSignInError(msg);
+        return;
+      }
+      attemptKey = parsedPhone.e164;
+      signInPayload = {
+        phoneNumber: parsedPhone.e164,
+        countryDialCode: `+${signInPhoneTemplate.dialCode}`,
+        password: signInPassword,
+      };
+    } else {
+      const usernameCheck = validateStrictAuthUsername(signInUsername);
+      if (!usernameCheck.valid) {
+        setSignInError(usernameCheck.error);
+        return;
+      }
+      if (!signInPassword) {
+        setSignInError('Please enter your password.');
+        return;
+      }
+      attemptKey = usernameCheck.username;
+      signInPayload = {
+        username: usernameCheck.username,
+        password: signInPassword,
+      };
+      setBusyAction('signin');
     }
 
     setMiniAppSignedOutThisSession(false);
-    setBusyAction('signin');
     try {
-      const result = await signInWithUsernamePassword({
-        username: usernameCheck.username,
-        password: signInPassword,
-      });
+      const result = await signInWithUsernamePassword(signInPayload);
       if (
         !languageChangedInModalRef.current &&
         result.account.language &&
@@ -481,7 +428,7 @@ export function OnboardingAuthModal({ onAuthenticated }: OnboardingAuthModalProp
         setLanguage(result.account.language as LanguageCode);
       }
       const session = saveSessionFromUserRecord(result.account);
-      delete failedAttemptsByUsernameRef.current[usernameCheck.username];
+      delete failedAttemptsByUsernameRef.current[attemptKey];
       if (forgotGlowTimerRef.current !== null) {
         window.clearTimeout(forgotGlowTimerRef.current);
         forgotGlowTimerRef.current = null;
@@ -490,11 +437,17 @@ export function OnboardingAuthModal({ onAuthenticated }: OnboardingAuthModalProp
       onAuthenticated(session, result.user, result.profile, { isReturningSignIn: true });
     } catch (err) {
       const code = err instanceof TelegramAuthError ? err.errorCode : undefined;
-      if (code === 'INVALID_CREDENTIALS') {
+      if (code === 'PHONE_NOT_REGISTERED') {
+        const msg =
+          err instanceof Error
+            ? err.message
+            : 'This phone number is not registered. Please Sign-Up to create an account.';
+        setSignInPhoneError(msg);
+        setSignInError(msg);
+      } else if (code === 'INVALID_CREDENTIALS') {
         setSignInError(t.authWrongPassword);
-        const userKey = usernameCheck.username;
-        const nextAttempts = (failedAttemptsByUsernameRef.current[userKey] ?? 0) + 1;
-        failedAttemptsByUsernameRef.current[userKey] = nextAttempts;
+        const nextAttempts = (failedAttemptsByUsernameRef.current[attemptKey] ?? 0) + 1;
+        failedAttemptsByUsernameRef.current[attemptKey] = nextAttempts;
         if (nextAttempts >= 3) {
           if (forgotGlowTimerRef.current !== null) {
             window.clearTimeout(forgotGlowTimerRef.current);
@@ -514,87 +467,10 @@ export function OnboardingAuthModal({ onAuthenticated }: OnboardingAuthModalProp
     }
   };
 
-  const forgotUsernameValidation = useMemo(() => {
-    if (!forgotUsername.trim()) return { valid: true as const };
-    return validateStrictAuthUsername(forgotUsername);
-  }, [forgotUsername]);
-
   const handleOpenForgotPassword = () => {
     if (busyAction) return;
-    setForgotError(null);
-    setForgotUsername(normalizeAuthUsername(signInUsername));
-    setForgotCountryIso(DEFAULT_PHONE_COUNTRY_ISO);
-    setForgotPhoneDigits('');
-    setForgotPhoneError(null);
-    setForgotNewPassword('');
-    setShowForgotNewPassword(false);
     setCountryPickerTarget(null);
     setStep('forgot-password');
-  };
-
-  const handleResetForgotPassword = async (e: React.FormEvent) => {
-    e.preventDefault();
-    if (busyAction) return;
-    setForgotError(null);
-    setForgotPhoneError(null);
-
-    const usernameCheck = validateStrictAuthUsername(forgotUsername);
-    if (!usernameCheck.valid) {
-      setForgotError(usernameCheck.error);
-      return;
-    }
-
-    if (!forgotPhoneDigits.trim()) {
-      setForgotPhoneError(PHONE_AUTH_ERRORS.REQUIRED);
-      setForgotError(PHONE_AUTH_ERRORS.REQUIRED);
-      forgotPhoneInputRef.current?.focus();
-      return;
-    }
-    const parsedPhone = normalizeToE164Phone(forgotPhoneDigits, forgotTemplate);
-    if (!parsedPhone.ok) {
-      setForgotPhoneError(parsedPhone.error);
-      setForgotError(parsedPhone.error);
-      forgotPhoneInputRef.current?.focus();
-      return;
-    }
-
-    const pwCheck = validateStrictAuthPassword(forgotNewPassword);
-    if (!pwCheck.valid) {
-      setForgotError(pwCheck.error);
-      return;
-    }
-
-    setMiniAppSignedOutThisSession(false);
-    setBusyAction('forgot-confirm');
-    try {
-      const result = await resetPasswordWithPhone({
-        username: usernameCheck.username,
-        phoneNumber: parsedPhone.e164,
-        countryDialCode: `+${forgotTemplate.dialCode}`,
-        newPassword: pwCheck.password,
-      });
-      if (
-        !languageChangedInModalRef.current &&
-        result.account.language &&
-        LANGUAGE_OPTIONS.some((opt) => opt.code === result.account.language)
-      ) {
-        setLanguage(result.account.language as LanguageCode);
-      }
-      const session = saveSessionFromUserRecord(result.account);
-      delete failedAttemptsByUsernameRef.current[usernameCheck.username];
-      if (forgotGlowTimerRef.current !== null) {
-        window.clearTimeout(forgotGlowTimerRef.current);
-        forgotGlowTimerRef.current = null;
-      }
-      setForgotGlowActive(false);
-      onAuthenticated(session, result.user, result.profile, { isReturningSignIn: true });
-    } catch (err) {
-      setForgotError(
-        err instanceof Error ? err.message : 'Unable to reset password. Please try again.',
-      );
-    } finally {
-      setBusyAction(null);
-    }
   };
 
   const handleDirectSignUpSubmit = async (e: React.FormEvent) => {
@@ -643,7 +519,6 @@ export function OnboardingAuthModal({ onAuthenticated }: OnboardingAuthModalProp
 
     const liveTgUser = getTelegramMiniAppUser() ?? miniAppUser;
     const prefilledName = buildTelegramInitialDisplayName(liveTgUser);
-    const prefilledPhoto = sanitizeAvatarPhotoUrl(liveTgUser?.photo_url);
 
     setBusyAction('signup');
     try {
@@ -654,7 +529,7 @@ export function OnboardingAuthModal({ onAuthenticated }: OnboardingAuthModalProp
         password: pwCheck.password,
         ...(prefilledName ? { displayName: prefilledName } : {}),
         language,
-        ...(prefilledPhoto ? { photoUrl: prefilledPhoto } : {}),
+        photoUrl: null,
       });
 
       const session = saveSessionFromUserRecord(created.account);
@@ -669,13 +544,9 @@ export function OnboardingAuthModal({ onAuthenticated }: OnboardingAuthModalProp
       });
       setProfilePhoneCountryIso(hydratedPhone.iso);
       setProfilePhoneDigits(hydratedPhone.digitsDisplay);
-      setProfilePhoneError(null);
-      setProfilePhoneAvail('available');
       setFullName(prefilledName || created.account.displayName || '');
-      setPhotoUrl(sanitizeAvatarPhotoUrl(created.account.photoUrl) ?? prefilledPhoto);
+      setPhotoUrl(sanitizeAvatarOrPresetUrl(created.account.avatarId ?? created.account.photoUrl));
       setProfileUsername(created.account.username ?? usernameCheck.username);
-      setProfileUsernameError(null);
-      setProfileUsernameAvail('idle');
       setAgeInput('');
       setGender('Male');
       setCountry(resolveDefaultCountryNameForPhoneIso(selectedCountryIso));
@@ -705,21 +576,6 @@ export function OnboardingAuthModal({ onAuthenticated }: OnboardingAuthModalProp
     }
   };
 
-  const handleAvatarFileChange = async (e: React.ChangeEvent<HTMLInputElement>) => {
-    const file = e.target.files?.[0];
-    e.target.value = '';
-    if (!file) return;
-    setPhotoError(null);
-    setUploadingPhoto(true);
-    try {
-      const processed = await processAvatarUploadFile(file);
-      setPhotoUrl(processed);
-    } catch (err) {
-      setPhotoError(err instanceof Error ? err.message : 'Could not process image.');
-    } finally {
-      setUploadingPhoto(false);
-    }
-  };
 
   const handleCompleteProfileSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -732,55 +588,21 @@ export function OnboardingAuthModal({ onAuthenticated }: OnboardingAuthModalProp
       return;
     }
 
-    const usernameCheck = validateStrictAuthUsername(profileUsername);
-    if (!usernameCheck.valid) {
-      setProfileUsernameError(usernameCheck.error);
-      setProfileError(usernameCheck.error);
-      return;
-    }
-    if (profileUsernameAvail === 'taken') {
-      const msg =
-        profileUsernameError || 'This username is already taken. Please choose another one.';
-      setProfileUsernameError(msg);
-      setProfileError(msg);
-      return;
-    }
-
-    if (!profilePhoneDigits.trim()) {
-      setProfilePhoneError(PHONE_AUTH_ERRORS.REQUIRED);
-      setProfileError(PHONE_AUTH_ERRORS.REQUIRED);
-      profilePhoneInputRef.current?.focus();
-      return;
-    }
-    const parsedProfilePhone = normalizeToE164Phone(profilePhoneDigits, profilePhoneTemplate);
-    if (!parsedProfilePhone.ok) {
-      setProfilePhoneError(parsedProfilePhone.error);
-      setProfileError(parsedProfilePhone.error);
-      profilePhoneInputRef.current?.focus();
-      return;
-    }
-    if (profilePhoneAvail === 'taken') {
-      const msg = profilePhoneError || PHONE_AUTH_ERRORS.DUPLICATE_ACCOUNT;
-      setProfilePhoneError(msg);
-      setProfileError(msg);
-      profilePhoneInputRef.current?.focus();
-      return;
-    }
-
     const ageCheck = validateOnboardingAge(ageInput);
     if (!ageCheck.valid) {
       setProfileError(ageCheck.error);
       return;
     }
 
+    const resolvedAvatarId = sanitizeAvatarId(photoUrl);
+    const resolvedAvatarUrl = sanitizeAvatarOrPresetUrl(resolvedAvatarId);
+
     setBusyAction('profile');
     try {
       const serverResult = await updateTelegramAccountProfile({
         name: cleanName,
-        username: usernameCheck.username,
-        phoneNumber: parsedProfilePhone.e164,
-        countryDialCode: `+${profilePhoneTemplate.dialCode}`,
-        photoUrl,
+        avatarId: resolvedAvatarId,
+        photoUrl: resolvedAvatarUrl,
         age: ageCheck.age,
         gender,
         country,
@@ -797,9 +619,8 @@ export function OnboardingAuthModal({ onAuthenticated }: OnboardingAuthModalProp
         telegramId: createdAccount.account.telegramId,
         uid: createdAccount.account.uid,
         name: cleanName,
-        username: usernameCheck.username,
-        phoneNumber: parsedProfilePhone.e164,
-        photoUrl,
+        avatarId: resolvedAvatarId,
+        photoUrl: resolvedAvatarUrl,
         age: ageCheck.age,
         gender,
         country,
@@ -810,6 +631,7 @@ export function OnboardingAuthModal({ onAuthenticated }: OnboardingAuthModalProp
         ...createdAccount.user,
         displayName: fallbackLocal.account.displayName,
         username: fallbackLocal.account.username,
+        avatarId: fallbackLocal.account.avatarId ?? null,
         photoUrl: fallbackLocal.account.photoUrl,
         ...(fallbackLocal.account.phoneNumber
           ? { phoneNumber: fallbackLocal.account.phoneNumber }
@@ -820,22 +642,6 @@ export function OnboardingAuthModal({ onAuthenticated }: OnboardingAuthModalProp
         err instanceof Error
           ? err.message
           : 'Unable to finish updating your profile. Please try again.';
-      const code = err instanceof TelegramAuthError ? err.errorCode : undefined;
-      if (
-        code === 'USERNAME_TAKEN' ||
-        code === 'USERNAME_REQUIRED' ||
-        code === 'USERNAME_INVALID'
-      ) {
-        setProfileUsernameError(msg);
-        if (code === 'USERNAME_TAKEN') setProfileUsernameAvail('taken');
-      } else if (
-        code === 'PHONE_TAKEN' ||
-        code === 'PHONE_REQUIRED' ||
-        code === 'PHONE_INVALID'
-      ) {
-        setProfilePhoneError(msg);
-        if (code === 'PHONE_TAKEN') setProfilePhoneAvail('taken');
-      }
       setProfileError(msg);
     } finally {
       setBusyAction(null);
@@ -846,8 +652,6 @@ export function OnboardingAuthModal({ onAuthenticated }: OnboardingAuthModalProp
     if (busyAction) return;
     setCountryPickerTarget(null);
     if (step === 'forgot-password') {
-      setForgotError(null);
-      setForgotPhoneError(null);
       setActiveTab('signin');
       setStep('auth');
       return;
@@ -860,17 +664,9 @@ export function OnboardingAuthModal({ onAuthenticated }: OnboardingAuthModalProp
 
   const isBusy = busyAction !== null;
   const activeOverlayIso =
-    countryPickerTarget === 'forgot-password'
-      ? forgotCountryIso
-      : countryPickerTarget === 'complete-profile'
-        ? profilePhoneCountryIso
-        : selectedCountryIso;
+    countryPickerTarget === 'signin' ? signInPhoneCountryIso : selectedCountryIso;
   const activeOverlayTestIdPrefix =
-    countryPickerTarget === 'forgot-password'
-      ? 'auth-forgot-phone-country'
-      : countryPickerTarget === 'complete-profile'
-        ? 'auth-profile-phone-country'
-        : 'auth-phone-country';
+    countryPickerTarget === 'signin' ? 'auth-signin-phone-country' : 'auth-phone-country';
 
   return (
     <div
@@ -978,45 +774,111 @@ export function OnboardingAuthModal({ onAuthenticated }: OnboardingAuthModalProp
                       {t.authSignInSub}
                     </p>
 
-                    <div>
-                      <label
-                        htmlFor="buna-signin-username"
-                        className="block text-xs font-bold text-[#fcd34d] mb-1.5"
+                    <div
+                      role="tablist"
+                      aria-label="Sign-In method"
+                      className="grid grid-cols-2 gap-1 p-1 rounded-xl bg-[#1a0d05] border border-[#78350f]/70"
+                    >
+                      <button
+                        type="button"
+                        role="tab"
+                        aria-selected={signInMode === 'username'}
+                        data-testid="auth-signin-mode-username"
+                        onClick={() => {
+                          setSignInMode('username');
+                          setSignInError(null);
+                          setSignInPhoneError(null);
+                        }}
+                        className={`min-h-[34px] rounded-lg text-[11px] font-bold cursor-pointer transition-colors ${
+                          signInMode === 'username'
+                            ? 'bg-[#f59e0b] text-[#231208]'
+                            : 'text-[#fde68a]/80 hover:text-[#fef3c7]'
+                        }`}
                       >
                         {t.authUsernameLabel}
-                      </label>
-                      <input
-                        id="buna-signin-username"
-                        data-testid="auth-signin-username-input"
-                        type="text"
-                        autoComplete="username"
-                        autoCapitalize="none"
-                        autoCorrect="off"
-                        spellCheck={false}
-                        maxLength={31}
-                        disabled={isBusy}
-                        aria-invalid={Boolean(signInError || !signInUsernameValidation.valid)}
-                        placeholder={t.authUsernamePlaceholder}
-                        value={signInUsername}
-                        onChange={(e) => {
-                          setSignInUsername(e.target.value.toLowerCase());
+                      </button>
+                      <button
+                        type="button"
+                        role="tab"
+                        aria-selected={signInMode === 'phone'}
+                        data-testid="auth-signin-mode-phone"
+                        onClick={() => {
+                          setSignInMode('phone');
+                          setSignInError(null);
+                          setSignInPhoneError(null);
+                        }}
+                        className={`min-h-[34px] rounded-lg text-[11px] font-bold cursor-pointer transition-colors ${
+                          signInMode === 'phone'
+                            ? 'bg-[#f59e0b] text-[#231208]'
+                            : 'text-[#fde68a]/80 hover:text-[#fef3c7]'
+                        }`}
+                      >
+                        {t.authPhoneNumberLabel}
+                      </button>
+                    </div>
+
+                    {signInMode === 'username' ? (
+                      <div>
+                        <label
+                          htmlFor="buna-signin-username"
+                          className="block text-xs font-bold text-[#fcd34d] mb-1.5"
+                        >
+                          {t.authUsernameLabel}
+                        </label>
+                        <input
+                          id="buna-signin-username"
+                          data-testid="auth-signin-username-input"
+                          type="text"
+                          autoComplete="username"
+                          autoCapitalize="none"
+                          autoCorrect="off"
+                          spellCheck={false}
+                          maxLength={31}
+                          disabled={isBusy}
+                          aria-invalid={Boolean(signInError || !signInUsernameValidation.valid)}
+                          placeholder={t.authUsernamePlaceholder}
+                          value={signInUsername}
+                          onChange={(e) => {
+                            setSignInUsername(e.target.value.toLowerCase());
+                            if (signInError) setSignInError(null);
+                          }}
+                          className={`w-full h-[48px] rounded-xl bg-[#1a0d05] border ${
+                            signInError || !signInUsernameValidation.valid
+                              ? 'border-[#f87171] focus:border-[#f87171]'
+                              : 'border-[#78350f] focus:border-[#f59e0b]'
+                          } focus:outline-none px-3.5 text-sm font-bold text-[#fff8eb] placeholder:text-[#fde68a]/35`}
+                        />
+                        {!signInUsernameValidation.valid && !signInError && (
+                          <p
+                            data-testid="auth-signin-username-hint"
+                            className="mt-1 text-[11px] font-bold text-[#f87171] leading-snug"
+                          >
+                            {signInUsernameValidation.error}
+                          </p>
+                        )}
+                      </div>
+                    ) : (
+                      <InternationalPhoneField
+                        id="buna-signin-phone"
+                        label={t.authPhoneNumberLabel}
+                        required
+                        template={signInPhoneTemplate}
+                        value={signInPhoneDigits}
+                        onChange={(formatted) => {
+                          setSignInPhoneDigits(formatted);
+                          if (signInPhoneError) setSignInPhoneError(null);
                           if (signInError) setSignInError(null);
                         }}
-                        className={`w-full h-[48px] rounded-xl bg-[#1a0d05] border ${
-                          signInError || !signInUsernameValidation.valid
-                            ? 'border-[#f87171] focus:border-[#f87171]'
-                            : 'border-[#78350f] focus:border-[#f59e0b]'
-                        } focus:outline-none px-3.5 text-sm font-bold text-[#fff8eb] placeholder:text-[#fde68a]/35`}
+                        onOpenCountryPicker={() => handleOpenCountryPicker('signin')}
+                        countryPickerExpanded={countryPickerTarget === 'signin'}
+                        disabled={isBusy}
+                        error={signInPhoneError}
+                        inputRef={signInPhoneInputRef}
+                        countryBtnTestId="auth-signin-phone-country-btn"
+                        inputTestId="auth-signin-phone-input"
+                        errorTestId="auth-signin-phone-error"
                       />
-                      {!signInUsernameValidation.valid && !signInError && (
-                        <p
-                          data-testid="auth-signin-username-hint"
-                          className="mt-1 text-[11px] font-bold text-[#f87171] leading-snug"
-                        >
-                          {signInUsernameValidation.error}
-                        </p>
-                      )}
-                    </div>
+                    )}
 
                     <div>
                       <label
@@ -1300,7 +1162,7 @@ export function OnboardingAuthModal({ onAuthenticated }: OnboardingAuthModalProp
                 )}
               </div>
             ) : step === 'forgot-password' ? (
-              /* Forgot Password Recovery Sub-View (OTP-free: Username + Registered Phone + New Password) */
+              /* Forgot Password Info View (credentials permanently locked post-Sign-Up) */
               <div data-testid="auth-step-forgot-password" className="flex flex-col gap-3">
                 <div className="flex items-center justify-start">
                   <button
@@ -1315,149 +1177,32 @@ export function OnboardingAuthModal({ onAuthenticated }: OnboardingAuthModalProp
                     <span>{t.authBack}</span>
                   </button>
                 </div>
-                <div className="text-center space-y-1">
+                <div className="text-center space-y-2 py-2">
                   <div className="mx-auto w-11 h-11 rounded-2xl bg-[#1a0d05] border border-[#f59e0b]/60 flex items-center justify-center">
                     <KeyRound className="w-5 h-5 text-[#fde047]" />
                   </div>
                   <h2 className="font-laser uppercase text-2xl text-[#fde047] leading-tight">
                     {t.authForgotTitle}
                   </h2>
-                  <p className="text-xs font-medium text-[#fde68a]/85 leading-relaxed">
-                    {t.authForgotSub}
+                  <p className="text-xs font-medium text-[#fde68a]/90 leading-relaxed px-2">
+                    Your registered username, phone number, and password are permanently locked after Sign-Up to protect your account.
                   </p>
-                </div>
-
-                <form
-                  data-testid="auth-forgot-confirm-form"
-                  onSubmit={(e) => void handleResetForgotPassword(e)}
-                  className="flex flex-col gap-3"
-                  noValidate
-                >
-                  <div>
-                    <label
-                      htmlFor="buna-forgot-username"
-                      className="block text-xs font-bold text-[#fcd34d] mb-1"
-                    >
-                      {t.authUsernameLabel}
-                    </label>
-                    <input
-                      id="buna-forgot-username"
-                      data-testid="auth-forgot-username-input"
-                      type="text"
-                      autoComplete="username"
-                      autoCapitalize="none"
-                      autoCorrect="off"
-                      spellCheck={false}
-                      maxLength={31}
-                      disabled={isBusy}
-                      aria-invalid={Boolean(forgotError || !forgotUsernameValidation.valid)}
-                      placeholder={t.authUsernamePlaceholder}
-                      value={forgotUsername}
-                      onChange={(e) => {
-                        setForgotUsername(e.target.value.toLowerCase());
-                        if (forgotError) setForgotError(null);
-                      }}
-                      className={`w-full h-[46px] rounded-xl bg-[#1a0d05] border ${
-                        forgotError || !forgotUsernameValidation.valid
-                          ? 'border-[#f87171] focus:border-[#f87171]'
-                          : 'border-[#78350f] focus:border-[#f59e0b]'
-                      } focus:outline-none px-3.5 text-sm font-bold text-[#fff8eb] placeholder:text-[#fde68a]/35`}
-                    />
-                    {!forgotUsernameValidation.valid && !forgotError && (
-                      <p className="mt-1 text-[11px] font-bold text-[#f87171] leading-snug">
-                        {forgotUsernameValidation.error}
-                      </p>
-                    )}
-                  </div>
-
-                  <InternationalPhoneField
-                    id="buna-forgot-phone"
-                    label={t.authPhoneNumberLabel}
-                    required
-                    template={forgotTemplate}
-                    value={forgotPhoneDigits}
-                    onChange={(formatted) => {
-                      setForgotPhoneDigits(formatted);
-                      if (forgotPhoneError) setForgotPhoneError(null);
-                      if (forgotError) setForgotError(null);
-                    }}
-                    onOpenCountryPicker={() => handleOpenCountryPicker('forgot-password')}
-                    countryPickerExpanded={countryPickerTarget === 'forgot-password'}
-                    disabled={isBusy}
-                    error={forgotPhoneError}
-                    inputRef={forgotPhoneInputRef}
-                    countryBtnTestId="auth-forgot-phone-country-btn"
-                    inputTestId="auth-forgot-phone-input"
-                    errorTestId="auth-forgot-phone-error"
-                  />
-
-                  <div>
-                    <label
-                      htmlFor="buna-forgot-new-password"
-                      className="block text-xs font-bold text-[#fcd34d] mb-1"
-                    >
-                      {t.authNewResetPasswordLabel}
-                    </label>
-                    <div className="relative">
-                      <input
-                        id="buna-forgot-new-password"
-                        data-testid="auth-forgot-new-password-input"
-                        type={showForgotNewPassword ? 'text' : 'password'}
-                        autoComplete="new-password"
-                        maxLength={128}
-                        disabled={isBusy}
-                        placeholder={t.authNewPasswordPlaceholder}
-                        value={forgotNewPassword}
-                        onChange={(e) => {
-                          setForgotNewPassword(e.target.value);
-                          if (forgotError) setForgotError(null);
-                        }}
-                        className="w-full min-h-[46px] rounded-xl bg-[#1a0d05] border border-[#78350f] focus:border-[#f59e0b] focus:outline-none pl-3.5 pr-11 text-sm font-bold text-[#fff8eb] placeholder:text-[#fde68a]/35"
-                      />
-                      <button
-                        type="button"
-                        onClick={() => setShowForgotNewPassword((prev) => !prev)}
-                        aria-label={showForgotNewPassword ? t.authHidePassword : t.authShowPassword}
-                        data-testid="auth-forgot-toggle-password-btn"
-                        className="absolute right-0.5 top-1/2 -translate-y-1/2 w-10 h-10 min-w-[40px] min-h-[40px] rounded-lg text-[#fde68a]/70 hover:text-[#fde047] flex items-center justify-center cursor-pointer"
-                      >
-                        {showForgotNewPassword ? (
-                          <EyeOff className="w-4 h-4" />
-                        ) : (
-                          <Eye className="w-4 h-4" />
-                        )}
-                      </button>
-                    </div>
-                    <PasswordRuleChecklist password={forgotNewPassword} testIdPrefix="forgot-pw-rule" />
-                  </div>
-
-                  {forgotError && (
-                    <p
-                      role="alert"
-                      data-testid="auth-forgot-error"
-                      className="flex items-start gap-1.5 text-xs font-bold text-[#f87171] leading-snug"
-                    >
-                      <AlertCircle className="w-4 h-4 shrink-0 mt-0.5" />
-                      <span>{forgotError}</span>
+                  <div className="rounded-2xl bg-[#1a0d05] border border-[#d97706]/60 p-3 text-center space-y-1">
+                    <p className="text-[11px] font-bold uppercase tracking-wider text-[#fcd34d]">
+                      Contact Support
                     </p>
-                  )}
-
-                  <button
-                    type="submit"
-                    disabled={isBusy}
-                    data-testid="auth-forgot-confirm-btn"
-                    className="w-full min-h-[48px] py-3 rounded-xl bg-[#f59e0b] hover:bg-[#fbbf24] disabled:opacity-60 text-[#231208] font-laser uppercase text-base leading-none border border-[#fef08a] shadow-[0_3px_0_#92400e] flex items-center justify-center gap-2 cursor-pointer"
-                  >
-                    {busyAction === 'forgot-confirm' ? (
-                      <>
-                        <Loader2 className="w-4 h-4 animate-spin" />
-                        <span>{t.authResettingPassword}</span>
-                      </>
-                    ) : (
-                      t.authResetPasswordBtn
-                    )}
-                  </button>
-                </form>
+                    <p className="text-sm font-extrabold text-[#fef3c7] select-all">
+                      t.me/spursfanforever (Heni Martin)
+                    </p>
+                  </div>
+                </div>
+                <button
+                  type="button"
+                  onClick={handleBackNavigation}
+                  className="w-full min-h-[46px] py-2.5 rounded-xl bg-[#f59e0b] hover:bg-[#fbbf24] text-[#231208] font-laser uppercase text-base leading-none border border-[#fef08a] shadow-[0_3px_0_#92400e] flex items-center justify-center cursor-pointer"
+                >
+                  {t.authBack}
+                </button>
               </div>
             ) : step === 'complete-profile' ? (
               /* Post-Sign-Up Step: Profile Adjusting / Complete Profile */
@@ -1512,15 +1257,9 @@ export function OnboardingAuthModal({ onAuthenticated }: OnboardingAuthModalProp
                           {t.authOptionalLabel}
                         </span>
                       </div>
-                      <button
-                        type="button"
-                        disabled={uploadingPhoto}
-                        data-testid="auth-profile-upload-photo-btn"
-                        onClick={() => fileInputRef.current?.click()}
-                        className="shrink-0 min-h-[34px] px-3 py-1.5 rounded-lg bg-[#381d0e] hover:bg-[#4a2612] border border-[#d97706]/60 text-[11px] font-bold text-[#fef3c7] cursor-pointer disabled:opacity-60"
-                      >
-                        {uploadingPhoto ? t.authLoading : t.authUploadBtn}
-                      </button>
+                      <span className="text-[10px] font-semibold text-[#fde68a]/65 shrink-0">
+                        18 Ceremony Avatars
+                      </span>
                     </div>
                   </div>
 
@@ -1560,13 +1299,6 @@ export function OnboardingAuthModal({ onAuthenticated }: OnboardingAuthModalProp
                     })}
                   </div>
 
-                  <input
-                    ref={fileInputRef}
-                    type="file"
-                    accept="image/png,image/jpeg,image/webp"
-                    className="hidden"
-                    onChange={handleAvatarFileChange}
-                  />
                   {photoError && (
                     <p className="text-[11px] font-bold text-[#f87171]">{photoError}</p>
                   )}
@@ -1599,96 +1331,51 @@ export function OnboardingAuthModal({ onAuthenticated }: OnboardingAuthModalProp
                   />
                 </div>
 
-                {/* Editable Mandatory Username (pre-filled from Sign-Up) */}
+                {/* Locked Registered Username */}
                 <div>
                   <div className="flex items-center justify-between gap-2 mb-1">
                     <label
                       htmlFor="buna-profile-username"
-                      className="block text-[11px] font-bold text-[#fcd34d]"
+                      className="flex items-center gap-1.5 text-[11px] font-bold text-[#fcd34d]"
                     >
-                      {t.authUsernameLabel}{' '}
-                      <span aria-hidden="true" className="text-[#fbbf24]">
-                        *
-                      </span>
+                      <span>{t.authUsernameLabel}</span>
+                      <Lock className="w-3 h-3 text-[#fbbf24]" aria-hidden="true" />
                     </label>
-                    {profileUsernameAvail === 'checking' && (
-                      <span className="inline-flex items-center gap-1 text-[11px] font-semibold text-[#fde68a]/70">
-                        <Loader2 className="w-3 h-3 animate-spin" />
-                        <span>{t.authChecking}</span>
-                      </span>
-                    )}
-                    {profileUsernameAvail === 'available' && !profileUsernameError && (
-                      <span className="inline-flex items-center gap-1 text-[11px] font-bold text-[#4ade80]">
-                        <CheckCircle2 className="w-3 h-3" />
-                      </span>
-                    )}
+                    <span className="text-[10px] font-semibold text-[#fde68a]/60">Locked</span>
                   </div>
                   <input
                     id="buna-profile-username"
                     data-testid="auth-profile-username-input"
                     type="text"
-                    required
-                    autoComplete="username"
-                    autoCapitalize="none"
-                    autoCorrect="off"
-                    spellCheck={false}
-                    maxLength={30}
-                    aria-invalid={Boolean(profileUsernameError || !profileUsernameValidation.valid)}
-                    placeholder={t.authUsernamePlaceholder}
+                    readOnly
+                    disabled
                     value={profileUsername}
-                    onChange={(e) => {
-                      setProfileUsername(e.target.value.toLowerCase());
-                      profileUsernameReqIdRef.current += 1;
-                      setProfileUsernameAvail('idle');
-                      setProfileUsernameError(null);
-                      setProfileError(null);
-                    }}
-                    onBlur={() => void handleProfileUsernameBlur()}
-                    className={`w-full min-h-[44px] rounded-xl bg-[#1a0d05] border ${
-                      profileUsernameError || !profileUsernameValidation.valid
-                        ? 'border-[#f87171] focus:border-[#f87171]'
-                        : 'border-[#78350f] focus:border-[#f59e0b]'
-                    } focus:outline-none px-3 text-sm font-bold text-[#fff8eb] placeholder:text-[#fde68a]/35`}
+                    className="w-full min-h-[44px] rounded-xl bg-[#140a04] border border-[#78350f]/60 px-3 text-sm font-bold text-[#fde68a]/70 cursor-not-allowed"
                   />
-                  {(profileUsernameError || !profileUsernameValidation.valid) && (
-                    <p
-                      data-testid="auth-profile-username-error"
-                      className="mt-1 text-[11px] font-bold text-[#f87171] leading-snug"
-                    >
-                      {profileUsernameError ||
-                        (!profileUsernameValidation.valid ? profileUsernameValidation.error : '')}
-                    </p>
-                  )}
                 </div>
 
-                {/* Editable Mandatory Phone Number (pre-filled from Sign-Up, 230+ countries) */}
-                <InternationalPhoneField
-                  id="buna-profile-phone"
-                  label={t.authPhoneNumberLabel}
-                  required
-                  template={profilePhoneTemplate}
-                  value={profilePhoneDigits}
-                  onChange={(formatted) => {
-                    setProfilePhoneDigits(formatted);
-                    profilePhoneReqIdRef.current += 1;
-                    setProfilePhoneAvail('idle');
-                    if (profilePhoneError) setProfilePhoneError(null);
-                    if (profileError) setProfileError(null);
-                  }}
-                  onBlur={() => void handleProfilePhoneBlur()}
-                  onOpenCountryPicker={() => handleOpenCountryPicker('complete-profile')}
-                  countryPickerExpanded={countryPickerTarget === 'complete-profile'}
-                  disabled={isBusy}
-                  error={profilePhoneError}
-                  availability={profilePhoneAvail}
-                  checkingLabel={t.authChecking}
-                  inputRef={profilePhoneInputRef}
-                  labelClassName="block text-[11px] font-bold text-[#fcd34d]"
-                  countryBtnTestId="auth-profile-phone-country-btn"
-                  inputTestId="auth-profile-phone-input"
-                  errorTestId="auth-profile-phone-error"
-                  availableTestId="auth-profile-phone-available"
-                />
+                {/* Locked Registered Phone Number */}
+                <div>
+                  <div className="flex items-center justify-between gap-2 mb-1">
+                    <label
+                      htmlFor="buna-profile-phone"
+                      className="flex items-center gap-1.5 text-[11px] font-bold text-[#fcd34d]"
+                    >
+                      <span>{t.authPhoneNumberLabel}</span>
+                      <Lock className="w-3 h-3 text-[#fbbf24]" aria-hidden="true" />
+                    </label>
+                    <span className="text-[10px] font-semibold text-[#fde68a]/60">Locked</span>
+                  </div>
+                  <input
+                    id="buna-profile-phone"
+                    data-testid="auth-profile-phone-input"
+                    type="text"
+                    readOnly
+                    disabled
+                    value={`+${profilePhoneTemplate.dialCode} ${profilePhoneDigits}`.trim()}
+                    className="w-full min-h-[44px] rounded-xl bg-[#140a04] border border-[#78350f]/60 px-3 text-sm font-bold text-[#fde68a]/70 cursor-not-allowed tabular-nums"
+                  />
+                </div>
 
                 {/* Age & Country */}
                 <div className="grid grid-cols-2 gap-2.5">
@@ -1802,7 +1489,7 @@ export function OnboardingAuthModal({ onAuthenticated }: OnboardingAuthModalProp
 
                 <button
                   type="submit"
-                  disabled={isBusy || profileUsernameAvail === 'taken'}
+                  disabled={isBusy}
                   data-testid="auth-finish-profile-btn"
                   className="w-full min-h-[48px] mt-1 py-3 rounded-xl bg-[#f59e0b] hover:bg-[#fbbf24] disabled:opacity-60 text-[#231208] font-laser uppercase text-base leading-none border border-[#fef08a] shadow-[0_3px_0_#92400e] flex items-center justify-center gap-2 cursor-pointer"
                 >

@@ -25,6 +25,7 @@ import {
 } from './server/oauthHelpers.ts';
 import {
   createServerUserAccount,
+  CredentialImmutableError,
   deletePersistedSessionsForUser,
   deleteServerAccountCompletely,
   allowTestFixturesInLeaderboard,
@@ -61,11 +62,11 @@ import {
 } from './server/inactivityReminder.ts';
 import type { LeaderboardEntry, RunnerId } from './src/game/types.ts';
 import {
+  getCeremonyAvatarDataUrlById,
   LEADERBOARD_TOP_LIMIT,
-  sanitizeAvatarOrPresetUrl,
+  sanitizeAvatarId,
   TELEGRAM_BOT_URL,
   validateOnboardingCountry,
-  validateOptionalAuthPassword,
   validateStrictAuthPassword,
   validateStrictAuthUsername,
 } from './src/services/profileHelpers.ts';
@@ -210,12 +211,14 @@ function issueAuthenticatedSession(res: express.Response, user: TelegramSessionU
 }
 
 function buildSessionUserFromAccount(account: ReturnType<typeof findServerUserByTelegramId> & {}): TelegramSessionUser {
+  const avatarId = sanitizeAvatarId(account.avatarId ?? account.photoUrl ?? null);
   return {
     uid: account.uid,
     telegramId: account.telegramId,
     displayName: account.displayName,
     username: account.username,
-    photoUrl: account.photoUrl,
+    avatarId,
+    photoUrl: avatarId ? getCeremonyAvatarDataUrlById(avatarId) : null,
     ...(account.phoneNumber ? { phoneNumber: account.phoneNumber } : {}),
     ...(account.country ? { country: account.country } : {}),
     ...(account.language ? { language: account.language } : {}),
@@ -450,45 +453,77 @@ app.post('/api/auth/signin-password', requireTelegramMiniApp, async (req, res) =
     return;
   }
 
-  const body = (req.body ?? {}) as { username?: unknown; password?: unknown };
+  const body = (req.body ?? {}) as {
+    username?: unknown;
+    phoneNumber?: unknown;
+    countryDialCode?: unknown;
+    password?: unknown;
+  };
   const rawUsername = typeof body.username === 'string' ? body.username.trim() : '';
+  const rawPhone = typeof body.phoneNumber === 'string' ? body.phoneNumber.trim() : '';
   const rawPassword = typeof body.password === 'string' ? body.password : '';
 
-  if (!rawUsername || !rawPassword) {
+  if ((!rawUsername && !rawPhone) || !rawPassword) {
     res.status(400).json({
       ok: false,
       code: 'CREDENTIALS_REQUIRED',
-      error: 'Please enter your username and password.',
+      error: 'Please enter your username or registered phone number and password.',
     });
     return;
   }
 
-  const usernameValidation = validateStrictAuthUsername(rawUsername);
-  if (!usernameValidation.valid) {
-    res.status(400).json({
-      ok: false,
-      code: 'INVALID_USERNAME',
-      error: usernameValidation.error,
-    });
-    return;
-  }
-
-  const existing = findServerUserByUsername(usernameValidation.username);
-  if (!existing) {
-    res.status(401).json({
-      ok: false,
-      code: 'INVALID_CREDENTIALS',
-      error: 'Wrong password, try again!',
-    });
-    return;
+  let existing: ReturnType<typeof findServerUserByUsername> = null;
+  if (rawPhone) {
+    const defaultDial =
+      typeof body.countryDialCode === 'string' && body.countryDialCode.trim()
+        ? body.countryDialCode.trim()
+        : '+251';
+    const normalizedPhone =
+      normalizePhoneToE164(rawPhone, defaultDial) ?? sanitizeE164Phone(rawPhone);
+    if (!normalizedPhone) {
+      res.status(400).json({
+        ok: false,
+        code: 'INVALID_FORMAT',
+        error: PHONE_AUTH_ERRORS.INVALID_FORMAT,
+      });
+      return;
+    }
+    existing = findServerUserByPhoneNumber(normalizedPhone);
+    if (!existing) {
+      res.status(404).json({
+        ok: false,
+        code: 'PHONE_NOT_REGISTERED',
+        error: 'This phone number is not registered. Please Sign-Up to create an account.',
+      });
+      return;
+    }
+  } else {
+    const usernameValidation = validateStrictAuthUsername(rawUsername);
+    if (!usernameValidation.valid) {
+      res.status(400).json({
+        ok: false,
+        code: 'INVALID_USERNAME',
+        error: usernameValidation.error,
+      });
+      return;
+    }
+    existing = findServerUserByUsername(usernameValidation.username);
+    if (!existing) {
+      res.status(401).json({
+        ok: false,
+        code: 'INVALID_CREDENTIALS',
+        error: 'Wrong password, try again!',
+      });
+      return;
+    }
   }
 
   if (!existing.passwordHash) {
     res.status(403).json({
       ok: false,
-      code: 'PASSWORD_NOT_SET',
+      code: 'CREDENTIALS_LOCKED',
       error:
-        'This account does not have a password yet. Use Forgot password? to set one.',
+        'This account cannot update its password online. Please contact t.me/spursfanforever (Heni Martin) for assistance.',
     });
     return;
   }
@@ -516,141 +551,65 @@ app.post('/api/auth/signin-password', requireTelegramMiniApp, async (req, res) =
   });
 });
 
-app.post('/api/auth/set-password', requireTelegramMiniApp, async (req, res) => {
+app.post('/api/auth/check-phone-registered', requireTelegramMiniApp, (req, res) => {
   if (!checkOriginIfPresent(req, res)) {
     return;
   }
-  const auth = resolveAuthenticatedSession(req, res);
-  if (!auth.ok) {
-    res.status(401).json({
-      ok: false,
-      code: 'NOT_SIGNED_IN',
-      reason: auth.primaryReason,
-      error: 'Not signed in.',
-    });
-    return;
-  }
-  const sessionUser = auth.user;
-
-  const body = (req.body ?? {}) as { password?: unknown; newPassword?: unknown };
-  const passwordCheck = validateStrictAuthPassword(body.password ?? body.newPassword);
-  if (!passwordCheck.valid) {
-    res.status(400).json({
-      ok: false,
-      code: 'WEAK_PASSWORD',
-      error: passwordCheck.error,
-    });
-    return;
-  }
-
-  const existing = findServerUserByTelegramId(sessionUser.telegramId);
-  if (!existing) {
-    res.status(404).json({ ok: false, error: 'Account not found.' });
-    return;
-  }
-
-  const passwordHash = await hashPasswordScrypt(passwordCheck.password);
-  try {
-    const updated = updateServerUserAccount({
-      telegramId: existing.telegramId,
-      displayName: existing.displayName,
-      photoUrl: existing.photoUrl,
-      passwordHash,
-    });
-    res.json({
-      ok: true,
-      account: toPublicServerUserRecord(updated),
-    });
-  } catch (err) {
-    res.status(400).json({
-      ok: false,
-      error: err instanceof Error ? err.message : 'Unable to update password.',
-    });
-  }
-});
-
-const handleForgotPasswordReset: express.RequestHandler = async (req, res) => {
-  const hasOriginHeader = typeof req.headers.origin === 'string' && req.headers.origin.trim().length > 0;
-  if (
-    hasOriginHeader &&
-    !isAllowedRequestOrigin(req.headers.origin, req.headers['x-forwarded-host'] || req.headers.host)
-  ) {
-    res.status(403).json({ ok: false, error: 'Forbidden origin' });
-    return;
-  }
-
-  const body = (req.body ?? {}) as {
-    username?: unknown;
-    phoneNumber?: unknown;
-    countryDialCode?: unknown;
-    newPassword?: unknown;
-    password?: unknown;
-  };
-
-  const usernameCheck = validateStrictAuthUsername(body.username);
-  if (!usernameCheck.valid) {
-    res.status(400).json({
-      ok: false,
-      code: 'INVALID_USERNAME',
-      error: usernameCheck.error,
-    });
-    return;
-  }
-
+  const body = (req.body ?? {}) as { phoneNumber?: unknown; countryDialCode?: unknown };
+  const rawPhone = typeof body.phoneNumber === 'string' ? body.phoneNumber.trim() : '';
   const defaultDial =
     typeof body.countryDialCode === 'string' && body.countryDialCode.trim()
       ? body.countryDialCode.trim()
       : '+251';
-  const cleanPhone =
-    normalizePhoneToE164(body.phoneNumber, defaultDial) ?? sanitizeE164Phone(body.phoneNumber);
-  if (!cleanPhone) {
+  const normalizedPhone =
+    normalizePhoneToE164(rawPhone, defaultDial) ?? sanitizeE164Phone(rawPhone);
+  if (!normalizedPhone) {
     res.status(400).json({
       ok: false,
+      registered: false,
       code: 'INVALID_FORMAT',
       error: PHONE_AUTH_ERRORS.INVALID_FORMAT,
     });
     return;
   }
-
-  const passwordCheck = validateStrictAuthPassword(body.newPassword ?? body.password);
-  if (!passwordCheck.valid) {
-    res.status(400).json({
+  const existing = findServerUserByPhoneNumber(normalizedPhone);
+  if (!existing) {
+    res.status(404).json({
       ok: false,
-      code: 'WEAK_PASSWORD',
-      error: passwordCheck.error,
+      registered: false,
+      code: 'PHONE_NOT_REGISTERED',
+      error: 'This phone number is not registered. Please Sign-Up to create an account.',
     });
     return;
   }
-
-  const user = findServerUserByUsername(usernameCheck.username);
-  const storedPhone = user?.phoneNumber ? sanitizeE164Phone(user.phoneNumber) : null;
-  if (!user || !storedPhone || storedPhone !== cleanPhone) {
-    res.status(401).json({
-      ok: false,
-      code: 'INVALID_RECOVERY_DETAILS',
-      error: 'Username and registered phone number do not match any account.',
-    });
-    return;
-  }
-
-  const passwordHash = await hashPasswordScrypt(passwordCheck.password);
-  const updated = updateServerUserAccount({
-    telegramId: user.telegramId,
-    displayName: user.displayName,
-    photoUrl: user.photoUrl,
-    passwordHash,
-  });
-
-  const sessionUser = buildSessionUserFromAccount(updated);
-  const sessionToken = issueAuthenticatedSession(res, sessionUser);
-
-  const profile = getOrInitServerProfile(updated.uid, updated.displayName);
-  res.json({
+  res.status(200).json({
     ok: true,
-    user: sessionUser,
-    account: toPublicServerUserRecord(updated),
-    profile,
-    sessionToken,
+    registered: true,
+  });
+});
+
+const CREDENTIALS_LOCKED_MESSAGE =
+  'Your registered username, phone number, and password are permanently locked after Sign-Up. Please contact t.me/spursfanforever (Heni Martin) for assistance.';
+
+app.post('/api/auth/set-password', requireTelegramMiniApp, (req, res) => {
+  if (!checkOriginIfPresent(req, res)) {
+    return;
+  }
+  res.status(403).json({
+    ok: false,
+    code: 'CREDENTIALS_LOCKED',
+    error: CREDENTIALS_LOCKED_MESSAGE,
+  });
+});
+
+const handleForgotPasswordReset: express.RequestHandler = (req, res) => {
+  if (!checkOriginIfPresent(req, res)) {
+    return;
+  }
+  res.status(403).json({
+    ok: false,
+    code: 'CREDENTIALS_LOCKED',
+    error: CREDENTIALS_LOCKED_MESSAGE,
   });
 };
 
@@ -895,6 +854,11 @@ const handleDirectSignUp: express.RequestHandler = async (req, res) => {
     .replace(/\s+/g, ' ')
     .slice(0, 40);
 
+  const bodyAvatarId = sanitizeAvatarId(
+    (body as { avatarId?: unknown }).avatarId !== undefined
+      ? (body as { avatarId?: unknown }).avatarId
+      : body.photoUrl,
+  );
   try {
     const account = createServerUserAccount({
       telegramId: miniAppUser.telegramId,
@@ -902,12 +866,8 @@ const handleDirectSignUp: express.RequestHandler = async (req, res) => {
       username: usernameCheck.username,
       phoneNumber: cleanPhone,
       passwordHash,
-      photoUrl:
-        body.photoUrl === null
-          ? null
-          : typeof body.photoUrl === 'string'
-            ? body.photoUrl
-            : miniAppUser.photoUrl,
+      avatarId: bodyAvatarId,
+      photoUrl: null,
       ...(body.age !== undefined ? { age: body.age as number | string } : {}),
       ...(body.gender !== undefined ? { gender: body.gender } : {}),
       ...(body.country !== undefined ? { country: body.country } : {}),
@@ -1071,18 +1031,19 @@ const handleSignupComplete: express.RequestHandler = async (req, res) => {
     return;
   }
 
+  const completeAvatarId = sanitizeAvatarId(
+    (body as { avatarId?: unknown }).avatarId !== undefined
+      ? (body as { avatarId?: unknown }).avatarId
+      : body.photoUrl,
+  );
   try {
     const account = createServerUserAccount({
       telegramId: verifiedTelegramUser.telegramId,
       displayName: cleanDisplayName,
       username: usernameCheck.username,
       passwordHash,
-      photoUrl:
-        body.photoUrl === null
-          ? null
-          : typeof body.photoUrl === 'string'
-            ? body.photoUrl
-            : verifiedTelegramUser.photoUrl,
+      avatarId: completeAvatarId,
+      photoUrl: null,
       phoneNumber: candidatePhone,
       ...(body.age !== undefined ? { age: body.age as number | string } : {}),
       ...(body.gender !== undefined ? { gender: body.gender } : {}),
@@ -1160,6 +1121,7 @@ const handleProfileUpdate: express.RequestHandler = async (req, res) => {
     password?: unknown;
     phoneNumber?: unknown;
     countryDialCode?: unknown;
+    avatarId?: unknown;
     photoUrl?: unknown;
     age?: unknown;
     gender?: unknown;
@@ -1174,11 +1136,31 @@ const handleProfileUpdate: express.RequestHandler = async (req, res) => {
         ? body.displayName
         : '';
 
+  const existingAccount = findServerUserByTelegramId(sessionUser.telegramId);
+
+  // Strictly block any post-Sign-Up mutation of username, phoneNumber, or password.
+  if (body.password !== undefined && body.password !== null && String(body.password) !== '') {
+    res.status(403).json({
+      ok: false,
+      code: 'CREDENTIALS_LOCKED',
+      error: CREDENTIALS_LOCKED_MESSAGE,
+    });
+    return;
+  }
+
   let nextUsername: string | undefined = undefined;
   if (body.username !== undefined) {
     const usernameCheck = validateStrictAuthUsername(body.username);
     if (!usernameCheck.valid) {
       res.status(400).json({ ok: false, code: usernameCheck.code, error: usernameCheck.error });
+      return;
+    }
+    if (existingAccount?.username && usernameCheck.username !== existingAccount.username) {
+      res.status(403).json({
+        ok: false,
+        code: 'CREDENTIALS_LOCKED',
+        error: CREDENTIALS_LOCKED_MESSAGE,
+      });
       return;
     }
     nextUsername = usernameCheck.username;
@@ -1209,19 +1191,35 @@ const handleProfileUpdate: express.RequestHandler = async (req, res) => {
       });
       return;
     }
+    const storedPhone = existingAccount?.phoneNumber
+      ? sanitizeE164Phone(existingAccount.phoneNumber)
+      : null;
+    if (storedPhone && cleanPhone !== storedPhone) {
+      res.status(403).json({
+        ok: false,
+        code: 'CREDENTIALS_LOCKED',
+        error: CREDENTIALS_LOCKED_MESSAGE,
+      });
+      return;
+    }
     nextPhoneNumber = cleanPhone;
   }
 
-  let nextPasswordHash: string | undefined;
-  if (body.password !== undefined && body.password !== null && String(body.password) !== '') {
-    const passwordCheck = validateOptionalAuthPassword(body.password);
-    if (!passwordCheck.valid) {
-      res.status(400).json({ ok: false, code: 'WEAK_PASSWORD', error: passwordCheck.error });
-      return;
-    }
-    if (passwordCheck.password) {
-      nextPasswordHash = await hashPasswordScrypt(passwordCheck.password);
-    }
+  const hasAvatarUpdate = body.avatarId !== undefined || body.photoUrl !== undefined;
+  const rawAvatarInput = body.avatarId !== undefined ? body.avatarId : body.photoUrl;
+  const nextAvatarId = hasAvatarUpdate ? sanitizeAvatarId(rawAvatarInput) : undefined;
+  if (
+    hasAvatarUpdate &&
+    rawAvatarInput !== null &&
+    String(rawAvatarInput).trim() !== '' &&
+    !nextAvatarId
+  ) {
+    res.status(400).json({
+      ok: false,
+      code: 'INVALID_AVATAR_ID',
+      error: 'Only the 18 Ethiopian coffee ceremony avatars are allowed.',
+    });
+    return;
   }
 
   try {
@@ -1230,21 +1228,20 @@ const handleProfileUpdate: express.RequestHandler = async (req, res) => {
       displayName: rawDisplayName,
       ...(nextUsername !== undefined ? { username: nextUsername } : {}),
       ...(nextPhoneNumber !== undefined ? { phoneNumber: nextPhoneNumber } : {}),
-      ...(nextPasswordHash ? { passwordHash: nextPasswordHash } : {}),
-      ...(body.photoUrl !== undefined
-        ? { photoUrl: body.photoUrl === null ? null : typeof body.photoUrl === 'string' ? body.photoUrl : null }
-        : {}),
+      ...(hasAvatarUpdate ? { avatarId: nextAvatarId ?? null, photoUrl: null } : {}),
       ...(body.age !== undefined ? { age: body.age as number | string } : {}),
       ...(body.gender !== undefined ? { gender: body.gender } : {}),
       ...(body.country !== undefined ? { country: body.country } : {}),
       ...(body.language !== undefined ? { language: body.language } : {}),
     });
 
-    const updatedSessionUser = {
+    const resolvedAvatarId = sanitizeAvatarId(account.avatarId ?? account.photoUrl ?? null);
+    const updatedSessionUser: TelegramSessionUser = {
       ...sessionUser,
       displayName: account.displayName,
       username: account.username,
-      photoUrl: account.photoUrl,
+      avatarId: resolvedAvatarId,
+      photoUrl: resolvedAvatarId ? getCeremonyAvatarDataUrlById(resolvedAvatarId) : null,
       ...(account.phoneNumber ? { phoneNumber: account.phoneNumber } : {}),
       ...(account.country ? { country: account.country } : {}),
       ...(account.language ? { language: account.language } : {}),
@@ -1252,6 +1249,10 @@ const handleProfileUpdate: express.RequestHandler = async (req, res) => {
     saveSessionUser(sid, updatedSessionUser);
     res.json({ ok: true, user: updatedSessionUser, account: toPublicServerUserRecord(account) });
   } catch (err) {
+    if (err instanceof CredentialImmutableError) {
+      res.status(403).json({ ok: false, code: err.code, error: err.message });
+      return;
+    }
     if (err instanceof UsernameRequiredError || err instanceof UsernameInvalidError) {
       res.status(400).json({ ok: false, code: err.code, error: err.message });
       return;
@@ -1551,10 +1552,14 @@ async function fetchPublicFirestoreLeaderboard(): Promise<{
           : Number.isFinite(updatedFromDoc) && updatedFromDoc > 0
             ? updatedFromDoc
             : 0;
+      const mirrorAvatarId = sanitizeAvatarId(
+        fields['avatarId']?.stringValue ?? fields['photoUrl']?.stringValue ?? null,
+      );
       parsed.push({
         userId: rawUserId,
         runnerName: rawRunnerName.trim(),
-        photoUrl: sanitizeAvatarOrPresetUrl(fields['photoUrl']?.stringValue ?? null),
+        avatarId: mirrorAvatarId,
+        photoUrl: mirrorAvatarId ? getCeremonyAvatarDataUrlById(mirrorAvatarId) : null,
         country: validateOnboardingCountry(fields['country']?.stringValue ?? null),
         score,
         distance: numField('distance', 0),
@@ -1598,14 +1603,18 @@ async function getMergedPublicLeaderboardEntriesWithMeta(nowMs: number = Date.no
     nowMs,
   )
     .filter((entry) => includeFixtures || !isSyntheticTestFixtureEntry(entry))
-    .map((entry) => ({
-      userId: entry.userId,
-      runnerName: entry.runnerName,
-      photoUrl: entry.photoUrl ?? null,
-      country: entry.country ?? null,
-      score: entry.score,
-      updatedAtMs: entry.updatedAtMs,
-    }));
+    .map((entry) => {
+      const safeAvatarId = sanitizeAvatarId(entry.avatarId ?? entry.photoUrl ?? null);
+      return {
+        userId: entry.userId,
+        runnerName: entry.runnerName,
+        avatarId: safeAvatarId,
+        photoUrl: safeAvatarId ? getCeremonyAvatarDataUrlById(safeAvatarId) : null,
+        country: entry.country ?? null,
+        score: entry.score,
+        updatedAtMs: entry.updatedAtMs,
+      };
+    });
   return {
     entries: merged,
     syncMeta: {
@@ -1674,14 +1683,20 @@ app.post('/api/leaderboard/sync-best', requireTelegramMiniApp, async (req, res) 
       synced: syncRes.synced,
       profileBestScore: syncRes.profileBestScore,
       entry: syncRes.entry
-        ? {
-            userId: syncRes.entry.userId,
-            runnerName: syncRes.entry.runnerName,
-            photoUrl: syncRes.entry.photoUrl ?? null,
-            country: syncRes.entry.country ?? null,
-            score: syncRes.entry.score,
-            updatedAtMs: syncRes.entry.updatedAtMs,
-          }
+        ? (() => {
+            const safeAvatarId = sanitizeAvatarId(
+              syncRes.entry.avatarId ?? syncRes.entry.photoUrl ?? null,
+            );
+            return {
+              userId: syncRes.entry.userId,
+              runnerName: syncRes.entry.runnerName,
+              avatarId: safeAvatarId,
+              photoUrl: safeAvatarId ? getCeremonyAvatarDataUrlById(safeAvatarId) : null,
+              country: syncRes.entry.country ?? null,
+              score: syncRes.entry.score,
+              updatedAtMs: syncRes.entry.updatedAtMs,
+            };
+          })()
         : null,
       entries,
       syncMeta,
@@ -1728,12 +1743,13 @@ app.post('/api/leaderboard', requireTelegramMiniApp, async (req, res) => {
   const storedUser = findServerUserByTelegramId(user.telegramId);
   try {
     const nowMs = Date.now();
+    const storedAvatarId = sanitizeAvatarId(storedUser?.avatarId ?? storedUser?.photoUrl ?? null);
     const result = submitServerLeaderboardRun(
       user.uid,
       typeof body.runnerName === 'string' && body.runnerName.trim() ? body.runnerName : user.displayName,
       {
         ...body,
-        photoUrl: storedUser?.photoUrl ?? user.photoUrl ?? null,
+        photoUrl: storedAvatarId ? getCeremonyAvatarDataUrlById(storedAvatarId) : null,
         country: storedUser?.country ?? user.country ?? null,
       },
       nowMs,

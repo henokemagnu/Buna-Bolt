@@ -447,3 +447,49 @@ export const ETHIOPIAN_COFFEE_CEREMONY_AVATARS: readonly PresetAvatarOption[] = 
     dataUrl: makeCeremonyBadgeDataUrl('#6c3114', '#1d0b04', '#fcd34d', '#f59e0b', ESPRESSO_CREMA_SWIRL_SVG),
   },
 ];
+
+export const CEREMONY_AVATAR_IDS = [
+  'jebena_pour',
+  'sini_trio',
+  'green_buna_beans',
+  'roasted_buna',
+  'mitad_roaster',
+  'buna_smoke',
+  'rekebot_stand',
+  'kolo_bowl',
+  'chechebsa_flatbread',
+  'tena_adam_herb',
+  'abujedid_cloth',
+  'habesha_trim',
+  'coal_brazier',
+  'abol_round',
+  'tona_round',
+  'baraka_round',
+  'bolt_jebena',
+  'espresso_crema_swirl',
+] as const;
+
+export type CeremonyAvatarId = (typeof CEREMONY_AVATAR_IDS)[number];
+
+const CEREMONY_AVATAR_ID_SET = new Set<string>(CEREMONY_AVATAR_IDS);
+const CEREMONY_AVATAR_BY_ID = new Map<string, PresetAvatarOption>(
+  ETHIOPIAN_COFFEE_CEREMONY_AVATARS.map((opt) => [opt.id, opt]),
+);
+const CEREMONY_AVATAR_ID_BY_DATA_URL = new Map<string, CeremonyAvatarId>(
+  ETHIOPIAN_COFFEE_CEREMONY_AVATARS.map((opt) => [opt.dataUrl, opt.id as CeremonyAvatarId]),
+);
+
+export function isValidCeremonyAvatarId(raw: unknown): raw is CeremonyAvatarId {
+  return typeof raw === 'string' && CEREMONY_AVATAR_ID_SET.has(raw.trim());
+}
+
+export function getCeremonyAvatarDataUrlById(raw: unknown): string | null {
+  if (!isValidCeremonyAvatarId(raw)) return null;
+  return CEREMONY_AVATAR_BY_ID.get(raw.trim())?.dataUrl ?? null;
+}
+
+export function getCeremonyAvatarIdByDataUrl(raw: unknown): CeremonyAvatarId | null {
+  if (typeof raw !== 'string') return null;
+  return CEREMONY_AVATAR_ID_BY_DATA_URL.get(raw) ?? null;
+}
+

@@ -255,6 +255,7 @@ export interface PlayerProfile {
   upgrades?: PlayerUpgrades;
   freeSurpriseBoxes?: number;
   language?: string;
+  revision?: number;
   updatedAtMs?: number;
   resetAtMs?: number;
 }
@@ -262,6 +263,7 @@ export interface PlayerProfile {
 export interface LeaderboardEntry {
   userId: string;
   runnerName: string;
+  avatarId?: string | null;
   photoUrl?: string | null;
   country?: string | null;
   score: number;

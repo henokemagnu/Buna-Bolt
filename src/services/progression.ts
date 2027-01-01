@@ -233,6 +233,10 @@ export function sanitizeProfilePayload(profile: PlayerProfile): PlayerProfile {
       typeof profile.language === 'string' && profile.language.trim()
         ? profile.language.trim().toLowerCase()
         : undefined,
+    revision:
+      typeof profile.revision === 'number' && Number.isFinite(profile.revision)
+        ? Math.max(0, Math.floor(profile.revision))
+        : undefined,
     updatedAtMs:
       typeof profile.updatedAtMs === 'number' && Number.isFinite(profile.updatedAtMs)
         ? Math.max(0, Math.floor(profile.updatedAtMs))
@@ -522,15 +526,22 @@ export function reconcileCloudAndLocalProfiles(
   hasLocalLead: boolean;
 } {
   const serverResetAt = serverProfile.resetAtMs ?? 0;
+  const serverRevision = serverProfile.revision ?? 0;
   const localUpdated = localProfile.updatedAtMs ?? 0;
   const localResetAt = localProfile.resetAtMs ?? 0;
+  const localRevision = localProfile.revision ?? 0;
 
   // Server Reset Guard: If server was reset after local profile was last updated,
   // the server reset WINS completely — discard stale local progress & pending sync.
-  if (serverResetAt > 0 && localResetAt < serverResetAt && localUpdated <= serverResetAt) {
+  if (
+    serverResetAt > 0 &&
+    localResetAt < serverResetAt &&
+    (localUpdated <= serverResetAt || (serverRevision > 0 && localRevision < serverRevision))
+  ) {
     return {
       merged: sanitizeProfilePayload({
         ...serverProfile,
+        revision: Math.max(serverRevision, localRevision) || undefined,
         updatedAtMs: Math.max(serverResetAt, Date.now()),
       }),
       hasLocalLead: false,
@@ -667,6 +678,7 @@ export function reconcileCloudAndLocalProfiles(
     powerUpLevels,
     missionStats,
     language: latestSource.language ?? serverProfile.language ?? localProfile.language,
+    revision: Math.max(...sources.map((s) => s.revision ?? 0)) || undefined,
     updatedAtMs,
     resetAtMs: Math.max(serverResetAt, localResetAt) || undefined,
   });
@@ -728,8 +740,11 @@ export async function loadOrCreateCloudProfile(
 
   // If local had lead or pending sync existed, push merged result to server
   if (hasLocalLead || pendingProfile) {
-    await saveCloudProfileWithQueue(merged);
-    clearPendingProfileSync(uid);
+    const pushRes = await saveCloudProfileWithQueue(merged);
+    if (pushRes.status === 'synced') {
+      clearPendingProfileSync(uid);
+    }
+    return pushRes.profile;
   }
 
   return merged;
@@ -775,6 +790,8 @@ export async function saveCloudProfile(
   return { profile: savedProfile, entries: data?.entries };
 }
 
+const PROFILE_RETRY_BACKOFF_MS = [250, 600] as const;
+
 export async function saveCloudProfileWithQueue(
   profile: PlayerProfile,
 ): Promise<{ status: 'synced' | 'queued' | 'local'; profile: PlayerProfile }> {
@@ -792,15 +809,21 @@ export async function saveCloudProfileWithQueue(
     saveLocalProfile(clean, clean.uid);
     return { status: 'queued', profile: clean };
   }
-  try {
-    const res = await saveCloudProfile(clean);
-    clearPendingProfileSync(clean.uid);
-    return { status: 'synced', profile: res.profile };
-  } catch {
-    queuePendingProfileSync(clean);
-    saveLocalProfile(clean, clean.uid);
-    return { status: 'queued', profile: clean };
+  for (let attempt = 0; attempt <= PROFILE_RETRY_BACKOFF_MS.length; attempt++) {
+    try {
+      const res = await saveCloudProfile(clean);
+      clearPendingProfileSync(clean.uid);
+      return { status: 'synced', profile: res.profile };
+    } catch {
+      if (attempt === PROFILE_RETRY_BACKOFF_MS.length || isBrowserOffline()) {
+        break;
+      }
+      await new Promise((resolve) => setTimeout(resolve, PROFILE_RETRY_BACKOFF_MS[attempt]));
+    }
   }
+  queuePendingProfileSync(clean);
+  saveLocalProfile(clean, clean.uid);
+  return { status: 'queued', profile: clean };
 }
 
 export class ResetProgressError extends Error {

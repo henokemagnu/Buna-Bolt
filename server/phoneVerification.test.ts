@@ -2,6 +2,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import {
   createServerUserAccount,
+  CredentialImmutableError,
   deletePhoneToChatByTelegramId,
   deleteServerAccountCompletely,
   deleteTelegramPhoneVerification,
@@ -290,7 +291,7 @@ test('username + password auth helpers, scrypt hashing, lookup, conflict enforce
     });
     assert.equal(toPublicServerUserRecord(createdB).hasPassword, false);
 
-    // Trying to claim A's username during update throws UsernameConflictError
+    // Trying to change username after Sign-Up throws CredentialImmutableError
     assert.throws(
       () =>
         updateServerUserAccount({
@@ -299,10 +300,10 @@ test('username + password auth helpers, scrypt hashing, lookup, conflict enforce
           username: '@ABEBE.RUNNER',
           photoUrl: null,
         }),
-      UsernameConflictError,
+      CredentialImmutableError,
     );
 
-    // Trying to clear username or phone during update throws required errors
+    // Trying to clear username or phone during update throws CredentialImmutableError
     assert.throws(
       () =>
         updateServerUserAccount({
@@ -311,7 +312,7 @@ test('username + password auth helpers, scrypt hashing, lookup, conflict enforce
           username: '',
           photoUrl: null,
         }),
-      UsernameRequiredError,
+      CredentialImmutableError,
     );
     assert.throws(
       () =>
@@ -321,20 +322,32 @@ test('username + password auth helpers, scrypt hashing, lookup, conflict enforce
           phoneNumber: '',
           photoUrl: null,
         }),
-      PhoneRequiredError,
+      CredentialImmutableError,
     );
 
+    // Trying to change username or set password post-Sign-Up is strictly locked
     const hashB = await hashPasswordScrypt('SelamPass123');
-    const updatedB = updateServerUserAccount({
-      telegramId: tgB,
-      displayName: 'Selam Runner',
-      username: 'selam_run',
-      passwordHash: hashB,
-      photoUrl: null,
-    });
-    assert.equal(updatedB.username, 'selam_run');
-    assert.equal(toPublicServerUserRecord(updatedB).hasPassword, true);
-    assert.equal(await verifyPasswordScrypt('SelamPass123', updatedB.passwordHash!), true);
+    assert.throws(
+      () =>
+        updateServerUserAccount({
+          telegramId: tgB,
+          displayName: 'Selam Runner',
+          username: 'selam_run',
+          photoUrl: null,
+        }),
+      CredentialImmutableError,
+    );
+    assert.throws(
+      () =>
+        updateServerUserAccount({
+          telegramId: tgB,
+          displayName: 'Selam Runner',
+          passwordHash: hashB,
+          photoUrl: null,
+        }),
+      CredentialImmutableError,
+    );
+    assert.equal(findServerUserByUsername('selam_temp')?.telegramId, tgB);
   } finally {
     deleteServerAccountCompletely(tgA, `tg_${tgA}`);
     deleteServerAccountCompletely(tgB, `tg_${tgB}`);
@@ -376,14 +389,19 @@ test('OTP-free password reset verifies both username and registered phone number
     assert.equal(findServerUserByPhoneNumber(phoneA)?.telegramId, tgA);
 
     const nextHash = await hashPasswordScrypt('NewSecret99');
-    const updated = updateServerUserAccount({
-      telegramId: tgA,
-      displayName: 'Runner Alpha',
-      passwordHash: nextHash,
-      photoUrl: null,
-    });
-    assert.equal(await verifyPasswordScrypt('NewSecret99', updated.passwordHash!), true);
-    assert.equal(await verifyPasswordScrypt('OldSecret99', updated.passwordHash!), false);
+    assert.throws(
+      () =>
+        updateServerUserAccount({
+          telegramId: tgA,
+          displayName: 'Runner Alpha',
+          passwordHash: nextHash,
+          photoUrl: null,
+        }),
+      CredentialImmutableError,
+    );
+    const unchanged = findServerUserByUsername('alpha_runner')!;
+    assert.equal(await verifyPasswordScrypt('OldSecret99', unchanged.passwordHash!), true);
+    assert.equal(await verifyPasswordScrypt('NewSecret99', unchanged.passwordHash!), false);
   } finally {
     deleteServerAccountCompletely(tgA, `tg_${tgA}`);
     deleteServerAccountCompletely(tgB, `tg_${tgB}`);
@@ -531,16 +549,30 @@ test('updateServerUserAccount updates phoneNumber while enforcing uniqueness acr
       country: 'Ethiopia',
     });
 
-    const updatedA = updateServerUserAccount({
+    // Registered phone number is permanently locked after Sign-Up (even to a new number)
+    assert.throws(
+      () =>
+        updateServerUserAccount({
+          telegramId: tgA,
+          displayName: 'Runner One',
+          username: 'runner_phone_a',
+          phoneNumber: '+491701234567',
+          photoUrl: null,
+          country: 'Ethiopia',
+        }),
+      CredentialImmutableError,
+    );
+    // Passing the identical registered phone number succeeds while updating profile metadata
+    const preservedA = updateServerUserAccount({
       telegramId: tgA,
       displayName: 'Runner One',
       username: 'runner_phone_a',
-      phoneNumber: '+491701234567',
+      phoneNumber: '+251911220001',
       photoUrl: null,
-      country: 'Ethiopia',
+      country: 'Kenya',
     });
-    assert.equal(updatedA.phoneNumber, '+491701234567');
-    assert.equal(updatedA.country, 'Ethiopia');
+    assert.equal(preservedA.phoneNumber, '+251911220001');
+    assert.equal(preservedA.country, 'Kenya');
 
     assert.throws(
       () =>
@@ -552,7 +584,7 @@ test('updateServerUserAccount updates phoneNumber while enforcing uniqueness acr
           photoUrl: null,
           country: 'Ethiopia',
         }),
-      PhoneConflictError,
+      CredentialImmutableError,
     );
   } finally {
     deleteServerAccountCompletely(tgA, `tg_${tgA}`);

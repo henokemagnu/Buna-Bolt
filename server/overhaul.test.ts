@@ -1,0 +1,199 @@
+import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
+import test from 'node:test';
+import assert from 'node:assert/strict';
+
+const TEMP_STORE_PATH = path.join(os.tmpdir(), `buna-bolt-overhaul-test-${process.pid}.json`);
+process.env['BUNA_BOLT_STORE_PATH'] = TEMP_STORE_PATH;
+test.after(() => {
+  try {
+    if (fs.existsSync(TEMP_STORE_PATH)) fs.unlinkSync(TEMP_STORE_PATH);
+  } catch {
+    // Ignore cleanup errors
+  }
+});
+
+import {
+  CEREMONY_AVATAR_IDS,
+  isValidCeremonyAvatarId,
+} from '../src/services/coffeeCeremonyAvatars.ts';
+import {
+  sanitizeAvatarId,
+  sanitizeAvatarOrPresetUrl,
+  sanitizeAvatarPhotoUrl,
+} from '../src/services/profileHelpers.ts';
+import {
+  createServerDefaultProfile,
+  createServerUserAccount,
+  CredentialImmutableError,
+  deleteServerAccountCompletely,
+  findServerUserByPhoneNumber,
+  hashPasswordScrypt,
+  listServerLeaderboard,
+  resetServerProfileAndScore,
+  saveServerProfile,
+  submitServerLeaderboardRun,
+  updateServerUserAccount,
+} from './store.ts';
+import { reconcileCloudAndLocalProfiles } from '../src/services/progression.ts';
+
+test('strict 18-value ceremony avatarId allowlist blocks external URLs, uploads, and unknown IDs', () => {
+  assert.equal(CEREMONY_AVATAR_IDS.length, 18);
+  for (const id of CEREMONY_AVATAR_IDS) {
+    assert.equal(isValidCeremonyAvatarId(id), true);
+    assert.equal(sanitizeAvatarId(id), id);
+    const dataUrl = sanitizeAvatarOrPresetUrl(id);
+    assert.ok(dataUrl && dataUrl.startsWith('data:image/svg+xml'));
+  }
+
+  assert.equal(isValidCeremonyAvatarId('custom_upload'), false);
+  assert.equal(sanitizeAvatarId('https://t.me/i/userpic/320/user.jpg'), null);
+  assert.equal(sanitizeAvatarPhotoUrl('https://t.me/i/userpic/320/user.jpg'), null);
+  assert.equal(sanitizeAvatarPhotoUrl('data:image/jpeg;base64,/9j/4AAQ='), null);
+  assert.equal(sanitizeAvatarOrPresetUrl('data:image/png;base64,iVBORw0KGgo='), null);
+  assert.equal(sanitizeAvatarOrPresetUrl('javascript:alert(1)'), null);
+  assert.equal(fs.existsSync('src/services/avatarUpload.ts'), false);
+});
+
+test('registered credentials are permanently locked and unregistered phones never create shadow accounts', async () => {
+  const tgId = '995511001';
+  const uid = `tg_${tgId}`;
+  deleteServerAccountCompletely(tgId, uid);
+
+  try {
+    assert.equal(findServerUserByPhoneNumber('+251911999111'), null);
+    assert.equal(findServerUserByPhoneNumber('+251911999111'), null);
+
+    const pwHash = await hashPasswordScrypt('SecurePass99');
+    createServerUserAccount({
+      telegramId: tgId,
+      displayName: 'Locked Runner',
+      username: 'locked_runner_1',
+      phoneNumber: '+251911999111',
+      passwordHash: pwHash,
+      avatarId: 'jebena_pour',
+      photoUrl: 'https://t.me/i/userpic/320/ignored.jpg',
+    });
+
+    const otherHash = await hashPasswordScrypt('OtherPass88');
+    assert.throws(
+      () => updateServerUserAccount({ telegramId: tgId, displayName: 'Locked Runner', username: 'changed_name' }),
+      CredentialImmutableError,
+    );
+    assert.throws(
+      () => updateServerUserAccount({ telegramId: tgId, displayName: 'Locked Runner', phoneNumber: '+251922888222' }),
+      CredentialImmutableError,
+    );
+    assert.throws(
+      () => updateServerUserAccount({ telegramId: tgId, displayName: 'Locked Runner', passwordHash: otherHash }),
+      CredentialImmutableError,
+    );
+
+    const updated = updateServerUserAccount({
+      telegramId: tgId,
+      displayName: 'Updated Display',
+      username: 'locked_runner_1',
+      phoneNumber: '+251911999111',
+      avatarId: 'sini_trio',
+      photoUrl: 'https://t.me/i/userpic/320/still_ignored.jpg',
+    });
+    assert.equal(updated.avatarId, 'sini_trio');
+    assert.ok(updated.photoUrl?.startsWith('data:image/svg+xml'));
+  } finally {
+    deleteServerAccountCompletely(tgId, uid);
+  }
+});
+
+test('cross-device sync uses monotonic revision and resetAtMs epoch without advancing stale timestamps', () => {
+  const tgId = '995511002';
+  const uid = `tg_${tgId}`;
+  deleteServerAccountCompletely(tgId, uid);
+
+  try {
+    const t0 = Date.UTC(2026, 6, 1, 12, 0, 0);
+    createServerUserAccount({
+      telegramId: tgId,
+      displayName: 'Sync Runner',
+      username: 'sync_runner_2',
+      phoneNumber: '+251911999222',
+      photoUrl: null,
+    });
+
+    const base = createServerDefaultProfile(uid, 'Sync Runner');
+    base.bestScore = 4200;
+    base.totalSini = 250;
+    base.updatedAtMs = t0 + 5000;
+    const saved = saveServerProfile(uid, 'Sync Runner', base, t0 + 5000);
+    const savedRev = saved.revision ?? 0;
+    assert.ok(savedRev >= 1);
+
+    const stale = createServerDefaultProfile(uid, 'Old Name');
+    stale.bestScore = 100;
+    stale.totalSini = 10;
+    stale.updatedAtMs = t0 + 1000;
+    const afterStale = saveServerProfile(uid, 'Old Name', stale, t0 + 9000);
+    assert.equal(afterStale.bestScore, 4200);
+    assert.equal(afterStale.revision, savedRev);
+    assert.equal(afterStale.updatedAtMs, t0 + 5000);
+
+    const resetMs = t0 + 20_000;
+    const resetProfile = resetServerProfileAndScore(uid, 'Sync Runner', resetMs);
+    assert.equal(resetProfile.bestScore, 0);
+    assert.equal(resetProfile.resetAtMs, resetMs);
+
+    const { merged, hasLocalLead } = reconcileCloudAndLocalProfiles(resetProfile, saved);
+    assert.equal(hasLocalLead, false);
+    assert.equal(merged.bestScore, 0);
+    assert.equal(merged.totalSini, 0);
+  } finally {
+    deleteServerAccountCompletely(tgId, uid);
+  }
+});
+
+test('leaderboard tie-breaking is deterministic and UI has zero syncing badges or upload controls', () => {
+  const tgA = '995511003';
+  const tgB = '995511004';
+  deleteServerAccountCompletely(tgA, `tg_${tgA}`);
+  deleteServerAccountCompletely(tgB, `tg_${tgB}`);
+
+  try {
+    const t0 = Date.UTC(2026, 6, 2, 12, 0, 0);
+    createServerUserAccount({ telegramId: tgA, displayName: 'Tie A', username: 'tie_a_1', phoneNumber: '+251911999333', avatarId: 'abol_round', photoUrl: null });
+    createServerUserAccount({ telegramId: tgB, displayName: 'Tie B', username: 'tie_b_2', phoneNumber: '+251911999444', avatarId: 'baraka_round', photoUrl: null });
+
+    submitServerLeaderboardRun(`tg_${tgB}`, 'Tie B', { distance: 1000, multiplier: 1, sini: 0, powerups: 0, rekebots: 0 }, t0 + 100);
+    submitServerLeaderboardRun(`tg_${tgA}`, 'Tie A', { distance: 1000, multiplier: 1, sini: 0, powerups: 0, rekebots: 0 }, t0 + 200);
+
+    const board = listServerLeaderboard(10, t0 + 500).filter((e) => e.userId === `tg_${tgA}` || e.userId === `tg_${tgB}`);
+    assert.equal(board.length, 2);
+    assert.equal(board[0].userId, `tg_${tgB}`);
+    assert.equal(board[1].userId, `tg_${tgA}`);
+    assert.equal(board[0].avatarId, 'baraka_round');
+    assert.equal(board[1].avatarId, 'abol_round');
+  } finally {
+    deleteServerAccountCompletely(tgA, `tg_${tgA}`);
+    deleteServerAccountCompletely(tgB, `tg_${tgB}`);
+  }
+
+  const modalsSrc = fs.readFileSync('src/components/Modals.tsx', 'utf8');
+  const lbSlice = modalsSrc.slice(
+    modalsSrc.indexOf('export function LeaderboardModal'),
+    modalsSrc.indexOf('interface SettingsModalProps'),
+  );
+  assert.ok(!lbSlice.includes('t.syncSyncing'), 'LeaderboardModal must not render syncing text');
+  assert.ok(!lbSlice.includes('t.loadingRankings'), 'LeaderboardModal must not render loading text');
+  assert.ok(!lbSlice.includes('t.syncLive'), 'LeaderboardModal must not render Live badge');
+  assert.ok(lbSlice.includes('data-testid="leaderboard-retry-btn"'), 'LeaderboardModal must render Retry only on error');
+
+  const titleSrc = fs.readFileSync('src/components/TitleOverlay.tsx', 'utf8');
+  assert.ok(!titleSrc.includes('Syncing...'), 'TitleOverlay must not render Syncing pill');
+
+  const profileSlice = modalsSrc.slice(modalsSrc.indexOf('export function ProfileModal'));
+  assert.ok(!profileSlice.includes('type="file"'), 'ProfileModal must not allow file uploads');
+  assert.ok(profileSlice.includes('permanently locked after Sign-Up'), 'ProfileModal must show locked credentials notice');
+
+  const onboardingSrc = fs.readFileSync('src/components/OnboardingAuthModal.tsx', 'utf8');
+  assert.ok(!onboardingSrc.includes('type="file"'), 'OnboardingAuthModal must not allow file uploads');
+  assert.ok(onboardingSrc.includes('t.me/spursfanforever (Heni Martin)'), 'Forgot password view must point to Support');
+});

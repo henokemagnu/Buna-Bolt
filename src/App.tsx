@@ -105,6 +105,10 @@ import {
   upgradePowerUp,
   type UpgradeTrackKey,
 } from './services/progression';
+import {
+  sanitizeAvatarId,
+  sanitizeAvatarOrPresetUrl,
+} from './services/profileHelpers';
 import { SiniSvgIcon } from './components/BunaIcons';
 import { ErrorBoundary } from './components/ErrorBoundary';
 import {
@@ -394,8 +398,7 @@ function BunaBoltApp() {
       setLeaderboardLoading(false);
       return;
     }
-    setLeaderboardLoading(leaderboardEntriesRef.current.length === 0);
-    setLeaderboardModalSyncStatus('syncing');
+    setLeaderboardLoading(false);
     setLeaderboardError(null);
     try {
       const { entries: list, syncMeta } = await fetchGlobalLeaderboardDetailed();
@@ -424,7 +427,6 @@ function BunaBoltApp() {
         return;
       }
       leaderboardSyncInFlightRef.current = true;
-      setLeaderboardModalSyncStatus('syncing');
       try {
         const uid = uidOverride ?? telegramUserRef.current?.uid ?? activeSessionRef.current?.uid;
         if (uid && uid.startsWith('tg_')) {
@@ -536,7 +538,8 @@ function BunaBoltApp() {
       name: user.displayName,
       username: user.username,
       telegramId: user.telegramId,
-      photoUrl: user.photoUrl,
+      avatarId: sanitizeAvatarId(user.avatarId ?? user.photoUrl ?? null),
+      photoUrl: sanitizeAvatarOrPresetUrl(user.avatarId ?? user.photoUrl ?? null),
       ...(user.phoneNumber ? { phoneNumber: user.phoneNumber } : {}),
       ...(user.country ? { country: user.country } : {}),
       ...(user.language ? { language: user.language } : {}),
@@ -596,7 +599,8 @@ function BunaBoltApp() {
       telegramId: localSession.telegramId,
       displayName: localSession.name || localSession.displayName,
       username: localSession.username ?? null,
-      photoUrl: localSession.photoUrl ?? null,
+      avatarId: sanitizeAvatarId(localSession.avatarId ?? localSession.photoUrl ?? null),
+      photoUrl: sanitizeAvatarOrPresetUrl(localSession.avatarId ?? localSession.photoUrl ?? null),
       ...(localSession.phoneNumber ? { phoneNumber: localSession.phoneNumber } : {}),
       ...(localSession.country ? { country: localSession.country } : {}),
       ...(localSession.language ? { language: localSession.language } : {}),
@@ -1632,29 +1636,30 @@ function BunaBoltApp() {
         throw new Error('No active account session found.');
       }
 
-      const serverResult = await updateTelegramAccountProfile(updates);
+      const cleanAvatarId = sanitizeAvatarId(updates.avatarId ?? updates.photoUrl ?? null);
+      const cleanPhotoUrl = sanitizeAvatarOrPresetUrl(cleanAvatarId);
+      const serverResult = await updateTelegramAccountProfile({
+        name: updates.name,
+        avatarId: cleanAvatarId,
+        photoUrl: cleanPhotoUrl,
+        age: updates.age,
+        gender: updates.gender,
+        country: updates.country,
+      });
+      const resolvedAvatarId = serverResult
+        ? sanitizeAvatarId(serverResult.account.avatarId ?? serverResult.account.photoUrl ?? null)
+        : cleanAvatarId;
+      const resolvedPhotoUrl = sanitizeAvatarOrPresetUrl(resolvedAvatarId);
       const { session: nextSession, account } = updateLocalUserProfileAndSession({
         telegramId: targetTelegramId,
         uid: activeSession?.uid || telegramUserRef.current?.uid,
-        username:
-          serverResult !== null
-            ? serverResult.user.username
-            : updates.username !== undefined
-              ? updates.username
-              : (activeSession?.username ?? telegramUserRef.current?.username ?? null),
-        phoneNumber:
-          serverResult?.account.phoneNumber ??
-          updates.phoneNumber ??
-          activeSession?.phoneNumber ??
-          telegramUserRef.current?.phoneNumber,
         name: serverResult?.account.name ?? updates.name,
-        photoUrl: serverResult ? serverResult.account.photoUrl : updates.photoUrl,
+        avatarId: resolvedAvatarId,
+        photoUrl: resolvedPhotoUrl,
         age: serverResult?.account.age ?? updates.age,
         gender: serverResult?.account.gender ?? updates.gender,
         country: serverResult?.account.country ?? updates.country,
-        hasPassword:
-          serverResult?.account.hasPassword ??
-          (updates.password ? true : activeSession?.hasPassword),
+        hasPassword: serverResult?.account.hasPassword ?? activeSession?.hasPassword,
         language: serverResult?.account.language ?? activeSession?.language,
       });
 
@@ -1665,7 +1670,8 @@ function BunaBoltApp() {
         telegramId: nextSession.telegramId,
         displayName: account.displayName,
         username: account.username ?? null,
-        photoUrl: account.photoUrl ?? null,
+        avatarId: account.avatarId ?? null,
+        photoUrl: sanitizeAvatarOrPresetUrl(account.avatarId ?? account.photoUrl ?? null),
         ...(account.phoneNumber ? { phoneNumber: account.phoneNumber } : {}),
         ...(account.country ? { country: account.country } : {}),
       };
@@ -1682,7 +1688,8 @@ function BunaBoltApp() {
             ? {
                 ...entry,
                 runnerName: account.displayName,
-                photoUrl: account.photoUrl ?? null,
+                avatarId: account.avatarId ?? null,
+                photoUrl: sanitizeAvatarOrPresetUrl(account.avatarId ?? account.photoUrl ?? null),
                 country: account.country ?? null,
               }
             : entry,
@@ -2234,7 +2241,7 @@ function BunaBoltApp() {
         <TitleOverlay
           profile={profile}
           telegramUsername={activeSession?.username ?? telegramUser?.username ?? null}
-          profilePhotoUrl={activeSession?.photoUrl || telegramUser?.photoUrl || null}
+          profilePhotoUrl={sanitizeAvatarOrPresetUrl(activeSession?.avatarId ?? activeSession?.photoUrl ?? null)}
           isSignedIn={Boolean(activeSession || telegramUser)}
           signingIn={signingIn}
           muted={muted}
@@ -2434,7 +2441,7 @@ function BunaBoltApp() {
             lastSyncedAtMs={leaderboardLastSyncedAtMs}
             profile={profile}
             isSignedIn={Boolean(telegramUser)}
-            currentUserPhotoUrl={activeSession?.photoUrl ?? telegramUser?.photoUrl ?? null}
+            currentUserPhotoUrl={sanitizeAvatarOrPresetUrl(activeSession?.avatarId ?? activeSession?.photoUrl ?? null)}
             currentUserCountry={activeSession?.country ?? telegramUser?.country ?? null}
             onSignIn={handleSignIn}
             onRefresh={() => {

@@ -151,9 +151,11 @@ test('Complete Profile validation enforces age 5-120, gender, country, and safe 
   assert.equal(validateOnboardingCountry('United States'), 'United States');
   assert.equal(validateOnboardingCountry('Narnia'), null);
 
-  assert.equal(sanitizeAvatarPhotoUrl('https://t.me/i/userpic/320/test.jpg'), 'https://t.me/i/userpic/320/test.jpg');
+  assert.equal(sanitizeAvatarPhotoUrl('https://t.me/i/userpic/320/test.jpg'), null);
   assert.equal(sanitizeAvatarPhotoUrl('javascript:alert(1)'), null);
   assert.equal(sanitizeAvatarPhotoUrl('data:image/svg+xml,<svg/>'), null);
+  assert.equal(sanitizeAvatarPhotoUrl('data:image/png;base64,iVBORw0KGgo='), null);
+  assert.equal(sanitizeAvatarOrPresetUrl('https://t.me/i/userpic/320/test.jpg'), null);
   assert.equal(sanitizeAvatarOrPresetUrl(PRESET_AVATARS[0].dataUrl), PRESET_AVATARS[0].dataUrl);
 });
 
@@ -218,7 +220,7 @@ test('verifyTelegramWebAppInitData validates signed Telegram Mini App payload fo
   assert.equal(verified.telegramId, '424242');
   assert.equal(verified.displayName, 'Abebe Kebede');
   assert.equal(verified.username, 'abebe_k');
-  assert.equal(verified.photoUrl, 'https://t.me/i/userpic/320/abebe.jpg');
+  assert.equal(verified.photoUrl, null);
 });
 
 test('DEFAULT_PROFILE_ICON_URL and editable profile helpers sync users, session, and server store', () => {
@@ -473,7 +475,7 @@ test('TELEGRAM_BOT_TOKEN || BOT_TOKEN precedence and preview initDataUnsafe fall
   assert.equal(fromUnsafeUser.telegramId, '999111222');
   assert.equal(fromUnsafeUser.displayName, 'Biruk');
   assert.equal(fromUnsafeUser.username, 'biruk_run');
-  assert.equal(fromUnsafeUser.photoUrl, 'https://t.me/i/userpic/320/biruk.jpg');
+  assert.equal(fromUnsafeUser.photoUrl, null);
 
   assert.throws(() => parseUnsafeTelegramWebAppInitData('', null));
 });
