@@ -270,6 +270,11 @@ function BunaBoltApp() {
   const toastStartedAtRef = useRef<number>(0);
   const missionGapTimerRef = useRef<number | null>(null);
   const [activeMilestoneToast, setActiveMilestoneToast] = useState<MilestoneToastItem | null>(null);
+  const [activeSession, setActiveSession] = useState<BunaBoltSessionRecord | null>(() =>
+    getLocalSession(),
+  );
+  const activeSessionRef = useRef<BunaBoltSessionRecord | null>(activeSession);
+  activeSessionRef.current = activeSession;
   const [leaderboardEntries, setLeaderboardEntries] = useState<LeaderboardEntry[]>(() =>
     buildReconciledLeaderboardSnapshot(loadCachedLeaderboard(), profile, activeSession),
   );
@@ -319,11 +324,6 @@ function BunaBoltApp() {
     },
     [],
   );
-  const [activeSession, setActiveSession] = useState<BunaBoltSessionRecord | null>(() =>
-    getLocalSession(),
-  );
-  const activeSessionRef = useRef<BunaBoltSessionRecord | null>(activeSession);
-  activeSessionRef.current = activeSession;
   const [resetSuccessToast, setResetSuccessToast] = useState(false);
   const [resetSuccessFading, setResetSuccessFading] = useState(false);
   const [welcomeBackToast, setWelcomeBackToast] = useState<{

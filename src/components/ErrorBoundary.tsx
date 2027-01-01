@@ -18,6 +18,15 @@ export class ErrorBoundary extends React.Component<{ children: React.ReactNode }
     };
   }
 
+  componentDidCatch(error: Error, errorInfo: React.ErrorInfo): void {
+    console.error('[ErrorBoundary] Uncaught render error:', {
+      name: error?.name,
+      message: error?.message,
+      stack: error?.stack,
+      componentStack: errorInfo?.componentStack,
+    });
+  }
+
   render() {
     if (this.state.hasError) {
       return (

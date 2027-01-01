@@ -305,4 +305,15 @@ test('leaderboard achievedAtMs tie-breaking, snapshot seeding, SSE stream, and c
   assert.ok(appSrc.includes('< 1500'), 'App.tsx must throttle live run pushes to 1500ms');
   assert.ok(appSrc.includes('leaderboardSeqRef'), 'App.tsx must guard out-of-order responses with leaderboardSeqRef');
   assert.ok(appSrc.includes('/api/leaderboard/stream'), 'App.tsx must subscribe to /api/leaderboard/stream');
+
+  // Regression guard: activeSession must be declared before leaderboardEntries lazy initializer (prevents TDZ crash)
+  const activeSessionDeclIdx = appSrc.indexOf('const [activeSession, setActiveSession]');
+  const leaderboardInitIdx = appSrc.indexOf('buildReconciledLeaderboardSnapshot(loadCachedLeaderboard(), profile, activeSession)');
+  assert.ok(activeSessionDeclIdx !== -1 && leaderboardInitIdx !== -1, 'Both activeSession and leaderboardEntries init must exist');
+  assert.ok(activeSessionDeclIdx < leaderboardInitIdx, 'activeSession must be initialized before leaderboardEntries reads it');
+
+  // ErrorBoundary logs unminified stack + componentStack in console
+  const errBoundarySrc = fs.readFileSync('src/components/ErrorBoundary.tsx', 'utf8');
+  assert.ok(errBoundarySrc.includes('componentDidCatch'), 'ErrorBoundary must implement componentDidCatch');
+  assert.ok(errBoundarySrc.includes('componentStack'), 'ErrorBoundary must log componentStack');
 });

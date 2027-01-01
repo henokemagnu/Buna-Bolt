@@ -55,9 +55,6 @@ export default defineConfig(() => {
         'lucide-react',
         'three',
         'three/examples/jsm/environments/RoomEnvironment.js',
-        'firebase/app',
-        'firebase/auth',
-        'firebase/firestore',
       ],
     },
     resolve: {
@@ -76,9 +73,6 @@ export default defineConfig(() => {
             }
             if (id.includes('/lucide-react/') || id.includes('\\lucide-react\\')) {
               return 'icons-vendor';
-            }
-            if (id.includes('/firebase/') || id.includes('@firebase')) {
-              return 'firebase-vendor';
             }
             if (
               id.includes('/react/') ||
