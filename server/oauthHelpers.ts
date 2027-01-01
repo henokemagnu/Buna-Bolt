@@ -3,6 +3,7 @@ import {
   deletePersistedSession,
   findServerUserByTelegramId,
   getPersistedSession,
+  getServerAvatarOverride,
   isPersistedSessionRevoked,
   savePersistedSession,
 } from './store.ts';
@@ -518,13 +519,22 @@ function hydrateSessionUserFromStore(base: TelegramSessionUser): TelegramSession
       ...(persistedUser.language ? { language: persistedUser.language } : {}),
     };
   }
+  const avatarOverride = getServerAvatarOverride(base.uid || base.telegramId);
+  const baseAvatarUpdatedAt = sanitizeAvatarUpdatedAt(base.avatarUpdatedAt) ?? 0;
+  const overrideAvatarUpdatedAt = sanitizeAvatarUpdatedAt(avatarOverride?.avatarUpdatedAt) ?? 0;
+  const useOverride = Boolean(
+    avatarOverride &&
+      (overrideAvatarUpdatedAt >= baseAvatarUpdatedAt || !base.customAvatarUrl),
+  );
   const resolved = resolveInGameAvatar({
-    profileImageMode: base.profileImageMode,
-    avatarId: base.avatarId,
-    customAvatarUrl: base.customAvatarUrl,
-    photoUrl: base.photoUrl,
+    profileImageMode: useOverride ? avatarOverride?.profileImageMode : base.profileImageMode,
+    avatarId: useOverride ? avatarOverride?.avatarId : base.avatarId,
+    customAvatarUrl: useOverride ? avatarOverride?.customAvatarUrl : base.customAvatarUrl,
+    photoUrl: useOverride ? avatarOverride?.photoUrl : base.photoUrl,
   });
-  const avatarUpdatedAt = sanitizeAvatarUpdatedAt(base.avatarUpdatedAt);
+  const avatarUpdatedAt = sanitizeAvatarUpdatedAt(
+    useOverride ? avatarOverride?.avatarUpdatedAt : base.avatarUpdatedAt,
+  );
   return {
     ...base,
     profileImageMode: resolved.profileImageMode,

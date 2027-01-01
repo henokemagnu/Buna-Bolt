@@ -630,6 +630,105 @@ export function updateLocalUserProfileAndSession(
   return { account: updatedAccount, session: updatedSession };
 }
 
+export function updateLocalUserAvatarAndSession(
+  input: {
+    telegramId: string;
+    uid?: string;
+    displayNameFallback?: string;
+    profileImageMode?: ProfileImageMode;
+    avatarId?: string | null;
+    customAvatarUrl?: string | null;
+    avatarUpdatedAt?: number;
+    photoUrl?: string | null;
+  },
+  storage: StorageLike | null = getDefaultStorage(),
+  nowMs: number = Date.now(),
+): { account: BunaBoltUserRecord | null; session: BunaBoltSessionRecord } {
+  const cleanTelegramId = String(input.telegramId ?? '').trim().replace(/^tg_/, '');
+  if (!cleanTelegramId) {
+    throw new Error('Missing Telegram user ID.');
+  }
+
+  const existingRecord = getLocalUserByTelegramId(cleanTelegramId, storage);
+  const currentSession = getLocalSession(storage);
+  const nowIso = new Date(nowMs).toISOString();
+
+  const resolvedAvatar = resolveInGameAvatar({
+    profileImageMode: input.profileImageMode,
+    avatarId: input.avatarId,
+    customAvatarUrl: input.customAvatarUrl,
+    photoUrl: input.photoUrl,
+  });
+  const nextAvatarUpdatedAt = sanitizeAvatarUpdatedAt(input.avatarUpdatedAt) ?? nowMs;
+
+  let updatedAccount: BunaBoltUserRecord | null = null;
+  if (existingRecord) {
+    updatedAccount = saveLocalUserRecord(
+      {
+        ...existingRecord,
+        profileImageMode: resolvedAvatar.profileImageMode,
+        avatarId: resolvedAvatar.avatarId,
+        customAvatarUrl: resolvedAvatar.customAvatarUrl,
+        avatarUpdatedAt: nextAvatarUpdatedAt,
+        photoUrl: resolvedAvatar.displayUrl,
+      },
+      storage,
+    );
+  }
+
+  const fallbackName =
+    sanitizeAccountDisplayName(
+      updatedAccount?.displayName ||
+        currentSession?.name ||
+        currentSession?.displayName ||
+        input.displayNameFallback ||
+        'Runner',
+    ) || 'Runner';
+
+  const updatedSession = saveLocalSession(
+    {
+      ...(currentSession ?? {}),
+      uid: updatedAccount?.uid || currentSession?.uid || input.uid || `tg_${cleanTelegramId}`,
+      authMethod: 'telegram',
+      displayName: fallbackName,
+      name: fallbackName,
+      username: updatedAccount?.username ?? currentSession?.username ?? null,
+      ...(typeof (updatedAccount?.hasPassword ?? currentSession?.hasPassword) === 'boolean'
+        ? { hasPassword: updatedAccount?.hasPassword ?? currentSession?.hasPassword }
+        : {}),
+      telegramId: cleanTelegramId,
+      profileImageMode: resolvedAvatar.profileImageMode,
+      avatarId: resolvedAvatar.avatarId ?? null,
+      customAvatarUrl: resolvedAvatar.customAvatarUrl ?? null,
+      avatarUpdatedAt: nextAvatarUpdatedAt,
+      photoUrl: resolvedAvatar.displayUrl,
+      ...(updatedAccount?.phoneNumber || currentSession?.phoneNumber
+        ? { phoneNumber: updatedAccount?.phoneNumber ?? currentSession?.phoneNumber }
+        : {}),
+      ...(updatedAccount?.country || currentSession?.country
+        ? { country: updatedAccount?.country ?? currentSession?.country }
+        : {}),
+      ...(updatedAccount?.language || currentSession?.language
+        ? { language: updatedAccount?.language ?? currentSession?.language }
+        : {}),
+      ...(typeof (updatedAccount?.age ?? currentSession?.age) === 'number'
+        ? { age: updatedAccount?.age ?? currentSession?.age }
+        : {}),
+      ...(updatedAccount?.gender || currentSession?.gender
+        ? { gender: updatedAccount?.gender ?? currentSession?.gender }
+        : {}),
+      ...(updatedAccount?.lastNameChangedAt || currentSession?.lastNameChangedAt
+        ? { lastNameChangedAt: updatedAccount?.lastNameChangedAt ?? currentSession?.lastNameChangedAt }
+        : {}),
+      createdAt: updatedAccount?.createdAt || currentSession?.createdAt || nowIso,
+      signedInAt: currentSession?.signedInAt || nowIso,
+    },
+    storage,
+  );
+
+  return { account: updatedAccount, session: updatedSession };
+}
+
 export function permanentlyDeleteLocalAccount(
   target: { telegramId?: string | null; uid?: string | null },
   storage: StorageLike | null = getDefaultStorage(),

@@ -32,6 +32,7 @@ import {
   findServerUserByTelegramId,
   findServerUserByUsername,
   getOrInitServerProfile,
+  getServerAvatarOverride,
   hasProcessedWebhookUpdate,
   hashPasswordScrypt,
   isSyntheticTestFixtureEntry,
@@ -49,6 +50,7 @@ import {
   syncServerProfileBestToLeaderboard,
   toPublicServerUserRecord,
   updateServerUserAccount,
+  updateServerUserAvatar,
   UsernameConflictError,
   UsernameInvalidError,
   UsernameRequiredError,
@@ -1171,6 +1173,183 @@ app.post('/api/auth/telegram/register/cancel', requireTelegramMiniApp, (req, res
   res.json({ ok: true });
 });
 
+function validateAndResolveAvatarPatch(
+  body: {
+    profileImageMode?: unknown;
+    avatarId?: unknown;
+    customAvatarUrl?: unknown;
+    photoUrl?: unknown;
+  },
+  existingCustomAvatarUrl?: string | null,
+):
+  | {
+      ok: true;
+      avatar: ReturnType<typeof resolveInGameAvatar>;
+    }
+  | {
+      ok: false;
+      status: number;
+      code: string;
+      error: string;
+    } {
+  const hasNonEmptyRaw = (val: unknown): boolean =>
+    val !== undefined && val !== null && String(val).trim() !== '';
+
+  const nextCustomAvatar =
+    body.customAvatarUrl !== undefined
+      ? sanitizeCustomAvatarDataUrl(body.customAvatarUrl)
+      : body.profileImageMode === 'custom'
+        ? sanitizeCustomAvatarDataUrl(body.photoUrl)
+        : undefined;
+
+  if (hasNonEmptyRaw(body.customAvatarUrl) && !nextCustomAvatar) {
+    return {
+      ok: false,
+      status: 400,
+      code: 'INVALID_CUSTOM_AVATAR',
+      error: 'Invalid or oversized custom profile image. Please upload a cropped JPG, PNG, or WebP picture.',
+    };
+  }
+
+  const nextAvatarId =
+    body.avatarId !== undefined
+      ? sanitizeAvatarId(body.avatarId)
+      : body.photoUrl !== undefined && !sanitizeCustomAvatarDataUrl(body.photoUrl)
+        ? sanitizeAvatarId(body.photoUrl)
+        : undefined;
+
+  if (hasNonEmptyRaw(body.avatarId) && !nextAvatarId) {
+    return {
+      ok: false,
+      status: 400,
+      code: 'INVALID_AVATAR_ID',
+      error: 'Only the 18 Ethiopian coffee ceremony avatars or uploaded square crops are allowed.',
+    };
+  }
+
+  if (
+    hasNonEmptyRaw(body.photoUrl) &&
+    !sanitizeAvatarId(body.photoUrl) &&
+    !sanitizeCustomAvatarDataUrl(body.photoUrl)
+  ) {
+    return {
+      ok: false,
+      status: 400,
+      code: 'INVALID_AVATAR_ID',
+      error: 'Telegram profile URLs and unsupported image formats are not allowed.',
+    };
+  }
+
+  if (
+    body.profileImageMode === 'custom' &&
+    !nextCustomAvatar &&
+    !sanitizeCustomAvatarDataUrl(existingCustomAvatarUrl)
+  ) {
+    return {
+      ok: false,
+      status: 400,
+      code: 'INVALID_CUSTOM_AVATAR',
+      error: 'A valid cropped custom image is required when setting custom avatar mode.',
+    };
+  }
+
+  const avatar = resolveInGameAvatar({
+    profileImageMode: body.profileImageMode as ProfileImageMode | undefined,
+    avatarId: nextAvatarId !== undefined ? nextAvatarId : null,
+    customAvatarUrl:
+      nextCustomAvatar !== undefined
+        ? nextCustomAvatar
+        : body.profileImageMode === 'custom'
+          ? existingCustomAvatarUrl ?? null
+          : null,
+    photoUrl:
+      body.photoUrl !== undefined
+        ? sanitizeCustomAvatarDataUrl(body.photoUrl) ?? sanitizeAvatarId(body.photoUrl)
+        : nextCustomAvatar ?? nextAvatarId ?? null,
+  });
+
+  return { ok: true, avatar };
+}
+
+const handleProfileAvatarUpdate: express.RequestHandler = (req, res) => {
+  if (!checkOriginIfPresent(req, res)) {
+    return;
+  }
+  const auth = resolveAuthenticatedSession(req, res, { allowVerifiedInitDataSession: true });
+  if (!auth.ok) {
+    res.status(401).json({
+      ok: false,
+      code: 'NOT_SIGNED_IN',
+      reason: auth.primaryReason,
+      error: 'Not signed in with Telegram',
+    });
+    return;
+  }
+  const sid = auth.sessionToken;
+  const sessionUser = auth.user;
+
+  const body = (req.body ?? {}) as {
+    profileImageMode?: unknown;
+    avatarId?: unknown;
+    customAvatarUrl?: unknown;
+    avatarUpdatedAt?: unknown;
+    photoUrl?: unknown;
+  };
+
+  const existingAccount = findServerUserByTelegramId(sessionUser.telegramId);
+  const existingOverride = existingAccount ? null : getServerAvatarOverride(sessionUser.telegramId);
+  const parsed = validateAndResolveAvatarPatch(
+    body,
+    existingAccount?.customAvatarUrl ?? existingOverride?.customAvatarUrl ?? sessionUser.customAvatarUrl,
+  );
+  if (!parsed.ok) {
+    res.status(parsed.status).json({
+      ok: false,
+      code: parsed.code,
+      error: parsed.error,
+    });
+    return;
+  }
+
+  const incomingAvatarUpdatedAt = sanitizeAvatarUpdatedAt(body.avatarUpdatedAt);
+  try {
+    const { avatar, account } = updateServerUserAvatar({
+      telegramId: sessionUser.telegramId,
+      profileImageMode: parsed.avatar.profileImageMode,
+      avatarId: parsed.avatar.avatarId,
+      customAvatarUrl: parsed.avatar.customAvatarUrl,
+      ...(incomingAvatarUpdatedAt ? { avatarUpdatedAt: incomingAvatarUpdatedAt } : {}),
+      photoUrl: parsed.avatar.displayUrl,
+    });
+
+    const updatedSessionUser: TelegramSessionUser = account
+      ? buildSessionUserFromAccount(account)
+      : {
+          ...sessionUser,
+          profileImageMode: avatar.profileImageMode,
+          avatarId: avatar.avatarId,
+          customAvatarUrl: avatar.customAvatarUrl,
+          ...(avatar.avatarUpdatedAt ? { avatarUpdatedAt: avatar.avatarUpdatedAt } : {}),
+          photoUrl: avatar.photoUrl,
+        };
+    saveSessionUser(sid, updatedSessionUser);
+    broadcastLeaderboardUpdate('avatar_updated');
+    res.setHeader('Cache-Control', 'no-store, no-cache, must-revalidate');
+    res.json({
+      ok: true,
+      avatar,
+      user: updatedSessionUser,
+      ...(account ? { account: toPublicServerUserRecord(account) } : {}),
+      ...(auth.recovered ? { sessionToken: sid } : {}),
+    });
+  } catch (err) {
+    res.status(400).json({
+      ok: false,
+      error: err instanceof Error ? err.message : 'Unable to save profile picture.',
+    });
+  }
+};
+
 const handleProfileUpdate: express.RequestHandler = async (req, res) => {
   if (!checkOriginIfPresent(req, res)) {
     return;
@@ -1207,6 +1386,7 @@ const handleProfileUpdate: express.RequestHandler = async (req, res) => {
   };
 
   const existingAccount = findServerUserByTelegramId(sessionUser.telegramId);
+  const existingOverride = existingAccount ? null : getServerAvatarOverride(sessionUser.telegramId);
   const hasExplicitName = body.name !== undefined || body.displayName !== undefined;
   const rawDisplayName = hasExplicitName
     ? typeof body.name === 'string' && body.name.trim()
@@ -1289,84 +1469,63 @@ const handleProfileUpdate: express.RequestHandler = async (req, res) => {
     body.customAvatarUrl !== undefined ||
     body.photoUrl !== undefined;
 
-  const hasNonEmptyRaw = (val: unknown): boolean =>
-    val !== undefined && val !== null && String(val).trim() !== '';
-
-  const nextCustomAvatar =
-    body.customAvatarUrl !== undefined
-      ? sanitizeCustomAvatarDataUrl(body.customAvatarUrl)
-      : body.profileImageMode === 'custom'
-        ? sanitizeCustomAvatarDataUrl(body.photoUrl)
-        : undefined;
-
-  if (hasNonEmptyRaw(body.customAvatarUrl) && !nextCustomAvatar) {
-    res.status(400).json({
-      ok: false,
-      code: 'INVALID_CUSTOM_AVATAR',
-      error: 'Invalid or oversized custom profile image. Please upload a cropped JPG, PNG, or WebP picture.',
-    });
-    return;
+  let resolvedIncomingAvatar: ReturnType<typeof resolveInGameAvatar> | null = null;
+  if (hasAvatarUpdate) {
+    const parsedAvatar = validateAndResolveAvatarPatch(
+      body,
+      existingAccount?.customAvatarUrl ?? existingOverride?.customAvatarUrl ?? sessionUser.customAvatarUrl,
+    );
+    if (!parsedAvatar.ok) {
+      res.status(parsedAvatar.status).json({
+        ok: false,
+        code: parsedAvatar.code,
+        error: parsedAvatar.error,
+      });
+      return;
+    }
+    resolvedIncomingAvatar = parsedAvatar.avatar;
   }
-
-  const nextAvatarId =
-    body.avatarId !== undefined
-      ? sanitizeAvatarId(body.avatarId)
-      : body.photoUrl !== undefined && !sanitizeCustomAvatarDataUrl(body.photoUrl)
-        ? sanitizeAvatarId(body.photoUrl)
-        : undefined;
-
-  if (hasNonEmptyRaw(body.avatarId) && !nextAvatarId) {
-    res.status(400).json({
-      ok: false,
-      code: 'INVALID_AVATAR_ID',
-      error: 'Only the 18 Ethiopian coffee ceremony avatars or uploaded square crops are allowed.',
-    });
-    return;
-  }
-
-  if (
-    hasNonEmptyRaw(body.photoUrl) &&
-    !sanitizeAvatarId(body.photoUrl) &&
-    !sanitizeCustomAvatarDataUrl(body.photoUrl)
-  ) {
-    res.status(400).json({
-      ok: false,
-      code: 'INVALID_AVATAR_ID',
-      error: 'Telegram profile URLs and unsupported image formats are not allowed.',
-    });
-    return;
-  }
-
-  if (
-    body.profileImageMode === 'custom' &&
-    !nextCustomAvatar &&
-    !sanitizeCustomAvatarDataUrl(existingAccount?.customAvatarUrl)
-  ) {
-    res.status(400).json({
-      ok: false,
-      code: 'INVALID_CUSTOM_AVATAR',
-      error: 'A valid cropped custom image is required when setting custom avatar mode.',
-    });
-    return;
-  }
-
-  const resolvedIncomingAvatar = hasAvatarUpdate
-    ? resolveInGameAvatar({
-        profileImageMode: body.profileImageMode as ProfileImageMode | undefined,
-        avatarId: nextAvatarId !== undefined ? nextAvatarId : null,
-        customAvatarUrl:
-          nextCustomAvatar !== undefined
-            ? nextCustomAvatar
-            : body.profileImageMode === 'custom'
-              ? existingAccount?.customAvatarUrl ?? null
-              : null,
-        photoUrl:
-          body.photoUrl !== undefined
-            ? sanitizeCustomAvatarDataUrl(body.photoUrl) ?? sanitizeAvatarId(body.photoUrl)
-            : nextCustomAvatar ?? nextAvatarId ?? null,
-      })
-    : null;
   const incomingAvatarUpdatedAt = sanitizeAvatarUpdatedAt(body.avatarUpdatedAt);
+
+  // If the user record is not on disk yet (e.g. recovered verified_init_data session) and an avatar
+  // update is submitted without full Sign-Up credentials, persist the avatar safely without failing
+  // with "Username is required and cannot be empty."
+  if (!existingAccount && resolvedIncomingAvatar && nextUsername === undefined) {
+    try {
+      const { avatar } = updateServerUserAvatar({
+        telegramId: sessionUser.telegramId,
+        profileImageMode: resolvedIncomingAvatar.profileImageMode,
+        avatarId: resolvedIncomingAvatar.avatarId,
+        customAvatarUrl: resolvedIncomingAvatar.customAvatarUrl,
+        ...(incomingAvatarUpdatedAt ? { avatarUpdatedAt: incomingAvatarUpdatedAt } : {}),
+        photoUrl: resolvedIncomingAvatar.displayUrl,
+      });
+      const updatedSessionUser: TelegramSessionUser = {
+        ...sessionUser,
+        ...(rawDisplayName ? { displayName: rawDisplayName } : {}),
+        profileImageMode: avatar.profileImageMode,
+        avatarId: avatar.avatarId,
+        customAvatarUrl: avatar.customAvatarUrl,
+        ...(avatar.avatarUpdatedAt ? { avatarUpdatedAt: avatar.avatarUpdatedAt } : {}),
+        photoUrl: avatar.photoUrl,
+      };
+      saveSessionUser(sid, updatedSessionUser);
+      broadcastLeaderboardUpdate('avatar_updated');
+      res.json({
+        ok: true,
+        avatar,
+        user: updatedSessionUser,
+        ...(auth.recovered ? { sessionToken: sid } : {}),
+      });
+      return;
+    } catch (err) {
+      res.status(400).json({
+        ok: false,
+        error: err instanceof Error ? err.message : 'Unable to save profile picture.',
+      });
+      return;
+    }
+  }
 
   try {
     const account = updateServerUserAccount({
@@ -1431,6 +1590,8 @@ const handleProfileUpdate: express.RequestHandler = async (req, res) => {
   }
 };
 
+app.post('/api/profile/avatar', requireTelegramMiniApp, handleProfileAvatarUpdate);
+app.put('/api/profile/avatar', requireTelegramMiniApp, handleProfileAvatarUpdate);
 app.put('/api/auth/telegram/profile', requireTelegramMiniApp, handleProfileUpdate);
 app.post('/api/profile/update', requireTelegramMiniApp, handleProfileUpdate);
 
@@ -1733,6 +1894,7 @@ app.post('/api/sync', requireTelegramMiniApp, (req, res) => {
     avatarId?: unknown;
     customAvatarUrl?: unknown;
     avatarUpdatedAt?: unknown;
+    photoUrl?: unknown;
     bestScore?: unknown;
     bestDistance?: unknown;
     updatedAtMs?: unknown;
@@ -1750,37 +1912,42 @@ app.post('/api/sync', requireTelegramMiniApp, (req, res) => {
     let syncedAccount = findServerUserByTelegramId(user.telegramId);
     const avatarSource = body.avatar && typeof body.avatar === 'object' ? body.avatar : body;
     const hasSyncAvatarUpdate =
-      syncedAccount !== null &&
-      (avatarSource.profileImageMode !== undefined ||
-        avatarSource.avatarId !== undefined ||
-        avatarSource.customAvatarUrl !== undefined);
-    if (syncedAccount && hasSyncAvatarUpdate) {
-      const nextCustom =
-        avatarSource.customAvatarUrl !== undefined
-          ? sanitizeCustomAvatarDataUrl(avatarSource.customAvatarUrl)
-          : undefined;
-      const nextPresetId =
-        avatarSource.avatarId !== undefined ? sanitizeAvatarId(avatarSource.avatarId) : undefined;
-      const resolvedSyncAvatar = resolveInGameAvatar({
-        profileImageMode: avatarSource.profileImageMode as ProfileImageMode | undefined,
-        avatarId: nextPresetId ?? null,
-        customAvatarUrl: nextCustom ?? null,
-        photoUrl: nextCustom ?? nextPresetId ?? null,
-      });
-      syncedAccount = updateServerUserAccount(
-        {
-          telegramId: user.telegramId,
-          displayName: syncedAccount.displayName,
-          profileImageMode: resolvedSyncAvatar.profileImageMode,
-          avatarId: resolvedSyncAvatar.avatarId,
-          customAvatarUrl: resolvedSyncAvatar.customAvatarUrl,
-          avatarUpdatedAt: sanitizeAvatarUpdatedAt(avatarSource.avatarUpdatedAt),
-          photoUrl: resolvedSyncAvatar.displayUrl,
-        },
-        nowMs,
+      avatarSource.profileImageMode !== undefined ||
+      avatarSource.avatarId !== undefined ||
+      avatarSource.customAvatarUrl !== undefined ||
+      (body.avatar !== undefined && avatarSource.photoUrl !== undefined);
+    if (hasSyncAvatarUpdate) {
+      const parsedSyncAvatar = validateAndResolveAvatarPatch(
+        avatarSource,
+        syncedAccount?.customAvatarUrl ?? user.customAvatarUrl,
       );
-      syncedSessionUser = buildSessionUserFromAccount(syncedAccount);
-      saveSessionUser(auth.sessionToken, syncedSessionUser);
+      if (parsedSyncAvatar.ok) {
+        const avatarRes = updateServerUserAvatar(
+          {
+            telegramId: user.telegramId,
+            profileImageMode: parsedSyncAvatar.avatar.profileImageMode,
+            avatarId: parsedSyncAvatar.avatar.avatarId,
+            customAvatarUrl: parsedSyncAvatar.avatar.customAvatarUrl,
+            avatarUpdatedAt: sanitizeAvatarUpdatedAt(avatarSource.avatarUpdatedAt),
+            photoUrl: parsedSyncAvatar.avatar.displayUrl,
+          },
+          nowMs,
+        );
+        syncedAccount = avatarRes.account;
+        syncedSessionUser = syncedAccount
+          ? buildSessionUserFromAccount(syncedAccount)
+          : {
+              ...user,
+              profileImageMode: avatarRes.avatar.profileImageMode,
+              avatarId: avatarRes.avatar.avatarId,
+              customAvatarUrl: avatarRes.avatar.customAvatarUrl,
+              ...(avatarRes.avatar.avatarUpdatedAt
+                ? { avatarUpdatedAt: avatarRes.avatar.avatarUpdatedAt }
+                : {}),
+              photoUrl: avatarRes.avatar.photoUrl,
+            };
+        saveSessionUser(auth.sessionToken, syncedSessionUser);
+      }
     }
 
     const syncRes = syncServerProfileBestToLeaderboard(

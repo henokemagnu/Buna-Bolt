@@ -4178,11 +4178,20 @@ export interface ProfileUpdatePayload {
   country: string;
 }
 
+export interface AvatarUpdatePayload {
+  profileImageMode?: ProfileImageMode;
+  avatarId?: string | null;
+  customAvatarUrl?: string | null;
+  avatarUpdatedAt?: number;
+  photoUrl: string | null;
+}
+
 interface ProfileModalProps {
   profile: PlayerProfile;
   session: BunaBoltSessionRecord | null;
   telegramUser: TelegramUser | null;
   onSaveProfile: (updates: ProfileUpdatePayload) => Promise<void> | void;
+  onSaveAvatar?: (updates: AvatarUpdatePayload) => Promise<void> | void;
   onDeleteAccount: () => Promise<void> | void;
   onClose: () => void;
 }
@@ -4192,6 +4201,7 @@ export function ProfileModal({
   session,
   telegramUser,
   onSaveProfile,
+  onSaveAvatar,
   onDeleteAccount,
   onClose,
 }: ProfileModalProps) {
@@ -4354,34 +4364,42 @@ export function ProfileModal({
 
   const handleApplyCustomCrop = async (croppedDataUrl: string) => {
     const saveTimestamp = Date.now();
-    const previousCleanName = sanitizeAccountDisplayName(initialName) || 'Runner';
-    const candidateName = sanitizeAccountDisplayName(nameInput) || previousCleanName;
-    const liveCooldown = getNameChangeCooldownStatus(lastNameChangedAt);
-    const saveName = liveCooldown.locked ? previousCleanName : candidateName;
-
-    const ageCheck = validateOnboardingAge(ageInput);
-    const initialAgeCheck = validateOnboardingAge(initialAge);
-    const saveAge = ageCheck.valid
-      ? ageCheck.age
-      : initialAgeCheck.valid
-        ? initialAgeCheck.age
-        : 24;
-    const saveGender = validateOnboardingGender(gender) ?? initialGender;
-    const saveCountry = validateOnboardingCountry(country) ?? initialCountry;
-
     setSaving(true);
     try {
-      await onSaveProfile({
-        name: saveName,
-        profileImageMode: 'custom',
-        avatarId: null,
-        customAvatarUrl: croppedDataUrl,
-        avatarUpdatedAt: saveTimestamp,
-        photoUrl: croppedDataUrl,
-        age: saveAge,
-        gender: saveGender,
-        country: saveCountry,
-      });
+      if (onSaveAvatar) {
+        await onSaveAvatar({
+          profileImageMode: 'custom',
+          avatarId: null,
+          customAvatarUrl: croppedDataUrl,
+          avatarUpdatedAt: saveTimestamp,
+          photoUrl: croppedDataUrl,
+        });
+      } else {
+        const previousCleanName = sanitizeAccountDisplayName(initialName) || 'Runner';
+        const candidateName = sanitizeAccountDisplayName(nameInput) || previousCleanName;
+        const liveCooldown = getNameChangeCooldownStatus(lastNameChangedAt);
+        const saveName = liveCooldown.locked ? previousCleanName : candidateName;
+        const ageCheck = validateOnboardingAge(ageInput);
+        const initialAgeCheck = validateOnboardingAge(initialAge);
+        const saveAge = ageCheck.valid
+          ? ageCheck.age
+          : initialAgeCheck.valid
+            ? initialAgeCheck.age
+            : 24;
+        const saveGender = validateOnboardingGender(gender) ?? initialGender;
+        const saveCountry = validateOnboardingCountry(country) ?? initialCountry;
+        await onSaveProfile({
+          name: saveName,
+          profileImageMode: 'custom',
+          avatarId: null,
+          customAvatarUrl: croppedDataUrl,
+          avatarUpdatedAt: saveTimestamp,
+          photoUrl: croppedDataUrl,
+          age: saveAge,
+          gender: saveGender,
+          country: saveCountry,
+        });
+      }
       setProfileImageMode('custom');
       setSelectedAvatarId(null);
       setCustomAvatarUrl(croppedDataUrl);

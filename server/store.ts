@@ -288,8 +288,19 @@ export interface PersistedSessionRecord {
   createdAt: string;
 }
 
+export interface PersistedAvatarState {
+  uid: string;
+  telegramId: string;
+  profileImageMode: ProfileImageMode;
+  avatarId: CeremonyAvatarId | null;
+  customAvatarUrl: string | null;
+  avatarUpdatedAt?: number;
+  photoUrl: string | null;
+}
+
 interface StoreData {
   users?: Record<string, BunaBoltUserRecord>;
+  avatarOverrides?: Record<string, PersistedAvatarState>;
   profiles: Record<string, PlayerProfile>;
   leaderboard: Record<string, LeaderboardEntry & { updatedAtMs: number; lastRunId?: string }>;
   phoneToChat?: Record<string, PhoneToChatRecord>;
@@ -420,6 +431,10 @@ function getStore(): StoreData {
         const parsed = JSON.parse(raw) as Partial<StoreData>;
         globalStore.__bunaBoltStore = {
           users: parsed.users && typeof parsed.users === 'object' ? parsed.users : {},
+          avatarOverrides:
+            parsed.avatarOverrides && typeof parsed.avatarOverrides === 'object'
+              ? parsed.avatarOverrides
+              : {},
           profiles: parsed.profiles && typeof parsed.profiles === 'object' ? parsed.profiles : {},
           leaderboard: parsed.leaderboard && typeof parsed.leaderboard === 'object' ? parsed.leaderboard : {},
           phoneToChat:
@@ -446,6 +461,7 @@ function getStore(): StoreData {
       } else {
         globalStore.__bunaBoltStore = {
           users: {},
+          avatarOverrides: {},
           profiles: {},
           leaderboard: {},
           phoneToChat: {},
@@ -459,6 +475,7 @@ function getStore(): StoreData {
     } catch {
       globalStore.__bunaBoltStore = {
         users: {},
+        avatarOverrides: {},
         profiles: {},
         leaderboard: {},
         phoneToChat: {},
@@ -472,6 +489,7 @@ function getStore(): StoreData {
   }
   const store = (globalStore.__bunaBoltStore ??= {
     users: {},
+    avatarOverrides: {},
     profiles: {},
     leaderboard: {},
     phoneToChat: {},
@@ -482,6 +500,7 @@ function getStore(): StoreData {
     revokedSessionHashes: [],
   });
   store.users ??= {};
+  store.avatarOverrides ??= {};
   store.phoneToChat ??= {};
   store.botChats ??= {};
   store.telegramPhoneVerifications ??= {};
@@ -1061,16 +1080,29 @@ export function createServerUserAccount(
     return { ...existing };
   }
 
-  const resolvedAvatar = resolveInGameAvatar({
+  const uid = `tg_${cleanId}`;
+  const existingOverride = store.avatarOverrides?.[uid];
+  const incomingResolvedAvatar = resolveInGameAvatar({
     profileImageMode: input.profileImageMode,
     avatarId: input.avatarId,
     customAvatarUrl: input.customAvatarUrl,
     photoUrl: input.photoUrl,
   });
+  const resolvedAvatar =
+    !incomingResolvedAvatar.displayUrl && existingOverride
+      ? resolveInGameAvatar({
+          profileImageMode: existingOverride.profileImageMode,
+          avatarId: existingOverride.avatarId,
+          customAvatarUrl: existingOverride.customAvatarUrl,
+          photoUrl: existingOverride.photoUrl,
+        })
+      : incomingResolvedAvatar;
   const avatarUpdatedAt =
     sanitizeAvatarUpdatedAt(input.avatarUpdatedAt) ??
+    (!incomingResolvedAvatar.displayUrl && existingOverride
+      ? sanitizeAvatarUpdatedAt(existingOverride.avatarUpdatedAt)
+      : undefined) ??
     (resolvedAvatar.displayUrl ? nowMs : undefined);
-  const uid = `tg_${cleanId}`;
   const record: BunaBoltUserRecord = {
     uid,
     telegramId: cleanId,
@@ -1098,7 +1130,12 @@ export function createServerUserAccount(
   };
   const hadProfile = Object.prototype.hasOwnProperty.call(store.profiles, uid);
   const prevProfile = hadProfile ? store.profiles[uid] : undefined;
+  const hadOverride = Boolean(store.avatarOverrides && Object.prototype.hasOwnProperty.call(store.avatarOverrides, uid));
+  const prevOverride = hadOverride ? store.avatarOverrides?.[uid] : undefined;
   store.users[cleanId] = record;
+  if (store.avatarOverrides && hadOverride) {
+    delete store.avatarOverrides[uid];
+  }
 
   if (!hadProfile) {
     store.profiles[uid] = createServerDefaultProfile(uid, trimmedName);
@@ -1107,6 +1144,10 @@ export function createServerUserAccount(
     persistStore(true);
   } catch (err) {
     delete store.users[cleanId];
+    if (hadOverride && prevOverride) {
+      store.avatarOverrides ??= {};
+      store.avatarOverrides[uid] = prevOverride;
+    }
     if (!hadProfile) {
       delete store.profiles[uid];
     } else if (prevProfile) {
@@ -1405,6 +1446,157 @@ export function updateServerUserAccount(
   return { ...updated };
 }
 
+export function getServerAvatarOverride(telegramIdOrUid: string): PersistedAvatarState | null {
+  const raw = String(telegramIdOrUid ?? '').trim();
+  if (!raw) return null;
+  const uid = raw.startsWith('tg_') ? raw : `tg_${raw}`;
+  const store = getStore();
+  const entry = store.avatarOverrides?.[uid];
+  return entry ? { ...entry } : null;
+}
+
+export function updateServerUserAvatar(
+  input: {
+    telegramId: string;
+    profileImageMode?: ProfileImageMode;
+    avatarId?: string | null;
+    customAvatarUrl?: string | null;
+    avatarUpdatedAt?: number;
+    photoUrl?: string | null;
+  },
+  nowMs: number = Date.now(),
+): {
+  avatar: PersistedAvatarState;
+  account: BunaBoltUserRecord | null;
+} {
+  const cleanId = String(input.telegramId ?? '').trim().replace(/^tg_/, '');
+  if (!/^[a-zA-Z0-9_-]{1,100}$/.test(cleanId)) {
+    throw new Error('Invalid Telegram user identifier');
+  }
+
+  const store = getStore();
+  store.users ??= {};
+  store.avatarOverrides ??= {};
+  const existing = store.users[cleanId];
+  const uid = existing?.uid || `tg_${cleanId}`;
+  const existingOverride = store.avatarOverrides[uid];
+
+  const existingAvatar = existing
+    ? resolveInGameAvatar({
+        profileImageMode: existing.profileImageMode,
+        avatarId: existing.avatarId,
+        customAvatarUrl: existing.customAvatarUrl,
+        photoUrl: existing.photoUrl,
+      })
+    : existingOverride
+      ? resolveInGameAvatar({
+          profileImageMode: existingOverride.profileImageMode,
+          avatarId: existingOverride.avatarId,
+          customAvatarUrl: existingOverride.customAvatarUrl,
+          photoUrl: existingOverride.photoUrl,
+        })
+      : resolveInGameAvatar({ profileImageMode: 'preset', avatarId: null, customAvatarUrl: null, photoUrl: null });
+
+  const existingAvatarUpdatedAt =
+    sanitizeAvatarUpdatedAt(existing?.avatarUpdatedAt ?? existingOverride?.avatarUpdatedAt) ?? 0;
+  const incomingAvatarUpdatedAt = sanitizeAvatarUpdatedAt(input.avatarUpdatedAt);
+  const isStaleAvatarUpdate =
+    incomingAvatarUpdatedAt !== undefined &&
+    existingAvatarUpdatedAt > 0 &&
+    incomingAvatarUpdatedAt < existingAvatarUpdatedAt;
+
+  const resolvedAvatar = isStaleAvatarUpdate
+    ? existingAvatar
+    : resolveInGameAvatar({
+        profileImageMode: input.profileImageMode,
+        avatarId: input.avatarId,
+        customAvatarUrl: input.customAvatarUrl,
+        photoUrl: input.photoUrl,
+      });
+  const resolvedAvatarUpdatedAt = isStaleAvatarUpdate
+    ? existingAvatarUpdatedAt || undefined
+    : Math.max(incomingAvatarUpdatedAt ?? nowMs, existingAvatarUpdatedAt + 1);
+
+  const nextAvatarState: PersistedAvatarState = {
+    uid,
+    telegramId: cleanId,
+    profileImageMode: resolvedAvatar.profileImageMode,
+    avatarId: resolvedAvatar.avatarId,
+    customAvatarUrl: resolvedAvatar.customAvatarUrl,
+    ...(resolvedAvatarUpdatedAt ? { avatarUpdatedAt: resolvedAvatarUpdatedAt } : {}),
+    photoUrl: resolvedAvatar.displayUrl,
+  };
+
+  if (isStaleAvatarUpdate) {
+    return {
+      avatar: nextAvatarState,
+      account: existing ? { ...existing } : null,
+    };
+  }
+
+  const hadUser = Object.prototype.hasOwnProperty.call(store.users, cleanId);
+  const prevUser = hadUser ? store.users[cleanId] : undefined;
+  const hadOverride = Object.prototype.hasOwnProperty.call(store.avatarOverrides, uid);
+  const prevOverride = hadOverride ? store.avatarOverrides[uid] : undefined;
+  const hadLeaderboard = Object.prototype.hasOwnProperty.call(store.leaderboard, uid);
+  const prevLeaderboard = hadLeaderboard ? store.leaderboard[uid] : undefined;
+
+  let nextAccount: BunaBoltUserRecord | null = null;
+  if (existing) {
+    nextAccount = {
+      ...existing,
+      profileImageMode: nextAvatarState.profileImageMode,
+      avatarId: nextAvatarState.avatarId,
+      customAvatarUrl: nextAvatarState.customAvatarUrl,
+      ...(nextAvatarState.avatarUpdatedAt ? { avatarUpdatedAt: nextAvatarState.avatarUpdatedAt } : {}),
+      photoUrl: nextAvatarState.photoUrl,
+    };
+    store.users[cleanId] = nextAccount;
+    if (hadOverride) {
+      delete store.avatarOverrides[uid];
+    }
+  } else {
+    store.avatarOverrides[uid] = nextAvatarState;
+  }
+
+  if (store.leaderboard[uid]) {
+    store.leaderboard[uid] = {
+      ...store.leaderboard[uid],
+      profileImageMode: nextAvatarState.profileImageMode,
+      avatarId: nextAvatarState.avatarId,
+      customAvatarUrl: nextAvatarState.customAvatarUrl,
+      ...(nextAvatarState.avatarUpdatedAt ? { avatarUpdatedAt: nextAvatarState.avatarUpdatedAt } : {}),
+      photoUrl: nextAvatarState.photoUrl,
+    };
+  }
+
+  try {
+    persistStore(true);
+  } catch (err) {
+    if (hadUser && prevUser) {
+      store.users[cleanId] = prevUser;
+    } else {
+      delete store.users[cleanId];
+    }
+    if (hadOverride && prevOverride) {
+      store.avatarOverrides[uid] = prevOverride;
+    } else {
+      delete store.avatarOverrides[uid];
+    }
+    if (hadLeaderboard && prevLeaderboard) {
+      store.leaderboard[uid] = prevLeaderboard;
+    } else {
+      delete store.leaderboard[uid];
+    }
+    throw err;
+  }
+
+  return {
+    avatar: nextAvatarState,
+    account: nextAccount ? { ...nextAccount } : null,
+  };
+}
+
 
 export function deleteServerUserByTelegramId(telegramId: string): void {
   const cleanId = String(telegramId).trim();
@@ -1604,6 +1796,17 @@ export function deleteServerAccountCompletely(telegramId: string, uid?: string):
     mutated = true;
   }
 
+  if (store.avatarOverrides) {
+    if (cleanUid && store.avatarOverrides[cleanUid]) {
+      delete store.avatarOverrides[cleanUid];
+      mutated = true;
+    }
+    if (cleanTgId && store.avatarOverrides[`tg_${cleanTgId}`]) {
+      delete store.avatarOverrides[`tg_${cleanTgId}`];
+      mutated = true;
+    }
+  }
+
   if (cleanUid && store.leaderboard[cleanUid]) {
     delete store.leaderboard[cleanUid];
     mutated = true;
@@ -1670,13 +1873,16 @@ function lookupPublicUserLeaderboardMeta(
     : typeof user?.name === 'string' && user.name.trim()
       ? user.name
       : null;
+  const avatarOverride = !user ? store.avatarOverrides?.[uid] : undefined;
   const resolvedAvatar = resolveInGameAvatar({
-    profileImageMode: user?.profileImageMode,
-    avatarId: user?.avatarId,
-    customAvatarUrl: user?.customAvatarUrl,
-    photoUrl: user?.photoUrl,
+    profileImageMode: user?.profileImageMode ?? avatarOverride?.profileImageMode,
+    avatarId: user?.avatarId ?? avatarOverride?.avatarId,
+    customAvatarUrl: user?.customAvatarUrl ?? avatarOverride?.customAvatarUrl,
+    photoUrl: user?.photoUrl ?? avatarOverride?.photoUrl,
   });
-  const avatarUpdatedAt = sanitizeAvatarUpdatedAt(user?.avatarUpdatedAt);
+  const avatarUpdatedAt = sanitizeAvatarUpdatedAt(
+    user?.avatarUpdatedAt ?? avatarOverride?.avatarUpdatedAt,
+  );
   return {
     hasUser: Boolean(user),
     displayName: rawName ? sanitizeDisplayName(rawName, 32) : null,

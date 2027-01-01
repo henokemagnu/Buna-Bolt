@@ -1487,6 +1487,97 @@ export async function updateTelegramAccountProfile(params: {
   return { user: data.user, account: savedAccount };
 }
 
+export async function updateTelegramAccountAvatar(params: {
+  profileImageMode?: ProfileImageMode;
+  avatarId?: string | null;
+  customAvatarUrl?: string | null;
+  avatarUpdatedAt?: number;
+  photoUrl?: string | null;
+}): Promise<{
+  user: TelegramUser;
+  account?: BunaBoltUserRecord;
+  avatar: {
+    profileImageMode: ProfileImageMode;
+    avatarId: string | null;
+    customAvatarUrl: string | null;
+    avatarUpdatedAt?: number;
+    photoUrl: string | null;
+  };
+} | null> {
+  const resolvedAvatar = resolveInGameAvatar({
+    profileImageMode: params.profileImageMode,
+    avatarId: params.avatarId,
+    customAvatarUrl: params.customAvatarUrl,
+    photoUrl: params.photoUrl,
+  });
+  const validAvatarUpdatedAt = sanitizeAvatarUpdatedAt(params.avatarUpdatedAt) ?? Date.now();
+
+  const resp = await fetchWithTimeout(
+    '/api/profile/avatar',
+    {
+      method: 'POST',
+      credentials: 'include',
+      headers: {
+        'Content-Type': 'application/json',
+        'X-Requested-With': 'BunaBolt',
+      },
+      body: JSON.stringify({
+        profileImageMode: resolvedAvatar.profileImageMode,
+        avatarId: resolvedAvatar.avatarId,
+        customAvatarUrl: resolvedAvatar.customAvatarUrl,
+        avatarUpdatedAt: validAvatarUpdatedAt,
+      }),
+    },
+    6000,
+  );
+
+  if (resp.status === 401) {
+    // Player has a local session without an active server cookie yet; caller persists locally.
+    return null;
+  }
+
+  const data = (await resp.json().catch(() => ({}))) as {
+    ok?: boolean;
+    user?: TelegramUser;
+    account?: BunaBoltUserRecord;
+    avatar?: {
+      profileImageMode: ProfileImageMode;
+      avatarId: string | null;
+      customAvatarUrl: string | null;
+      avatarUpdatedAt?: number;
+      photoUrl: string | null;
+    };
+    sessionToken?: string;
+    error?: string;
+    code?: string;
+  };
+
+  if (!resp.ok || !data.ok || !data.user) {
+    throw new TelegramAuthError(data.error || 'Unable to save your profile picture.', {
+      errorCode: typeof data.code === 'string' ? data.code : undefined,
+    });
+  }
+
+  if (data.sessionToken) {
+    setActiveAuthToken(data.sessionToken);
+  }
+  const savedAccount = data.account ? saveLocalUserRecord(data.account) : undefined;
+  const finalAvatar = data.avatar
+    ? data.avatar
+    : {
+        profileImageMode: resolvedAvatar.profileImageMode,
+        avatarId: resolvedAvatar.avatarId,
+        customAvatarUrl: resolvedAvatar.customAvatarUrl,
+        avatarUpdatedAt: validAvatarUpdatedAt,
+        photoUrl: resolvedAvatar.displayUrl,
+      };
+  return {
+    user: data.user,
+    ...(savedAccount ? { account: savedAccount } : {}),
+    avatar: finalAvatar,
+  };
+}
+
 export async function deleteTelegramAccount(): Promise<void> {
   if (isInsideTelegramMiniApp()) {
     setMiniAppSignedOutThisSession(true);

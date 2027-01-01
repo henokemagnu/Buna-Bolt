@@ -12,6 +12,7 @@ import {
   signOutTelegram,
   startTelegramPopupSignIn,
   TelegramAuthError,
+  updateTelegramAccountAvatar,
   updateTelegramAccountProfile,
   type PendingTelegramRegistration,
   type TelegramUser,
@@ -26,6 +27,7 @@ import {
   hasActiveOnboardingSession,
   permanentlyDeleteLocalAccount,
   saveLocalSession,
+  updateLocalUserAvatarAndSession,
   updateLocalUserProfileAndSession,
   type BunaBoltSessionRecord,
 } from './services/userStore';
@@ -122,7 +124,11 @@ import {
 import { LanguageProvider, useLanguage } from './components/LanguageContext';
 import { LoadingScreen } from './components/LoadingScreen';
 import { StudioIntro } from './components/StudioIntro';
-import type { PauseExitConfirmAction, ProfileUpdatePayload } from './components/Modals';
+import type {
+  AvatarUpdatePayload,
+  PauseExitConfirmAction,
+  ProfileUpdatePayload,
+} from './components/Modals';
 import { TelegramOnlyGate } from './components/TelegramOnlyGate';
 import { TitleOverlay } from './components/TitleOverlay';
 
@@ -2037,6 +2043,95 @@ function BunaBoltApp() {
     [activeSession, reconcileAndRefreshLeaderboard],
   );
 
+  const handleSaveAvatar = useCallback(
+    async (updates: AvatarUpdatePayload) => {
+      audioManager.playMenuClick();
+      const targetTelegramId =
+        activeSession?.telegramId || telegramUserRef.current?.telegramId || '';
+      if (!targetTelegramId) {
+        throw new Error('No active account session found.');
+      }
+
+      const incomingAvatar = resolveInGameAvatar({
+        profileImageMode: updates.profileImageMode,
+        avatarId: updates.avatarId,
+        customAvatarUrl: updates.customAvatarUrl,
+        photoUrl: updates.photoUrl,
+      });
+      const avatarUpdatedAt = sanitizeAvatarUpdatedAt(updates.avatarUpdatedAt) ?? Date.now();
+      const serverResult = await updateTelegramAccountAvatar({
+        profileImageMode: incomingAvatar.profileImageMode,
+        avatarId: incomingAvatar.avatarId,
+        customAvatarUrl: incomingAvatar.customAvatarUrl,
+        avatarUpdatedAt,
+        photoUrl: incomingAvatar.displayUrl,
+      });
+
+      const resolvedAvatar = serverResult
+        ? resolveInGameAvatar({
+            profileImageMode: serverResult.avatar.profileImageMode,
+            avatarId: serverResult.avatar.avatarId,
+            customAvatarUrl: serverResult.avatar.customAvatarUrl,
+            photoUrl: serverResult.avatar.photoUrl,
+          })
+        : incomingAvatar;
+      const resolvedAvatarUpdatedAt =
+        sanitizeAvatarUpdatedAt(serverResult?.avatar.avatarUpdatedAt) ?? avatarUpdatedAt;
+
+      const { session: nextSession, account } = updateLocalUserAvatarAndSession({
+        telegramId: targetTelegramId,
+        uid: activeSession?.uid || telegramUserRef.current?.uid,
+        displayNameFallback:
+          telegramUserRef.current?.displayName || profileRef.current.displayName,
+        profileImageMode: resolvedAvatar.profileImageMode,
+        avatarId: resolvedAvatar.avatarId,
+        customAvatarUrl: resolvedAvatar.customAvatarUrl,
+        avatarUpdatedAt: resolvedAvatarUpdatedAt,
+        photoUrl: resolvedAvatar.displayUrl,
+      });
+
+      setActiveSession(nextSession);
+
+      const nextTelegramUser: TelegramUser = serverResult?.user ?? {
+        uid: nextSession.uid,
+        telegramId: nextSession.telegramId,
+        displayName:
+          account?.displayName ||
+          nextSession.displayName ||
+          telegramUserRef.current?.displayName ||
+          profileRef.current.displayName,
+        username: account?.username ?? nextSession.username ?? null,
+        profileImageMode: resolvedAvatar.profileImageMode,
+        avatarId: resolvedAvatar.avatarId,
+        customAvatarUrl: resolvedAvatar.customAvatarUrl,
+        avatarUpdatedAt: resolvedAvatarUpdatedAt,
+        photoUrl: resolvedAvatar.displayUrl,
+        ...(nextSession.phoneNumber ? { phoneNumber: nextSession.phoneNumber } : {}),
+        ...(nextSession.country ? { country: nextSession.country } : {}),
+        ...(nextSession.language ? { language: nextSession.language } : {}),
+      };
+      setTelegramUser(nextTelegramUser);
+
+      const nextEntries = leaderboardEntriesRef.current.map((entry) =>
+        entry.userId === nextTelegramUser.uid
+          ? {
+              ...entry,
+              profileImageMode: resolvedAvatar.profileImageMode,
+              avatarId: resolvedAvatar.avatarId,
+              customAvatarUrl: resolvedAvatar.customAvatarUrl,
+              avatarUpdatedAt: resolvedAvatarUpdatedAt,
+              photoUrl: resolvedAvatar.displayUrl,
+            }
+          : entry,
+      );
+      setLeaderboardEntries(nextEntries);
+      leaderboardEntriesRef.current = nextEntries;
+      saveCachedLeaderboard(nextEntries);
+      void reconcileAndRefreshLeaderboard(nextTelegramUser.uid);
+    },
+    [activeSession, reconcileAndRefreshLeaderboard],
+  );
+
   const handleDeleteAccount = useCallback(async () => {
     audioManager.playMenuClick();
     if (isInsideTelegramMiniApp()) {
@@ -2890,6 +2985,7 @@ function BunaBoltApp() {
             session={activeSession}
             telegramUser={telegramUser}
             onSaveProfile={handleSaveProfile}
+            onSaveAvatar={handleSaveAvatar}
             onDeleteAccount={handleDeleteAccount}
             onClose={() => setOpenModal(null)}
           />

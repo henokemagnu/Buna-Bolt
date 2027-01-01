@@ -41,17 +41,21 @@ import {
   CredentialImmutableError,
   deleteServerAccountCompletely,
   findServerUserByPhoneNumber,
+  findServerUserByTelegramId,
+  getServerAvatarOverride,
   hashPasswordScrypt,
   listServerLeaderboard,
   resetServerProfileAndScore,
   saveServerProfile,
   submitServerLeaderboardRun,
   updateServerUserAccount,
+  updateServerUserAvatar,
 } from './store.ts';
 import {
   buildReconciledLeaderboardSnapshot,
   reconcileCloudAndLocalProfiles,
 } from '../src/services/progression.ts';
+import { updateLocalUserAvatarAndSession } from '../src/services/userStore.ts';
 
 test('strict 18-value ceremony avatarId allowlist blocks external URLs, SVG/script injection, and allows safe WebP crops', () => {
   assert.equal(CEREMONY_AVATAR_IDS.length, 18);
@@ -540,4 +544,116 @@ test('server custom WebP avatar persistence, monotonic cross-device sync, reset 
     deleteServerAccountCompletely(tgId, uid);
   }
 });
+
+test('updateServerUserAvatar & updateLocalUserAvatarAndSession save cropped avatars without username or credential checks', async () => {
+  const tgId = '9988776611';
+  const uid = `tg_${tgId}`;
+  const customWebp = 'data:image/webp;base64,UklGRh4AAABXRUJQVlA4TBEAAAAvAAAAAAfQ//73v/+BiOh/AAA=';
+  const now = 1_780_000_000_000;
+
+  try {
+    // 1. Even if store.users[tgId] does not exist yet on disk (recovered verified_init_data session),
+    // updateServerUserAvatar MUST succeed without throwing "Username is required and cannot be empty."
+    const orphanAvatarRes = updateServerUserAvatar(
+      {
+        telegramId: tgId,
+        profileImageMode: 'custom',
+        avatarId: null,
+        customAvatarUrl: customWebp,
+        avatarUpdatedAt: now,
+        photoUrl: customWebp,
+      },
+      now,
+    );
+    assert.equal(orphanAvatarRes.account, null);
+    assert.equal(orphanAvatarRes.avatar.profileImageMode, 'custom');
+    assert.equal(orphanAvatarRes.avatar.customAvatarUrl, customWebp);
+    assert.equal(findServerUserByTelegramId(tgId), null); // No shadow account created!
+    assert.equal(getServerAvatarOverride(uid)?.customAvatarUrl, customWebp);
+
+    // 2. Client local avatar-only update succeeds cleanly with zero username/name/age/gender/country checks
+    const memMap = new Map<string, string>();
+    const memStorage = {
+      getItem: (k: string) => memMap.get(k) ?? null,
+      setItem: (k: string, v: string) => {
+        memMap.set(k, v);
+      },
+      removeItem: (k: string) => {
+        memMap.delete(k);
+      },
+    };
+    const localOnly = updateLocalUserAvatarAndSession(
+      {
+        telegramId: tgId,
+        uid,
+        displayNameFallback: 'Recovered Runner',
+        profileImageMode: 'custom',
+        avatarId: null,
+        customAvatarUrl: customWebp,
+        avatarUpdatedAt: now + 100,
+        photoUrl: customWebp,
+      },
+      memStorage,
+      now + 100,
+    );
+    assert.equal(localOnly.account, null);
+    assert.equal(localOnly.session.profileImageMode, 'custom');
+    assert.equal(localOnly.session.customAvatarUrl, customWebp);
+
+    // 3. When registered account exists, updateServerUserAvatar updates ONLY avatar fields and keeps
+    // username, phoneNumber, passwordHash, and displayName strictly immutable
+    const passwordHash = await hashPasswordScrypt('SecurePass!123');
+    const created = createServerUserAccount(
+      {
+        telegramId: tgId,
+        displayName: 'Immutable Runner',
+        username: 'immutable_runner',
+        phoneNumber: '+251911223344',
+        passwordHash,
+        photoUrl: null,
+      },
+      now + 500,
+    );
+    // Pre-existing avatar override carried over cleanly and cleared from avatarOverrides
+    assert.equal(created.customAvatarUrl, customWebp);
+    assert.equal(getServerAvatarOverride(uid), null);
+
+    const newWebp = 'data:image/webp;base64,UklGRh4AAABXRUJQVlA4TBEAAAAvAAAAAAfQ//73v/+BiOh/BBB=';
+    const saved = updateServerUserAvatar(
+      {
+        telegramId: tgId,
+        profileImageMode: 'custom',
+        avatarId: null,
+        customAvatarUrl: newWebp,
+        avatarUpdatedAt: now + 1000,
+        photoUrl: newWebp,
+      },
+      now + 1000,
+    );
+    assert.ok(saved.account);
+    assert.equal(saved.account.username, 'immutable_runner');
+    assert.equal(saved.account.phoneNumber, '+251911223344');
+    assert.equal(saved.account.passwordHash, passwordHash);
+    assert.equal(saved.account.displayName, 'Immutable Runner');
+    assert.equal(saved.account.customAvatarUrl, newWebp);
+    assert.equal(saved.avatar.customAvatarUrl, newWebp);
+  } finally {
+    deleteServerAccountCompletely(tgId, uid);
+  }
+});
+
+test('server mounts dedicated /api/profile/avatar and crop UI decouples from username validation', () => {
+  const serverSource = fs.readFileSync(path.resolve('server.ts'), 'utf8');
+  assert.ok(serverSource.includes("app.post('/api/profile/avatar'"));
+  assert.ok(serverSource.includes("app.put('/api/profile/avatar'"));
+  assert.ok(serverSource.includes('updateServerUserAvatar('));
+
+  const modalsSource = fs.readFileSync(path.resolve('src/components/Modals.tsx'), 'utf8');
+  assert.ok(modalsSource.includes('onSaveAvatar'));
+
+  const cropModalSource = fs.readFileSync(path.resolve('src/components/AvatarCropModal.tsx'), 'utf8');
+  assert.ok(cropModalSource.includes('flex-1 min-h-0 overflow-y-auto'));
+  assert.ok(cropModalSource.includes('setApplyError(null)'));
+});
+
 

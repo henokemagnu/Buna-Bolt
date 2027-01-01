@@ -162,6 +162,7 @@ export function AvatarCropModal({
 
   const handleZoomChange = useCallback(
     (rawZoom: number) => {
+      setApplyError(null);
       const nextZoom = clampCropZoom(rawZoom);
       setZoom(nextZoom);
       if (loaded) {
@@ -184,6 +185,7 @@ export function AvatarCropModal({
   const handleRotate90 = () => {
     if (!loaded || isWorking) return;
     audioManager.playMenuClick();
+    setApplyError(null);
     const nextRot = normalizeQuarterRotation(rotationDeg + 90);
     const rotatedPanX = -panY;
     const rotatedPanY = panX;
@@ -214,6 +216,7 @@ export function AvatarCropModal({
   const handlePointerDown = (e: React.PointerEvent<HTMLDivElement>) => {
     if (!loaded || isWorking) return;
     e.preventDefault();
+    setApplyError(null);
     try {
       e.currentTarget.setPointerCapture(e.pointerId);
     } catch {
@@ -314,10 +317,10 @@ export function AvatarCropModal({
     >
       <div
         onClick={(e) => e.stopPropagation()}
-        className="w-full max-w-[340px] rounded-3xl bg-[#261409] border-2 border-[#f59e0b] p-4 text-[#fff8eb] shadow-[0_24px_60px_rgba(0,0,0,0.85)] space-y-3.5 max-h-[92vh] overflow-y-auto"
+        className="w-full max-w-[340px] rounded-3xl bg-[#261409] border-2 border-[#f59e0b] p-4 text-[#fff8eb] shadow-[0_24px_60px_rgba(0,0,0,0.85)] max-h-[92vh] flex flex-col gap-3"
       >
         {/* Header */}
-        <div className="flex items-center justify-between gap-2">
+        <div className="flex items-center justify-between gap-2 shrink-0">
           <div className="flex items-center gap-2 min-w-0">
             <span className="w-7 h-7 rounded-xl bg-[#381d0e] border border-[#f59e0b]/60 flex items-center justify-center text-[#fbbf24] shrink-0">
               <Upload className="w-4 h-4" />
@@ -384,6 +387,8 @@ export function AvatarCropModal({
           )}
         </div>
 
+        {/* Scrollable cropper body so bottom actions stay unclipped on short viewports */}
+        <div className="flex-1 min-h-0 overflow-y-auto space-y-3 pr-0.5">
         {/* Locked 1:1 Interactive Square Stage */}
         {loadError ? (
           <div
@@ -515,9 +520,10 @@ export function AvatarCropModal({
             {applyError}
           </p>
         )}
+        </div>
 
         {/* Cancel / Apply Crop */}
-        <div className="flex items-center gap-2 pt-0.5">
+        <div className="flex items-center gap-2 pt-0.5 shrink-0">
           <button
             type="button"
             data-testid="avatar-crop-cancel-btn"
