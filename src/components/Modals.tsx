@@ -1323,6 +1323,7 @@ interface LeaderboardModalProps {
   entries: LeaderboardEntry[];
   loading: boolean;
   error: string | null;
+  errorCode?: string | null;
   modalSyncStatus?: LeaderboardModalSyncStatus;
   lastSyncedAtMs?: number | null;
   profile: PlayerProfile;
@@ -1338,6 +1339,7 @@ export function LeaderboardModal({
   entries,
   loading,
   error,
+  errorCode = null,
   modalSyncStatus = 'live',
   profile,
   isSignedIn,
@@ -1351,9 +1353,16 @@ export function LeaderboardModal({
   const topEntries = [...entries]
     .sort(compareLeaderboardEntriesClient)
     .slice(0, LEADERBOARD_TOP_LIMIT);
-  const hasSyncError = Boolean(error) || modalSyncStatus === 'error' || modalSyncStatus === 'offline';
+  const hasSyncError =
+    Boolean(error) ||
+    Boolean(errorCode) ||
+    modalSyncStatus === 'error' ||
+    modalSyncStatus === 'offline';
   const showEmptyState = !loading && !hasSyncError && topEntries.length === 0;
   const showBlockingError = hasSyncError && topEntries.length === 0;
+  const formattedErrorLabel = errorCode
+    ? `${errorCode}${error && !error.includes(errorCode) ? `: ${error}` : ''}`
+    : error || (modalSyncStatus === 'offline' ? t.syncOffline : t.retry);
 
   return (
     <div
@@ -1370,11 +1379,14 @@ export function LeaderboardModal({
         dir={languageMeta.dir}
         className="w-full max-w-lg max-h-[88%] flex flex-col rounded-3xl bg-[#261409] border-2 border-[#16a34a] p-3.5 sm:p-5 shadow-2xl"
       >
-        <div className="flex items-center justify-between gap-2 mb-3">
-          <div className="flex items-center gap-2 min-w-0">
-            <Trophy className="w-6 h-6 text-[#4ade80] shrink-0" />
-            <div className="min-w-0">
-              <h2 className="font-laser uppercase text-xl sm:text-2xl text-[#fef3c7] leading-tight truncate">
+        <div className="flex items-center justify-between gap-3 mb-3">
+          <div className="flex items-center gap-2.5 min-w-0 flex-1">
+            <Trophy className="w-5 h-5 sm:w-6 sm:h-6 text-[#4ade80] shrink-0" />
+            <div className="min-w-0 flex-1">
+              <h2
+                data-testid="leaderboard-title"
+                className="font-laser uppercase text-[clamp(0.92rem,3.4vw,1.4rem)] tracking-wide text-[#fef3c7] leading-tight whitespace-normal sm:whitespace-nowrap"
+              >
                 {t.leaderboardTitle}
               </h2>
               <p className="text-xs text-[#86efac]" data-testid="leaderboard-subtitle">
@@ -1382,13 +1394,13 @@ export function LeaderboardModal({
               </p>
             </div>
           </div>
-          <div className="flex items-center gap-1.5 shrink-0">
+          <div className="flex items-center gap-2 shrink-0">
             {hasSyncError && (
               <button
                 type="button"
                 data-testid="leaderboard-retry-btn"
                 onClick={onRefresh}
-                title={error || t.retry}
+                title={formattedErrorLabel}
                 className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-full bg-[#451a03] hover:bg-[#78350f]/70 border border-[#f97316]/70 text-[11px] font-bold text-[#fed7aa] cursor-pointer"
               >
                 <RefreshCw className="w-3 h-3" />
@@ -1422,17 +1434,41 @@ export function LeaderboardModal({
           </div>
         )}
 
+        {hasSyncError && topEntries.length > 0 && (
+          <div
+            data-testid="leaderboard-inline-error"
+            className="mb-2.5 px-3 py-2 rounded-xl bg-[#451a03]/80 border border-[#f97316]/60 flex items-center justify-between gap-2 text-[11px] text-[#fed7aa]"
+          >
+            <span className="min-w-0 break-words font-mono">{formattedErrorLabel}</span>
+            <button
+              type="button"
+              onClick={onRefresh}
+              className="px-2.5 py-1 rounded-lg bg-[#78350f] hover:bg-[#92400e] text-[#fef3c7] font-bold shrink-0 cursor-pointer"
+            >
+              {t.retry}
+            </button>
+          </div>
+        )}
+
         <div className="overflow-y-auto flex-1 space-y-2 pr-1">
           {showBlockingError ? (
             <div
               data-testid="leaderboard-error-state"
-              className="py-8 text-center text-xs text-[#fca5a5]"
+              className="py-8 px-3 text-center text-xs text-[#fca5a5]"
             >
-              <p className="mb-3">{error || (modalSyncStatus === 'offline' ? t.syncOffline : t.retry)}</p>
+              {errorCode && (
+                <p
+                  data-testid="leaderboard-error-code"
+                  className="mb-1.5 inline-block px-2.5 py-1 rounded-lg bg-[#450a0a] border border-[#f87171]/40 font-mono text-[11px] font-bold text-[#fecaca]"
+                >
+                  {errorCode}
+                </p>
+              )}
+              <p className="mb-3 break-words">{error || (modalSyncStatus === 'offline' ? t.syncOffline : t.retry)}</p>
               <button
                 type="button"
                 onClick={onRefresh}
-                className="px-4 py-2 rounded-xl bg-[#381d0e] text-[#fde68a] font-bold cursor-pointer"
+                className="px-4 py-2 rounded-xl bg-[#381d0e] hover:bg-[#4a2613] border border-[#f97316]/60 text-[#fde68a] font-bold cursor-pointer"
               >
                 {t.retry}
               </button>

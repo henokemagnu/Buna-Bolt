@@ -1475,7 +1475,15 @@ async function fetchPublicFirestoreLeaderboard(): Promise<{
 
   const cfg = readFirestoreConfig();
   if (!cfg.projectId || !cfg.firestoreDatabaseId) {
-    return { entries: [], mirrorDegraded: false };
+    console.warn('[leaderboard:firestore-mirror] Missing Firebase config:', {
+      hasProjectId: Boolean(cfg.projectId),
+      hasDatabaseId: Boolean(cfg.firestoreDatabaseId),
+    });
+    return {
+      entries: [],
+      mirrorDegraded: true,
+      mirrorErrorCode: 'missing-config',
+    };
   }
 
   const endpoint = `https://firestore.googleapis.com/v1/projects/${encodeURIComponent(
@@ -1489,22 +1497,32 @@ async function fetchPublicFirestoreLeaderboard(): Promise<{
       body: JSON.stringify({
         structuredQuery: {
           from: [{ collectionId: 'leaderboard' }],
-          orderBy: [{ field: { fieldPath: 'score' }, direction: 'DESCENDING' }],
-          limit: 25,
+          orderBy: [{ field: { fieldPath: 'bestScore' }, direction: 'DESCENDING' }],
+          limit: LEADERBOARD_TOP_LIMIT,
         },
       }),
     });
     if (!resp.ok) {
-      const errorCode = `FIRESTORE_HTTP_${resp.status}`;
+      const errBody = (await resp.json().catch(() => null)) as
+        | { error?: { status?: string; message?: string } }
+        | Array<{ error?: { status?: string; message?: string } }>
+        | null;
+      const errObj = Array.isArray(errBody) ? errBody[0]?.error : errBody?.error;
+      const rawStatus = typeof errObj?.status === 'string' && errObj.status.trim()
+        ? errObj.status.trim().toLowerCase().replace(/_/g, '-')
+        : `http-${resp.status}`;
       console.warn('[leaderboard:firestore-mirror] Query failed:', {
-        code: errorCode,
-        status: resp.status,
+        projectId: cfg.projectId,
         databaseId: cfg.firestoreDatabaseId,
+        collection: 'leaderboard',
+        code: rawStatus,
+        status: resp.status,
+        message: errObj?.message ?? null,
       });
       return {
         entries: firestoreLeaderboardCache?.entries ?? [],
         mirrorDegraded: true,
-        mirrorErrorCode: errorCode,
+        mirrorErrorCode: rawStatus,
       };
     }
 
@@ -1525,7 +1543,8 @@ async function fetchPublicFirestoreLeaderboard(): Promise<{
       if (!fields) continue;
       const docId = row.document?.name?.split('/').pop() || '';
       const rawUserId = fields['userId']?.stringValue || docId;
-      const rawRunnerName = fields['runnerName']?.stringValue || '';
+      const rawRunnerName =
+        fields['runnerName']?.stringValue || fields['username']?.stringValue || '';
       const numField = (key: string, fallback = 0): number => {
         const f = fields[key];
         if (!f) return fallback;
@@ -1533,8 +1552,8 @@ async function fetchPublicFirestoreLeaderboard(): Promise<{
         const parsedNum = Number(val);
         return Number.isFinite(parsedNum) ? Math.max(0, Math.floor(parsedNum)) : fallback;
       };
-      const score = numField('score', 0);
-      if (!validIdRe.test(rawUserId) || score <= 0 || !rawRunnerName.trim()) {
+      const bestScore = numField('bestScore', 0) || numField('score', 0);
+      if (!validIdRe.test(rawUserId) || bestScore <= 0 || !rawRunnerName.trim()) {
         continue;
       }
       if (
@@ -1555,13 +1574,18 @@ async function fetchPublicFirestoreLeaderboard(): Promise<{
       const mirrorAvatarId = sanitizeAvatarId(
         fields['avatarId']?.stringValue ?? fields['photoUrl']?.stringValue ?? null,
       );
+      const rawCountryCode = fields['countryCode']?.stringValue?.trim().toUpperCase() || null;
+      const rawCountry = fields['country']?.stringValue ?? rawCountryCode;
       parsed.push({
         userId: rawUserId,
         runnerName: rawRunnerName.trim(),
+        username: fields['username']?.stringValue?.trim() || null,
         avatarId: mirrorAvatarId,
         photoUrl: mirrorAvatarId ? getCeremonyAvatarDataUrlById(mirrorAvatarId) : null,
-        country: validateOnboardingCountry(fields['country']?.stringValue ?? null),
-        score,
+        country: validateOnboardingCountry(rawCountry),
+        countryCode: rawCountryCode,
+        score: bestScore,
+        bestScore,
         distance: numField('distance', 0),
         multiplier: Math.max(1, numField('multiplier', 1)),
         sini: numField('sini', 0),
@@ -1572,17 +1596,26 @@ async function fetchPublicFirestoreLeaderboard(): Promise<{
       });
     }
 
+    console.info('[leaderboard:firestore-mirror] Query succeeded:', {
+      projectId: cfg.projectId,
+      databaseId: cfg.firestoreDatabaseId,
+      collection: 'leaderboard',
+      docCount: parsed.length,
+      errorCode: null,
+    });
     firestoreLeaderboardCache = { entries: parsed, fetchedAtMs: Date.now() };
     return { entries: parsed, mirrorDegraded: false };
   } catch (err) {
     const errorCode =
       err instanceof Error && err.name === 'TimeoutError'
-        ? 'FIRESTORE_TIMEOUT'
-        : 'FIRESTORE_NETWORK_ERROR';
+        ? 'deadline-exceeded'
+        : 'unavailable';
     console.warn('[leaderboard:firestore-mirror] Read error:', {
+      projectId: cfg.projectId,
+      databaseId: cfg.firestoreDatabaseId,
+      collection: 'leaderboard',
       code: errorCode,
       message: err instanceof Error ? err.message : String(err),
-      databaseId: cfg.firestoreDatabaseId,
     });
     return {
       entries: firestoreLeaderboardCache?.entries ?? [],

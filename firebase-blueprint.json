@@ -177,6 +177,11 @@
           "minLength": 1,
           "maxLength": 32
         },
+        "username": {
+          "type": ["string", "null"],
+          "description": "Public handle without PII.",
+          "maxLength": 32
+        },
         "avatarId": {
           "type": ["string", "null"],
           "description": "Selected Ethiopian coffee ceremony avatar ID (strict 18-value allowlist).",
@@ -207,9 +212,19 @@
           "description": "Optional public player country display name.",
           "maxLength": 80
         },
+        "countryCode": {
+          "type": ["string", "null"],
+          "description": "Optional ISO 3166-1 alpha-2 country code.",
+          "maxLength": 2,
+          "pattern": "^[A-Z]{2}$"
+        },
+        "bestScore": {
+          "type": "integer",
+          "description": "Highest run score achieved (primary leaderboard sort field)."
+        },
         "score": {
           "type": "integer",
-          "description": "Final score computed as (distance * multiplier) + sini + (rekebots * 3) + powerUpScoreBonus."
+          "description": "Mirrored personal best score or run formula score (distance * multiplier) + sini + (rekebots * 3) + powerUpScoreBonus."
         },
         "distance": {
           "type": "integer",
@@ -245,6 +260,11 @@
           "type": "integer",
           "description": "Deterministic millisecond tie-breaker timestamp."
         },
+        "achievedAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server timestamp when bestScore was achieved."
+        },
         "createdAt": {
           "type": "string",
           "format": "date-time",
@@ -259,15 +279,7 @@
       "required": [
         "userId",
         "runnerName",
-        "score",
-        "distance",
-        "multiplier",
-        "sini",
-        "powerups",
-        "rekebots",
-        "powerUpScoreBonus",
-        "characterId",
-        "createdAt",
+        "bestScore",
         "updatedAt"
       ]
     }

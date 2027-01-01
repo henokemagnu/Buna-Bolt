@@ -270,22 +270,17 @@ service cloud.firestore {
       return data.keys().hasAll([
           'userId',
           'runnerName',
-          'score',
-          'distance',
-          'multiplier',
-          'sini',
-          'powerups',
-          'rekebots',
-          'powerUpScoreBonus',
-          'characterId',
-          'createdAt',
+          'bestScore',
           'updatedAt'
         ])
         && data.keys().hasOnly([
           'userId',
           'runnerName',
+          'username',
           'avatarId',
           'country',
+          'countryCode',
+          'bestScore',
           'score',
           'distance',
           'multiplier',
@@ -295,25 +290,28 @@ service cloud.firestore {
           'powerUpScoreBonus',
           'characterId',
           'updatedAtMs',
+          'achievedAt',
           'createdAt',
           'updatedAt'
         ])
         && data.userId is string && data.userId == entryId && isValidId(data.userId)
         && data.runnerName is string && data.runnerName.size() >= 1 && data.runnerName.size() <= 32
+        && (!('username' in data) || data.username == null || (data.username is string && data.username.size() >= 1 && data.username.size() <= 32))
         && (!('avatarId' in data) || isValidCeremonyAvatarId(data.avatarId))
         && (!('country' in data) || data.country == null || (data.country is string && data.country.size() <= 80))
-        && data.distance is int && data.distance >= 0
-        && data.multiplier is int && data.multiplier >= 1 && data.multiplier <= 100
-        && data.sini is int && data.sini >= 0
-        && data.powerups is int && data.powerups >= 0
-        && data.rekebots is int && data.rekebots >= 0
-        && data.powerUpScoreBonus is int && data.powerUpScoreBonus >= 0
-        && data.score is int && data.score >= 0
-        && data.score == (data.distance * data.multiplier) + data.sini + (data.rekebots * 3) + data.powerUpScoreBonus
-        && data.characterId is string && data.characterId.size() >= 1 && data.characterId.size() <= 20
-        && data.characterId in ['abebe', 'selam', 'dawit']
+        && (!('countryCode' in data) || data.countryCode == null || (data.countryCode is string && data.countryCode.size() == 2 && data.countryCode.matches('^[A-Z]{2}$')))
+        && data.bestScore is int && data.bestScore >= 0
+        && (!('score' in data) || (data.score is int && data.score >= 0 && data.score == data.bestScore))
+        && isValidOptionalInt(data, 'distance')
+        && (!('multiplier' in data) || (data.multiplier is int && data.multiplier >= 1 && data.multiplier <= 100))
+        && isValidOptionalInt(data, 'sini')
+        && isValidOptionalInt(data, 'powerups')
+        && isValidOptionalInt(data, 'rekebots')
+        && isValidOptionalInt(data, 'powerUpScoreBonus')
+        && (!('characterId' in data) || (data.characterId is string && data.characterId.size() >= 1 && data.characterId.size() <= 20 && data.characterId in ['abebe', 'selam', 'dawit']))
         && isValidOptionalInt(data, 'updatedAtMs')
-        && data.createdAt is timestamp
+        && (!('achievedAt' in data) || data.achievedAt is timestamp)
+        && (!('createdAt' in data) || data.createdAt is timestamp)
         && data.updatedAt is timestamp;
     }
 
@@ -372,21 +370,25 @@ service cloud.firestore {
         && isValidId(entryId)
         && isOwner(entryId)
         && isValidLeaderboardEntry(incoming(), entryId)
-        && incoming().createdAt == request.time
-        && incoming().updatedAt == request.time;
+        && incoming().updatedAt == request.time
+        && (!('achievedAt' in incoming()) || incoming().achievedAt == request.time)
+        && (!('createdAt' in incoming()) || incoming().createdAt == request.time);
 
       allow update: if isVerifiedUser()
         && isValidId(entryId)
         && isOwner(entryId)
         && isValidLeaderboardEntry(incoming(), entryId)
         && incoming().userId == existing().userId
-        && incoming().createdAt == existing().createdAt
+        && (!('createdAt' in existing()) || incoming().createdAt == existing().createdAt)
         && incoming().updatedAt == request.time
-        && incoming().score >= existing().score
+        && incoming().bestScore >= existing().bestScore
         && incoming().diff(existing()).affectedKeys().hasOnly([
           'runnerName',
+          'username',
           'avatarId',
           'country',
+          'countryCode',
+          'bestScore',
           'score',
           'distance',
           'multiplier',
@@ -396,6 +398,7 @@ service cloud.firestore {
           'powerUpScoreBonus',
           'characterId',
           'updatedAtMs',
+          'achievedAt',
           'updatedAt'
         ]);
 

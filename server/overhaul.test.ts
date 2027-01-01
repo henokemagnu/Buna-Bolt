@@ -185,6 +185,20 @@ test('leaderboard tie-breaking is deterministic and UI has zero syncing badges o
   assert.ok(!lbSlice.includes('t.loadingRankings'), 'LeaderboardModal must not render loading text');
   assert.ok(!lbSlice.includes('t.syncLive'), 'LeaderboardModal must not render Live badge');
   assert.ok(lbSlice.includes('data-testid="leaderboard-retry-btn"'), 'LeaderboardModal must render Retry only on error');
+  assert.ok(lbSlice.includes('data-testid="leaderboard-title"'), 'LeaderboardModal title must have stable testid');
+  const titleTagStart = lbSlice.indexOf('data-testid="leaderboard-title"');
+  const titleTagSlice = lbSlice.slice(titleTagStart, lbSlice.indexOf('>', titleTagStart) + 1);
+  assert.ok(!titleTagSlice.includes('truncate'), 'LeaderboardModal title must not truncate with ellipsis');
+  assert.ok(titleTagSlice.includes('clamp('), 'LeaderboardModal title must use responsive clamp font sizing');
+  assert.ok(lbSlice.includes('data-testid="leaderboard-error-code"'), 'LeaderboardModal must surface exact error code');
+  assert.ok(lbSlice.includes('data-testid="leaderboard-inline-error"'), 'LeaderboardModal must show non-blocking inline error when rows exist');
+
+  const fsLbSrc = fs.readFileSync('src/services/firestoreLeaderboard.ts', 'utf8');
+  assert.ok(fsLbSrc.includes("export const LEADERBOARD_COLLECTION = 'leaderboard'"), 'Must use single leaderboard collection');
+  assert.ok(fsLbSrc.includes("orderBy('bestScore', 'desc')"), 'Must order by bestScore desc');
+  assert.ok(fsLbSrc.includes('limit(LEADERBOARD_QUERY_LIMIT)'), 'Must limit query to top 10');
+  assert.ok(fsLbSrc.includes('{ merge: true }'), 'Must upsert with merge: true');
+  assert.ok(!/catch\s*\([^)]*\)\s*\{\s*return\s*\[\]/.test(fsLbSrc), 'Must never swallow Firestore errors by returning []');
 
   const titleSrc = fs.readFileSync('src/components/TitleOverlay.tsx', 'utf8');
   assert.ok(!titleSrc.includes('Syncing...'), 'TitleOverlay must not render Syncing pill');

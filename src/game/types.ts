@@ -263,10 +263,13 @@ export interface PlayerProfile {
 export interface LeaderboardEntry {
   userId: string;
   runnerName: string;
+  username?: string | null;
   avatarId?: string | null;
   photoUrl?: string | null;
   country?: string | null;
+  countryCode?: string | null;
   score: number;
+  bestScore?: number;
   distance: number;
   multiplier: number;
   sini: number;
@@ -274,6 +277,7 @@ export interface LeaderboardEntry {
   rekebots: number;
   characterId: RunnerId;
   updatedAtMs?: number;
+  achievedAtMs?: number;
 }
 
 export interface WardrobeHeadProjection {
