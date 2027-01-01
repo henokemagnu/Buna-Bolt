@@ -437,6 +437,7 @@ function isValidProductionLeaderboardEntry(entry: unknown): entry is Leaderboard
 
 export interface LeaderboardSyncMeta {
   source: 'server';
+  seq?: number;
   authoritativeCount: number;
   mirrorDegraded: boolean;
   mirrorErrorCode?: string;
@@ -462,21 +463,29 @@ export class LeaderboardRequestError extends Error {
   }
 }
 
+function getClientEntryTieBreakMs(entry: LeaderboardEntry): number {
+  const achieved = entry.achievedAtMs;
+  if (typeof achieved === 'number' && Number.isFinite(achieved) && achieved > 0) {
+    return achieved;
+  }
+  const updated = entry.updatedAtMs;
+  if (typeof updated === 'number' && Number.isFinite(updated) && updated > 0) {
+    return updated;
+  }
+  return Number.MAX_SAFE_INTEGER;
+}
+
 export function compareLeaderboardEntriesClient(
   a: LeaderboardEntry,
   b: LeaderboardEntry,
 ): number {
-  if (b.score !== a.score) {
-    return b.score - a.score;
+  const aScore = Math.max(0, Math.floor(a.bestScore ?? a.score ?? 0));
+  const bScore = Math.max(0, Math.floor(b.bestScore ?? b.score ?? 0));
+  if (bScore !== aScore) {
+    return bScore - aScore;
   }
-  const aTs =
-    typeof a.updatedAtMs === 'number' && Number.isFinite(a.updatedAtMs) && a.updatedAtMs > 0
-      ? a.updatedAtMs
-      : Number.MAX_SAFE_INTEGER;
-  const bTs =
-    typeof b.updatedAtMs === 'number' && Number.isFinite(b.updatedAtMs) && b.updatedAtMs > 0
-      ? b.updatedAtMs
-      : Number.MAX_SAFE_INTEGER;
+  const aTs = getClientEntryTieBreakMs(a);
+  const bTs = getClientEntryTieBreakMs(b);
   if (aTs !== bTs) {
     return aTs - bTs;
   }
@@ -487,6 +496,67 @@ function sanitizePublicLeaderboardEntries(entries: unknown): LeaderboardEntry[] 
   if (!Array.isArray(entries)) return [];
   return entries
     .filter(isValidProductionLeaderboardEntry)
+    .sort(compareLeaderboardEntriesClient)
+    .slice(0, LEADERBOARD_TOP_LIMIT);
+}
+
+/**
+ * Seeds the initial in-memory/UI leaderboard snapshot using cached server entries plus
+ * the currently signed-in player's real reconciled bestScore (> 0), never fake/seed rows.
+ */
+export function buildReconciledLeaderboardSnapshot(
+  cachedEntries: LeaderboardEntry[],
+  playerProfile: Pick<PlayerProfile, 'uid' | 'displayName' | 'bestScore' | 'bestDistance' | 'selectedRunner' | 'updatedAtMs'> | null | undefined,
+  playerMeta?: {
+    username?: string | null;
+    avatarId?: string | null;
+    photoUrl?: string | null;
+    country?: string | null;
+  } | null,
+  liveBestScoreOverride?: number,
+): LeaderboardEntry[] {
+  const byUser = new Map<string, LeaderboardEntry>();
+  for (const entry of sanitizePublicLeaderboardEntries(cachedEntries)) {
+    byUser.set(entry.userId, entry);
+  }
+  const uid = playerProfile?.uid?.trim() ?? '';
+  const candidateBest = Math.max(
+    0,
+    Math.floor(playerProfile?.bestScore ?? 0),
+    Math.floor(liveBestScoreOverride ?? 0),
+  );
+  if (uid && uid.startsWith('tg_') && candidateBest > 0) {
+    const existing = byUser.get(uid);
+    const existingScore = Math.max(0, Math.floor(existing?.bestScore ?? existing?.score ?? 0));
+    if (!existing || candidateBest > existingScore) {
+      const ts =
+        typeof playerProfile?.updatedAtMs === 'number' &&
+        Number.isFinite(playerProfile.updatedAtMs) &&
+        playerProfile.updatedAtMs > 0
+          ? Math.floor(playerProfile.updatedAtMs)
+          : existing?.achievedAtMs ?? existing?.updatedAtMs ?? Date.now();
+      byUser.set(uid, {
+        userId: uid,
+        runnerName: sanitizeDisplayName(playerProfile?.displayName || existing?.runnerName || 'Runner', 32),
+        username: playerMeta?.username ?? existing?.username ?? null,
+        avatarId: playerMeta?.avatarId ?? existing?.avatarId ?? null,
+        photoUrl: playerMeta?.photoUrl ?? existing?.photoUrl ?? null,
+        country: playerMeta?.country ?? existing?.country ?? null,
+        countryCode: existing?.countryCode ?? null,
+        score: candidateBest,
+        bestScore: candidateBest,
+        distance: Math.max(existing?.distance ?? 0, Math.floor(playerProfile?.bestDistance ?? 0)),
+        multiplier: existing?.multiplier ?? 1,
+        sini: existing?.sini ?? 0,
+        powerups: existing?.powerups ?? 0,
+        rekebots: existing?.rekebots ?? 0,
+        characterId: playerProfile?.selectedRunner ?? existing?.characterId ?? 'abebe',
+        updatedAtMs: ts,
+        achievedAtMs: ts,
+      });
+    }
+  }
+  return Array.from(byUser.values())
     .sort(compareLeaderboardEntriesClient)
     .slice(0, LEADERBOARD_TOP_LIMIT);
 }
@@ -1058,6 +1128,7 @@ export async function fetchGlobalLeaderboard(): Promise<LeaderboardEntry[]> {
 export async function syncBestScoreToLeaderboard(
   uid?: string,
   candidate?: LeaderboardBestReconcileCandidate,
+  options?: { keepalive?: boolean },
 ): Promise<{
   synced: boolean;
   profileBestScore?: number;
@@ -1104,6 +1175,7 @@ export async function syncBestScoreToLeaderboard(
       method: 'POST',
       credentials: 'include',
       cache: 'no-store',
+      ...(options?.keepalive ? { keepalive: true } : {}),
       headers: {
         'Content-Type': 'application/json',
         'X-Requested-With': 'BunaBolt',

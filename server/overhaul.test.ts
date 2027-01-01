@@ -24,6 +24,7 @@ import {
   sanitizeAvatarPhotoUrl,
 } from '../src/services/profileHelpers.ts';
 import {
+  compareLeaderboardEntries,
   createServerDefaultProfile,
   createServerUserAccount,
   CredentialImmutableError,
@@ -36,7 +37,10 @@ import {
   submitServerLeaderboardRun,
   updateServerUserAccount,
 } from './store.ts';
-import { reconcileCloudAndLocalProfiles } from '../src/services/progression.ts';
+import {
+  buildReconciledLeaderboardSnapshot,
+  reconcileCloudAndLocalProfiles,
+} from '../src/services/progression.ts';
 
 test('strict 18-value ceremony avatarId allowlist blocks external URLs, uploads, and unknown IDs', () => {
   assert.equal(CEREMONY_AVATAR_IDS.length, 18);
@@ -224,4 +228,81 @@ test('leaderboard tie-breaking is deterministic and UI has zero syncing badges o
   const onboardingSrc = fs.readFileSync('src/components/OnboardingAuthModal.tsx', 'utf8');
   assert.ok(!onboardingSrc.includes('type="file"'), 'OnboardingAuthModal must not allow file uploads');
   assert.ok(onboardingSrc.includes('t.me/spursfanforever (Heni Martin)'), 'Forgot password view must point to Support');
+});
+
+test('leaderboard achievedAtMs tie-breaking, snapshot seeding, SSE stream, and client sync guards', () => {
+  // Tie-break prefers achievedAtMs ASC over updatedAtMs, then userId ASC
+  const entryLateAchievedEarlyUpdate = {
+    userId: 'tg_100',
+    runnerName: 'LateAchieved',
+    score: 5000,
+    bestScore: 5000,
+    distance: 500,
+    multiplier: 1,
+    sini: 0,
+    powerups: 0,
+    rekebots: 0,
+    characterId: 'abebe' as const,
+    updatedAtMs: 1000,
+    achievedAtMs: 2000,
+  };
+  const entryEarlyAchievedLateUpdate = {
+    userId: 'tg_200',
+    runnerName: 'EarlyAchieved',
+    score: 5000,
+    bestScore: 5000,
+    distance: 500,
+    multiplier: 1,
+    sini: 0,
+    powerups: 0,
+    rekebots: 0,
+    characterId: 'selam' as const,
+    updatedAtMs: 9000,
+    achievedAtMs: 1500,
+  };
+  assert.ok(compareLeaderboardEntries(entryEarlyAchievedLateUpdate, entryLateAchievedEarlyUpdate) < 0);
+
+  const entrySameAchievedA = { ...entryEarlyAchievedLateUpdate, userId: 'tg_alpha' };
+  const entrySameAchievedB = { ...entryEarlyAchievedLateUpdate, userId: 'tg_beta' };
+  assert.ok(compareLeaderboardEntries(entrySameAchievedA, entrySameAchievedB) < 0);
+
+  // buildReconciledLeaderboardSnapshot seeds real signed-in bestScore > 0 and never inserts fake/zero rows
+  const zeroProfile = createServerDefaultProfile('tg_555', 'Zero Runner');
+  zeroProfile.bestScore = 0;
+  const emptySeeded = buildReconciledLeaderboardSnapshot([], zeroProfile);
+  assert.equal(emptySeeded.length, 0);
+
+  const guestProfile = createServerDefaultProfile('guest_local', 'Guest');
+  guestProfile.bestScore = 9999;
+  assert.equal(buildReconciledLeaderboardSnapshot([], guestProfile).length, 0);
+
+  const activeProfile = createServerDefaultProfile('tg_555', 'Real Runner');
+  activeProfile.bestScore = 3200;
+  activeProfile.bestDistance = 410;
+  const seeded = buildReconciledLeaderboardSnapshot([], activeProfile, {
+    username: 'real_runner',
+    avatarId: 'jebena_pour',
+  });
+  assert.equal(seeded.length, 1);
+  assert.equal(seeded[0].userId, 'tg_555');
+  assert.equal(seeded[0].score, 3200);
+  assert.equal(seeded[0].avatarId, 'jebena_pour');
+
+  const boosted = buildReconciledLeaderboardSnapshot(seeded, activeProfile, { avatarId: 'jebena_pour' }, 4100);
+  assert.equal(boosted.length, 1);
+  assert.equal(boosted[0].score, 4100);
+
+  // Server SSE route + monotonic seq contract
+  const serverSrc = fs.readFileSync('server.ts', 'utf8');
+  assert.ok(serverSrc.includes("app.get('/api/leaderboard/stream'"), 'server.ts must expose SSE stream route');
+  assert.ok(serverSrc.includes('let leaderboardSeq'), 'server.ts must track monotonic leaderboardSeq');
+  assert.ok(serverSrc.includes('seq: leaderboardSeq'), 'server.ts must include seq in syncMeta');
+
+  // Client sync guards: diagnostic log, keepalive unload flush, 1500ms live throttle, monotonic seq guard
+  const appSrc = fs.readFileSync('src/App.tsx', 'utf8');
+  assert.ok(appSrc.includes('[leaderboard:diag]'), 'App.tsx must log [leaderboard:diag]');
+  assert.ok(appSrc.includes('keepalive: true'), 'App.tsx must flush live best with keepalive: true');
+  assert.ok(appSrc.includes('< 1500'), 'App.tsx must throttle live run pushes to 1500ms');
+  assert.ok(appSrc.includes('leaderboardSeqRef'), 'App.tsx must guard out-of-order responses with leaderboardSeqRef');
+  assert.ok(appSrc.includes('/api/leaderboard/stream'), 'App.tsx must subscribe to /api/leaderboard/stream');
 });

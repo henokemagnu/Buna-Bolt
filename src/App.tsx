@@ -77,6 +77,7 @@ import {
 } from './game/types';
 import {
   applyRunToProfile,
+  buildReconciledLeaderboardSnapshot,
   clearAllLocalProgressAndCaches,
   clearSubmittedRunIdsCache,
   deductBankedRekebots,
@@ -270,10 +271,16 @@ function BunaBoltApp() {
   const missionGapTimerRef = useRef<number | null>(null);
   const [activeMilestoneToast, setActiveMilestoneToast] = useState<MilestoneToastItem | null>(null);
   const [leaderboardEntries, setLeaderboardEntries] = useState<LeaderboardEntry[]>(() =>
-    loadCachedLeaderboard(),
+    buildReconciledLeaderboardSnapshot(loadCachedLeaderboard(), profile, activeSession),
   );
   const leaderboardEntriesRef = useRef(leaderboardEntries);
   leaderboardEntriesRef.current = leaderboardEntries;
+  const leaderboardSeqRef = useRef<number>(0);
+  const leaderboardLastSyncStatusRef = useRef<'idle' | 'ok' | 'offline' | 'error'>('idle');
+  const liveRunBestRef = useRef<number>(0);
+  const lastPushedLiveBestRef = useRef<number>(0);
+  const lastMilestonePushAtRef = useRef<number>(0);
+  const liveBestPushRef = useRef<((stats: RunStats) => void) | null>(null);
   const [leaderboardLoading, setLeaderboardLoading] = useState(false);
   const [leaderboardError, setLeaderboardError] = useState<string | null>(null);
   const [leaderboardErrorCode, setLeaderboardErrorCode] = useState<string | null>(null);
@@ -394,42 +401,126 @@ function BunaBoltApp() {
 
   const leaderboardSyncInFlightRef = useRef(false);
 
-  const refreshLeaderboard = useCallback(async () => {
-    if (typeof navigator !== 'undefined' && navigator.onLine === false) {
-      setLeaderboardModalSyncStatus('offline');
-      setLeaderboardErrorCode('OFFLINE');
-      setLeaderboardError('Network offline — unable to reach leaderboard server.');
-      setLeaderboardLoading(false);
-      return;
-    }
+  const logLeaderboardDiag = useCallback(
+    (
+      phase: 'boot' | 'open' | 'sse' | 'sync' | 'live_push',
+      entries: LeaderboardEntry[],
+      remoteBestOverride?: number | null,
+    ) => {
+      const uid = telegramUserRef.current?.uid ?? activeSessionRef.current?.uid ?? null;
+      const localBestScore = Math.max(
+        profileRef.current?.bestScore ?? 0,
+        liveRunBestRef.current,
+      );
+      const myRow = uid ? entries.find((e) => e.userId === uid) : undefined;
+      const remoteBestScore =
+        typeof remoteBestOverride === 'number'
+          ? remoteBestOverride
+          : myRow
+            ? Math.max(0, Math.floor(myRow.bestScore ?? myRow.score ?? 0))
+            : 0;
+      console.info('[leaderboard:diag]', {
+        phase,
+        tg_user_id: uid,
+        localBestScore,
+        remoteBestScore,
+        leaderboardRowCount: entries.length,
+        seq: leaderboardSeqRef.current,
+        lastSyncStatus: leaderboardLastSyncStatusRef.current,
+      });
+    },
+    [],
+  );
 
-    setLeaderboardLoading(false);
-    try {
-      const { entries: list, syncMeta } = await fetchGlobalLeaderboardDetailed();
-      setLeaderboardEntries(list);
-      saveCachedLeaderboard(list);
+  const applyIncomingLeaderboard = useCallback(
+    (
+      entries: LeaderboardEntry[],
+      syncMeta?: { seq?: number; fetchedAtMs?: number },
+      phase: 'boot' | 'open' | 'sse' | 'sync' | 'live_push' = 'sync',
+    ): boolean => {
+      const incomingSeq =
+        typeof syncMeta?.seq === 'number' && Number.isFinite(syncMeta.seq) && syncMeta.seq > 0
+          ? Math.floor(syncMeta.seq)
+          : 0;
+      if (incomingSeq > 0 && incomingSeq < leaderboardSeqRef.current) {
+        return false;
+      }
+      if (incomingSeq > 0) {
+        leaderboardSeqRef.current = incomingSeq;
+      }
+      const user = telegramUserRef.current;
+      const session = activeSessionRef.current;
+      const reconciled = buildReconciledLeaderboardSnapshot(
+        entries,
+        profileRef.current,
+        {
+          username: user?.username ?? session?.username ?? null,
+          avatarId: sanitizeAvatarId(user?.avatarId ?? session?.avatarId ?? null),
+          photoUrl: sanitizeAvatarOrPresetUrl(user?.avatarId ?? session?.avatarId ?? null),
+          country: user?.country ?? session?.country ?? null,
+        },
+        gameStateRef.current === 'playing' ? liveRunBestRef.current : 0,
+      );
+      setLeaderboardEntries(reconciled);
+      leaderboardEntriesRef.current = reconciled;
+      saveCachedLeaderboard(reconciled);
       setLeaderboardError(null);
       setLeaderboardErrorCode(null);
       setLeaderboardLastSyncedAtMs(syncMeta?.fetchedAtMs ?? Date.now());
       setLeaderboardModalSyncStatus('live');
-    } catch (err) {
-      const code =
-        err && typeof err === 'object' && 'code' in err && typeof (err as { code?: unknown }).code === 'string'
-          ? String((err as { code: string }).code)
-          : 'API_UNREACHABLE';
-      const message = err instanceof Error ? err.message : 'Unable to load leaderboard.';
-      setLeaderboardErrorCode(code);
-      setLeaderboardError(message);
-      setLeaderboardModalSyncStatus('error');
-    } finally {
+      leaderboardLastSyncStatusRef.current = 'ok';
+      if (phase === 'boot' || phase === 'open') {
+        logLeaderboardDiag(phase, reconciled);
+      }
+      return true;
+    },
+    [logLeaderboardDiag],
+  );
+
+  const refreshLeaderboard = useCallback(
+    async (phase: 'boot' | 'open' | 'sync' = 'sync') => {
+      if (typeof navigator !== 'undefined' && navigator.onLine === false) {
+        leaderboardLastSyncStatusRef.current = 'offline';
+        setLeaderboardModalSyncStatus('offline');
+        setLeaderboardErrorCode('OFFLINE');
+        setLeaderboardError('Network offline — unable to reach leaderboard server.');
+        setLeaderboardLoading(false);
+        return;
+      }
+
       setLeaderboardLoading(false);
-    }
-  }, []);
+      try {
+        const { entries: list, syncMeta } = await fetchGlobalLeaderboardDetailed();
+        applyIncomingLeaderboard(list, syncMeta, phase);
+      } catch (err) {
+        const code =
+          err && typeof err === 'object' && 'code' in err && typeof (err as { code?: unknown }).code === 'string'
+            ? String((err as { code: string }).code)
+            : 'API_UNREACHABLE';
+        const message = err instanceof Error ? err.message : 'Unable to load leaderboard.';
+        leaderboardLastSyncStatusRef.current = 'error';
+        setLeaderboardErrorCode(code);
+        setLeaderboardError(message);
+        setLeaderboardModalSyncStatus('error');
+        if (phase === 'boot' || phase === 'open') {
+          logLeaderboardDiag(phase, leaderboardEntriesRef.current);
+        }
+      } finally {
+        setLeaderboardLoading(false);
+      }
+    },
+    [applyIncomingLeaderboard, logLeaderboardDiag],
+  );
 
   const reconcileAndRefreshLeaderboard = useCallback(
-    async (uidOverride?: string) => {
-      if (leaderboardSyncInFlightRef.current) return;
+    async (
+      uidOverride?: string,
+      options?: { phase?: 'boot' | 'open' | 'sync'; keepalive?: boolean; forceLiveBest?: number },
+    ) => {
+      const phase = options?.phase ?? 'sync';
+      if (leaderboardSyncInFlightRef.current && !options?.keepalive) return;
       if (typeof navigator !== 'undefined' && navigator.onLine === false) {
+        leaderboardLastSyncStatusRef.current = 'offline';
         setLeaderboardModalSyncStatus('offline');
         setLeaderboardErrorCode('OFFLINE');
         setLeaderboardError('Network offline — unable to reach leaderboard server.');
@@ -442,24 +533,31 @@ function BunaBoltApp() {
         if (uid && uid.startsWith('tg_')) {
           void flushPendingCloudSync(uid);
           const currentProfile = profileRef.current;
+          const liveBest = Math.max(
+            currentProfile && currentProfile.uid === uid ? currentProfile.bestScore : 0,
+            options?.forceLiveBest ?? 0,
+            gameStateRef.current === 'playing' ? liveRunBestRef.current : 0,
+          );
           const candidate =
             currentProfile && currentProfile.uid === uid
               ? {
-                  bestScore: currentProfile.bestScore,
+                  bestScore: liveBest,
                   bestDistance: currentProfile.bestDistance,
                   updatedAtMs: currentProfile.updatedAtMs,
                   resetAtMs: currentProfile.resetAtMs,
                 }
-              : undefined;
+              : liveBest > 0
+                ? { bestScore: liveBest, updatedAtMs: Date.now() }
+                : undefined;
           try {
-            const syncRes = await syncBestScoreToLeaderboard(uid, candidate);
+            const syncRes = await syncBestScoreToLeaderboard(uid, candidate, {
+              keepalive: options?.keepalive,
+            });
             if (Array.isArray(syncRes.entries)) {
-              setLeaderboardEntries(syncRes.entries);
-              saveCachedLeaderboard(syncRes.entries);
-              setLeaderboardError(null);
-              setLeaderboardErrorCode(null);
-              setLeaderboardLastSyncedAtMs(syncRes.syncMeta?.fetchedAtMs ?? Date.now());
-              setLeaderboardModalSyncStatus('live');
+              if (syncRes.profileBestScore && syncRes.profileBestScore > lastPushedLiveBestRef.current) {
+                lastPushedLiveBestRef.current = syncRes.profileBestScore;
+              }
+              applyIncomingLeaderboard(syncRes.entries, syncRes.syncMeta, phase);
               setLeaderboardLoading(false);
               return;
             }
@@ -470,30 +568,101 @@ function BunaBoltApp() {
             });
           }
         }
-        await refreshLeaderboard();
+        await refreshLeaderboard(phase);
       } finally {
         leaderboardSyncInFlightRef.current = false;
       }
     },
-    [refreshLeaderboard],
+    [applyIncomingLeaderboard, refreshLeaderboard],
   );
 
-  // Keep Global Leaderboard always synced on app open/reopen, online/focus/visibility,
-  // and gently in the background whenever not actively playing.
+  // Coalesced/throttled live high-score push during active gameplay (never microsecond loops)
+  liveBestPushRef.current = (stats: RunStats) => {
+    if (gameStateRef.current !== 'playing') return;
+    const score = Math.max(0, Math.floor(stats.score));
+    const currentBest = profileRef.current?.bestScore ?? 0;
+    const liveBest = Math.max(currentBest, score);
+    if (liveBest <= currentBest || liveBest <= liveRunBestRef.current) return;
+
+    liveRunBestRef.current = liveBest;
+    const uid = telegramUserRef.current?.uid ?? activeSessionRef.current?.uid;
+    if (!uid || !uid.startsWith('tg_')) return;
+
+    // Immediately update in-memory/persisted snapshot so HUD and modal reflect new personal best instantly
+    const optimistic = buildReconciledLeaderboardSnapshot(
+      leaderboardEntriesRef.current,
+      profileRef.current,
+      {
+        username: telegramUserRef.current?.username ?? activeSessionRef.current?.username ?? null,
+        avatarId: sanitizeAvatarId(
+          telegramUserRef.current?.avatarId ?? activeSessionRef.current?.avatarId ?? null,
+        ),
+        photoUrl: sanitizeAvatarOrPresetUrl(
+          telegramUserRef.current?.avatarId ?? activeSessionRef.current?.avatarId ?? null,
+        ),
+        country: telegramUserRef.current?.country ?? activeSessionRef.current?.country ?? null,
+      },
+      liveBest,
+    );
+    setLeaderboardEntries(optimistic);
+    leaderboardEntriesRef.current = optimistic;
+    saveCachedLeaderboard(optimistic);
+
+    // Throttle backend network push to at most once every 1500ms while running
+    const now = Date.now();
+    if (now - lastMilestonePushAtRef.current < 1500) return;
+    if (liveBest <= lastPushedLiveBestRef.current) return;
+    lastMilestonePushAtRef.current = now;
+    lastPushedLiveBestRef.current = liveBest;
+
+    void syncBestScoreToLeaderboard(uid, {
+      bestScore: liveBest,
+      bestDistance: Math.max(profileRef.current.bestDistance, Math.floor(stats.distance)),
+      updatedAtMs: now,
+      resetAtMs: profileRef.current.resetAtMs,
+    })
+      .then((res) => {
+        if (Array.isArray(res.entries)) {
+          applyIncomingLeaderboard(res.entries, res.syncMeta, 'live_push');
+        }
+      })
+      .catch(() => {
+        // Roll back optimistic push watermark so run end / hide / pagehide / modal open guarantees flush.
+        if (lastPushedLiveBestRef.current === liveBest) {
+          lastPushedLiveBestRef.current = currentBest;
+        }
+      });
+  };
+
+  // Startup hydration, lifecycle sync, and keepalive unload flush for live new-best scores
   useEffect(() => {
-    void reconcileAndRefreshLeaderboard();
+    void reconcileAndRefreshLeaderboard(undefined, { phase: 'boot' });
+
+    const flushLiveBestKeepalive = () => {
+      const uid = telegramUserRef.current?.uid ?? activeSessionRef.current?.uid;
+      const liveBest = Math.max(profileRef.current?.bestScore ?? 0, liveRunBestRef.current);
+      if (uid && uid.startsWith('tg_') && liveBest > lastPushedLiveBestRef.current) {
+        lastPushedLiveBestRef.current = liveBest;
+        void reconcileAndRefreshLeaderboard(uid, {
+          phase: 'sync',
+          keepalive: true,
+          forceLiveBest: liveBest,
+        });
+      }
+    };
 
     const onOnline = () => {
-      void reconcileAndRefreshLeaderboard();
+      void reconcileAndRefreshLeaderboard(undefined, { phase: 'sync' });
     };
     const onFocus = () => {
-      void reconcileAndRefreshLeaderboard();
+      void reconcileAndRefreshLeaderboard(undefined, { phase: 'sync' });
     };
     const onVisibilityChange = () => {
       if (document.visibilityState === 'hidden') {
+        flushLiveBestKeepalive();
         void flushPendingCloudSync(telegramUserRef.current?.uid);
       } else if (document.visibilityState === 'visible') {
-        void reconcileAndRefreshLeaderboard();
+        void reconcileAndRefreshLeaderboard(undefined, { phase: 'sync' });
       }
     };
     const onPageHide = () => {
@@ -503,6 +672,7 @@ function BunaBoltApp() {
         setRunUnopenedAgelgels(0);
         setFinalStats(INITIAL_STATS);
       }
+      flushLiveBestKeepalive();
       void flushPendingCloudSync(telegramUserRef.current?.uid);
     };
 
@@ -512,6 +682,7 @@ function BunaBoltApp() {
         runUnopenedAgelgelsRef.current = discardRunUnopenedAgelgels();
         setRunUnopenedAgelgels(0);
       }
+      flushLiveBestKeepalive();
     };
 
     window.addEventListener('online', onOnline);
@@ -528,15 +699,92 @@ function BunaBoltApp() {
     };
   }, [reconcileAndRefreshLeaderboard]);
 
+  // Live SSE leaderboard stream (header-authenticated via fetch ReadableStream; falls back to lightweight polling)
   useEffect(() => {
-    if (gameState === 'playing') return;
-    const intervalMs = openModal === 'leaderboard' ? 10_000 : 15_000;
-    const timer = window.setInterval(() => {
-      if (document.visibilityState !== 'visible') return;
-      void reconcileAndRefreshLeaderboard();
-    }, intervalMs);
-    return () => window.clearInterval(timer);
-  }, [gameState, openModal, reconcileAndRefreshLeaderboard]);
+    if (typeof fetch !== 'function' || typeof AbortController === 'undefined') return;
+    let cancelled = false;
+    let streamActive = false;
+    let controller: AbortController | null = null;
+    let reconnectTimer: number | null = null;
+    let fallbackTimer: number | null = null;
+
+    const connectStream = async () => {
+      if (cancelled || document.visibilityState === 'hidden') return;
+      if (typeof navigator !== 'undefined' && navigator.onLine === false) return;
+      controller = new AbortController();
+      try {
+        const resp = await fetch('/api/leaderboard/stream', {
+          method: 'GET',
+          credentials: 'include',
+          cache: 'no-store',
+          headers: { Accept: 'text/event-stream' },
+          signal: controller.signal,
+        });
+        if (!resp.ok || !resp.body) {
+          throw new Error(`SSE HTTP ${resp.status}`);
+        }
+        streamActive = true;
+        const reader = resp.body.getReader();
+        const decoder = new TextDecoder();
+        let buffer = '';
+        while (!cancelled) {
+          const { value, done } = await reader.read();
+          if (done) break;
+          buffer += decoder.decode(value, { stream: true });
+          const frames = buffer.split('\n\n');
+          buffer = frames.pop() ?? '';
+          for (const frame of frames) {
+            const dataLine = frame
+              .split('\n')
+              .find((line) => line.startsWith('data: '));
+            if (!dataLine) continue;
+            try {
+              const payload = JSON.parse(dataLine.slice(6)) as {
+                ok?: boolean;
+                seq?: number;
+                entries?: LeaderboardEntry[];
+                syncMeta?: { seq?: number; fetchedAtMs?: number };
+              };
+              if (payload.ok && Array.isArray(payload.entries)) {
+                applyIncomingLeaderboard(
+                  payload.entries,
+                  payload.syncMeta ?? (typeof payload.seq === 'number' ? { seq: payload.seq } : undefined),
+                  'sse',
+                );
+              }
+            } catch {
+              // Ignore malformed SSE keepalive/fragment
+            }
+          }
+        }
+      } catch {
+        // Stream disconnected or unsupported; schedule reconnect and let fallback polling keep UI fresh.
+      } finally {
+        streamActive = false;
+        if (!cancelled) {
+          reconnectTimer = window.setTimeout(() => {
+            void connectStream();
+          }, 8000);
+        }
+      }
+    };
+
+    void connectStream();
+
+    // Lightweight fallback poll runs only when SSE is not actively streaming
+    fallbackTimer = window.setInterval(() => {
+      if (cancelled || streamActive || document.visibilityState !== 'visible') return;
+      if (gameStateRef.current === 'playing') return;
+      void refreshLeaderboard('sync');
+    }, openModal === 'leaderboard' ? 10_000 : 15_000);
+
+    return () => {
+      cancelled = true;
+      controller?.abort();
+      if (reconnectTimer !== null) window.clearTimeout(reconnectTimer);
+      if (fallbackTimer !== null) window.clearInterval(fallbackTimer);
+    };
+  }, [applyIncomingLeaderboard, openModal, refreshLeaderboard]);
 
   const persistTelegramSession = useCallback((user: TelegramUser) => {
     const existing = getLocalSession();
@@ -584,7 +832,7 @@ function BunaBoltApp() {
         );
       }
       await flushPendingCloudSync(user.uid);
-      await reconcileAndRefreshLeaderboard(user.uid);
+      await reconcileAndRefreshLeaderboard(user.uid, { phase: 'boot' });
     } catch (err) {
       console.error('Failed to sync Telegram profile:', err);
     }
@@ -895,6 +1143,7 @@ function BunaBoltApp() {
       bonusAgelgels,
     } = applyRunToProfile(profileRef.current, endedStats, lockedSetNumber);
     const savedLocal = saveLocalProfile(updatedProfile);
+    liveRunBestRef.current = 0;
     setProfile(savedLocal);
     setNewlyCompletedMissions(completedNow);
     setLastSetBonusRekebots(bonusRekebots);
@@ -923,11 +1172,14 @@ function BunaBoltApp() {
       if (cloudSyncedProfile) {
         setProfile(cloudSyncedProfile);
       }
+      if ((scoreRes.submitted || scoreRes.duplicate) && !scoreRes.queued) {
+        lastPushedLiveBestRef.current = Math.max(
+          lastPushedLiveBestRef.current,
+          savedLocal.bestScore,
+        );
+      }
       if (Array.isArray(scoreRes.entries)) {
-        setLeaderboardEntries(scoreRes.entries);
-        setLeaderboardError(null);
-        setLeaderboardLastSyncedAtMs(scoreRes.syncMeta?.fetchedAtMs ?? Date.now());
-        setLeaderboardModalSyncStatus('live');
+        applyIncomingLeaderboard(scoreRes.entries, scoreRes.syncMeta, 'sync');
         const lowestTop = scoreRes.entries.length >= 10
           ? scoreRes.entries[scoreRes.entries.length - 1]?.score ?? 0
           : 0;
@@ -956,7 +1208,7 @@ function BunaBoltApp() {
       console.error('Cloud sync failed:', err);
       setLeaderboardSyncStatus(isNewBest ? 'queued' : 'idle');
     }
-  }, [clearMilestoneToastState, clearMissionToastState, reconcileAndRefreshLeaderboard]);
+  }, [applyIncomingLeaderboard, clearMilestoneToastState, clearMissionToastState, reconcileAndRefreshLeaderboard]);
 
   // Mount Three.js WebGL world once
   useEffect(() => {
@@ -975,6 +1227,7 @@ function BunaBoltApp() {
         onHudUpdate: (stats) => {
           setRunStats(stats);
           checkLiveMissionCompletions(stats);
+          liveBestPushRef.current?.(stats);
         },
         onSiniArrived: () => {
           setSiniPunchSeq((n) => n + 1);
@@ -1524,6 +1777,10 @@ function BunaBoltApp() {
     setFinalStats(INITIAL_STATS);
     setActiveSession(null);
     setProfile(freshProfile);
+    liveRunBestRef.current = 0;
+    lastPushedLiveBestRef.current = 0;
+    lastMilestonePushAtRef.current = 0;
+    leaderboardEntriesRef.current = [];
     setLeaderboardEntries([]);
     setLeaderboardLastSyncedAtMs(null);
     setLeaderboardModalSyncStatus('syncing');
@@ -1561,6 +1818,10 @@ function BunaBoltApp() {
     setTelegramUser(null);
     setTelegramNotice(null);
     setProfile(freshProfile);
+    liveRunBestRef.current = 0;
+    lastPushedLiveBestRef.current = 0;
+    lastMilestonePushAtRef.current = 0;
+    leaderboardEntriesRef.current = [];
     setLeaderboardEntries([]);
     setLeaderboardLastSyncedAtMs(null);
     setLeaderboardModalSyncStatus('syncing');
@@ -1743,6 +2004,10 @@ function BunaBoltApp() {
     runUnopenedAgelgelsRef.current = discardRunUnopenedAgelgels();
     setRunUnopenedAgelgels(0);
     setFinalStats(INITIAL_STATS);
+    liveRunBestRef.current = 0;
+    lastPushedLiveBestRef.current = 0;
+    lastMilestonePushAtRef.current = 0;
+    leaderboardEntriesRef.current = [];
     setLeaderboardEntries([]);
     setLeaderboardError(null);
     setLeaderboardErrorCode(null);
@@ -1789,11 +2054,15 @@ function BunaBoltApp() {
       if (cloudSyncedProfile) {
         setProfile(cloudSyncedProfile);
       }
+      liveRunBestRef.current = 0;
+      if ((scoreRes.submitted || scoreRes.duplicate) && !scoreRes.queued) {
+        lastPushedLiveBestRef.current = Math.max(
+          lastPushedLiveBestRef.current,
+          saved.bestScore,
+        );
+      }
       if (Array.isArray(scoreRes.entries)) {
-        setLeaderboardEntries(scoreRes.entries);
-        setLeaderboardError(null);
-        setLeaderboardLastSyncedAtMs(scoreRes.syncMeta?.fetchedAtMs ?? Date.now());
-        setLeaderboardModalSyncStatus('live');
+        applyIncomingLeaderboard(scoreRes.entries, scoreRes.syncMeta, 'sync');
         const lowestTop = scoreRes.entries.length >= 10
           ? scoreRes.entries[scoreRes.entries.length - 1]?.score ?? 0
           : 0;
@@ -1820,7 +2089,7 @@ function BunaBoltApp() {
         setLeaderboardSyncStatus('idle');
       }
     },
-    [reconcileAndRefreshLeaderboard],
+    [applyIncomingLeaderboard, reconcileAndRefreshLeaderboard],
   );
 
   const handleSignInAndSubmit = useCallback(async () => {
@@ -1965,6 +2234,10 @@ function BunaBoltApp() {
     setRunUnopenedAgelgels(0);
     setRunStats(INITIAL_STATS);
     setFinalStats(INITIAL_STATS);
+    liveRunBestRef.current = 0;
+    lastPushedLiveBestRef.current = 0;
+    lastMilestonePushAtRef.current = 0;
+    leaderboardEntriesRef.current = [];
     setLeaderboardEntries([]);
     setLeaderboardError(null);
     setLeaderboardLastSyncedAtMs(null);
@@ -2278,8 +2551,25 @@ function BunaBoltApp() {
           }}
           onOpenLeaderboard={() => {
             audioManager.playMenuClick();
+            const seeded = buildReconciledLeaderboardSnapshot(
+              leaderboardEntriesRef.current,
+              profileRef.current,
+              {
+                username: telegramUserRef.current?.username ?? activeSessionRef.current?.username ?? null,
+                avatarId: sanitizeAvatarId(
+                  telegramUserRef.current?.avatarId ?? activeSessionRef.current?.avatarId ?? null,
+                ),
+                photoUrl: sanitizeAvatarOrPresetUrl(
+                  telegramUserRef.current?.avatarId ?? activeSessionRef.current?.avatarId ?? null,
+                ),
+                country: telegramUserRef.current?.country ?? activeSessionRef.current?.country ?? null,
+              },
+            );
+            setLeaderboardEntries(seeded);
+            leaderboardEntriesRef.current = seeded;
+            logLeaderboardDiag('open', seeded);
             setOpenModal('leaderboard');
-            void reconcileAndRefreshLeaderboard();
+            void reconcileAndRefreshLeaderboard(undefined, { phase: 'open' });
           }}
           onOpenInfo={() => {
             audioManager.playMenuClick();

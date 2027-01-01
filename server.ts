@@ -1341,6 +1341,7 @@ function handleDeleteAccount(req: express.Request, res: express.Response): void 
   deleteSessionUser(bearerToken);
   deleteSessionUser(sid);
   deleteSessionUser(auth.sessionToken);
+  broadcastLeaderboardUpdate('account_deleted');
   res.setHeader('Cache-Control', 'no-store, no-cache, must-revalidate');
   res.clearCookie(SESSION_COOKIE_NAME, BASE_COOKIE_OPTIONS);
   res.json({ ok: true });
@@ -1392,7 +1393,7 @@ app.put('/api/profile', requireTelegramMiniApp, async (req, res) => {
   try {
     const nowMs = Date.now();
     const saved = saveServerProfile(user.uid, user.displayName, body, nowMs);
-    const { entries, syncMeta } = getPublicLeaderboardEntriesWithMeta(nowMs);
+    const { entries, syncMeta } = broadcastLeaderboardUpdate('profile_updated', nowMs);
     res.setHeader('Cache-Control', 'no-store, no-cache, must-revalidate');
     res.json({
       profile: saved,
@@ -1430,7 +1431,7 @@ app.post('/api/profile/reset', requireTelegramMiniApp, async (req, res) => {
   try {
     const nowMs = Date.now();
     const fresh = resetServerProfileAndScore(user.uid, user.displayName, nowMs);
-    const { entries, syncMeta } = getPublicLeaderboardEntriesWithMeta(nowMs);
+    const { entries, syncMeta } = broadcastLeaderboardUpdate('progress_reset', nowMs);
     res.setHeader('Cache-Control', 'no-store, no-cache, must-revalidate');
     res.status(200).json({
       ok: true,
@@ -1467,6 +1468,9 @@ function serializePublicLeaderboardEntry(entry: ReturnType<typeof listServerLead
   };
 }
 
+let leaderboardSeq = 0;
+const leaderboardStreamClients = new Set<express.Response>();
+
 function getPublicLeaderboardEntriesWithMeta(nowMs: number = Date.now()) {
   const includeFixtures = allowTestFixturesInLeaderboard();
   const rows = listServerLeaderboard(LEADERBOARD_TOP_LIMIT, nowMs)
@@ -1477,12 +1481,70 @@ function getPublicLeaderboardEntriesWithMeta(nowMs: number = Date.now()) {
     syncMeta: {
       source: 'server' as const,
       storage: 'buna-bolt-server-store' as const,
+      seq: leaderboardSeq,
       authoritativeCount: rows.length,
       mirrorDegraded: false,
       fetchedAtMs: nowMs,
     },
   };
 }
+
+function broadcastLeaderboardUpdate(reason: string, nowMs: number = Date.now()) {
+  leaderboardSeq += 1;
+  const payload = getPublicLeaderboardEntriesWithMeta(nowMs);
+  if (leaderboardStreamClients.size > 0) {
+    const frame = `event: leaderboard\ndata: ${JSON.stringify({
+      ok: true,
+      reason,
+      seq: leaderboardSeq,
+      entries: payload.entries,
+      syncMeta: payload.syncMeta,
+    })}\n\n`;
+    for (const client of leaderboardStreamClients) {
+      try {
+        client.write(frame);
+      } catch {
+        leaderboardStreamClients.delete(client);
+      }
+    }
+  }
+  return payload;
+}
+
+// Live Server-Sent Events stream for real-time Top 10 leaderboard pushes (header-authenticated; no secrets in query strings)
+app.get('/api/leaderboard/stream', requireTelegramMiniApp, (req, res) => {
+  res.setHeader('Content-Type', 'text/event-stream');
+  res.setHeader('Cache-Control', 'no-cache, no-store, must-revalidate');
+  res.setHeader('Connection', 'keep-alive');
+  res.setHeader('X-Accel-Buffering', 'no');
+  res.flushHeaders?.();
+
+  const initial = getPublicLeaderboardEntriesWithMeta(Date.now());
+  res.write(
+    `event: leaderboard\ndata: ${JSON.stringify({
+      ok: true,
+      reason: 'init',
+      seq: leaderboardSeq,
+      entries: initial.entries,
+      syncMeta: initial.syncMeta,
+    })}\n\n`,
+  );
+
+  leaderboardStreamClients.add(res);
+  const heartbeat = setInterval(() => {
+    try {
+      res.write(': ping\n\n');
+    } catch {
+      clearInterval(heartbeat);
+      leaderboardStreamClients.delete(res);
+    }
+  }, 25_000);
+
+  req.on('close', () => {
+    clearInterval(heartbeat);
+    leaderboardStreamClients.delete(res);
+  });
+});
 
 // Unified deterministic cross-device force-sync endpoint (replaces all client Firestore sync)
 app.post('/api/sync', requireTelegramMiniApp, (req, res) => {
@@ -1520,7 +1582,7 @@ app.post('/api/sync', requireTelegramMiniApp, (req, res) => {
       updatedAtMs: body.updatedAtMs ?? savedProfile.updatedAtMs,
       resetAtMs: body.resetAtMs ?? savedProfile.resetAtMs,
     });
-    const { entries, syncMeta } = getPublicLeaderboardEntriesWithMeta(nowMs);
+    const { entries, syncMeta } = broadcastLeaderboardUpdate('sync', nowMs);
     res.setHeader('Cache-Control', 'no-store, no-cache, must-revalidate');
     res.status(200).json({
       ok: true,
@@ -1542,10 +1604,21 @@ app.post('/api/sync', requireTelegramMiniApp, (req, res) => {
   }
 });
 
-app.get('/api/leaderboard', requireTelegramMiniApp, (_req, res) => {
+app.get('/api/leaderboard', requireTelegramMiniApp, (req, res) => {
   res.setHeader('Cache-Control', 'no-store, no-cache, must-revalidate');
   try {
-    const { entries, syncMeta } = getPublicLeaderboardEntriesWithMeta(Date.now());
+    const nowMs = Date.now();
+    // Auto-reconcile the authenticated player's profile best score if qualifying & missing/lagging.
+    const auth = resolveAuthenticatedSession(req, res, { allowVerifiedInitDataSession: true });
+    if (auth.ok) {
+      const syncRes = syncServerProfileBestToLeaderboard(auth.user.uid, auth.user.displayName, nowMs);
+      if (syncRes.synced) {
+        const { entries, syncMeta } = broadcastLeaderboardUpdate('get_reconcile', nowMs);
+        res.status(200).json({ ok: true, entries, syncMeta });
+        return;
+      }
+    }
+    const { entries, syncMeta } = getPublicLeaderboardEntriesWithMeta(nowMs);
     res.status(200).json({ ok: true, entries, syncMeta });
   } catch (err) {
     console.error('[leaderboard:get] Authoritative read failed:', err);
@@ -1588,7 +1661,9 @@ function handleLeaderboardSyncBest(req: express.Request, res: express.Response):
       updatedAtMs: body.updatedAtMs,
       resetAtMs: body.resetAtMs,
     });
-    const { entries, syncMeta } = getPublicLeaderboardEntriesWithMeta(nowMs);
+    const { entries, syncMeta } = syncRes.synced
+      ? broadcastLeaderboardUpdate('sync_best', nowMs)
+      : getPublicLeaderboardEntriesWithMeta(nowMs);
     res.setHeader('Cache-Control', 'no-store, no-cache, must-revalidate');
     res.status(200).json({
       ok: true,
@@ -1662,7 +1737,9 @@ function handleLeaderboardSubmit(req: express.Request, res: express.Response): v
         },
         nowMs,
       );
-      const { entries, syncMeta } = getPublicLeaderboardEntriesWithMeta(nowMs);
+      const { entries, syncMeta } = result.submitted
+        ? broadcastLeaderboardUpdate('run_submitted', nowMs)
+        : getPublicLeaderboardEntriesWithMeta(nowMs);
       res.setHeader('Cache-Control', 'no-store, no-cache, must-revalidate');
       res.status(200).json({ ok: true, ...result, entries, syncMeta });
       return;
@@ -1674,7 +1751,9 @@ function handleLeaderboardSubmit(req: express.Request, res: express.Response): v
       updatedAtMs: body.updatedAtMs,
       resetAtMs: body.resetAtMs,
     });
-    const { entries, syncMeta } = getPublicLeaderboardEntriesWithMeta(nowMs);
+    const { entries, syncMeta } = syncRes.synced
+      ? broadcastLeaderboardUpdate('best_submitted', nowMs)
+      : getPublicLeaderboardEntriesWithMeta(nowMs);
     res.setHeader('Cache-Control', 'no-store, no-cache, must-revalidate');
     res.status(200).json({
       ok: true,

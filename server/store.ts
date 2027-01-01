@@ -1653,6 +1653,7 @@ function applyProfileBestToLeaderboardEntry(
     photoUrl: publicMeta.photoUrl,
     country,
     score: bestScore,
+    bestScore,
     distance,
     multiplier: Math.max(1, existing?.multiplier ?? 1),
     sini: Math.max(0, existing?.sini ?? 0),
@@ -1662,6 +1663,7 @@ function applyProfileBestToLeaderboardEntry(
       ? profile.selectedRunner
       : existing?.characterId ?? 'abebe',
     updatedAtMs: achievementTs,
+    achievedAtMs: achievementTs,
     ...(existing?.lastRunId ? { lastRunId: existing.lastRunId } : {}),
   };
   return true;
@@ -2158,18 +2160,26 @@ export function submitServerLeaderboardRun(
   };
 }
 
-export function compareLeaderboardEntries(a: LeaderboardEntry, b: LeaderboardEntry): number {
-  if (b.score !== a.score) {
-    return b.score - a.score;
+function getEntryTieBreakMs(entry: LeaderboardEntry): number {
+  const achieved = entry.achievedAtMs;
+  if (typeof achieved === 'number' && Number.isFinite(achieved) && achieved > 0) {
+    return achieved;
   }
-  const aTs =
-    typeof a.updatedAtMs === 'number' && Number.isFinite(a.updatedAtMs) && a.updatedAtMs > 0
-      ? a.updatedAtMs
-      : Number.MAX_SAFE_INTEGER;
-  const bTs =
-    typeof b.updatedAtMs === 'number' && Number.isFinite(b.updatedAtMs) && b.updatedAtMs > 0
-      ? b.updatedAtMs
-      : Number.MAX_SAFE_INTEGER;
+  const updated = entry.updatedAtMs;
+  if (typeof updated === 'number' && Number.isFinite(updated) && updated > 0) {
+    return updated;
+  }
+  return Number.MAX_SAFE_INTEGER;
+}
+
+export function compareLeaderboardEntries(a: LeaderboardEntry, b: LeaderboardEntry): number {
+  const aScore = Math.max(0, Math.floor(a.bestScore ?? a.score ?? 0));
+  const bScore = Math.max(0, Math.floor(b.bestScore ?? b.score ?? 0));
+  if (bScore !== aScore) {
+    return bScore - aScore;
+  }
+  const aTs = getEntryTieBreakMs(a);
+  const bTs = getEntryTieBreakMs(b);
   if (aTs !== bTs) {
     return aTs - bTs;
   }
@@ -2177,18 +2187,12 @@ export function compareLeaderboardEntries(a: LeaderboardEntry, b: LeaderboardEnt
 }
 
 function shouldReplaceLeaderboardCandidate(prev: LeaderboardEntry, next: LeaderboardEntry): boolean {
-  if (next.score !== prev.score) {
-    return next.score > prev.score;
+  const nextScore = Math.max(0, Math.floor(next.bestScore ?? next.score ?? 0));
+  const prevScore = Math.max(0, Math.floor(prev.bestScore ?? prev.score ?? 0));
+  if (nextScore !== prevScore) {
+    return nextScore > prevScore;
   }
-  const nextTs =
-    typeof next.updatedAtMs === 'number' && Number.isFinite(next.updatedAtMs) && next.updatedAtMs > 0
-      ? next.updatedAtMs
-      : Number.MAX_SAFE_INTEGER;
-  const prevTs =
-    typeof prev.updatedAtMs === 'number' && Number.isFinite(prev.updatedAtMs) && prev.updatedAtMs > 0
-      ? prev.updatedAtMs
-      : Number.MAX_SAFE_INTEGER;
-  return nextTs < prevTs;
+  return getEntryTieBreakMs(next) < getEntryTieBreakMs(prev);
 }
 
 export function mergeLeaderboardEntries(
