@@ -85,6 +85,7 @@ import {
   deductBankedRekebots,
   discardRunUnopenedAgelgels,
   equipRunnerOutfit,
+  evaluateHighScoreCelebration,
   fetchGlobalLeaderboardDetailed,
   flushPendingCloudSync,
   generateRunId,
@@ -228,6 +229,16 @@ function BunaBoltApp() {
   const [runUnopenedAgelgels, setRunUnopenedAgelgels] = useState(0);
   const runUnopenedAgelgelsRef = useRef(0);
   const gameOverExitLockRef = useRef(false);
+  const runStartingBestScoreRef = useRef(0);
+  const [highScoreCelebrationResult, setHighScoreCelebrationResult] = useState<{
+    isNewHighScore: boolean;
+    previousBestScore: number;
+    highScoreDelta: number;
+  }>({
+    isNewHighScore: false,
+    previousBestScore: 0,
+    highScoreDelta: 0,
+  });
 
   const [profile, setProfile] = useState<PlayerProfile>(() => {
     const session = getLocalSession();
@@ -1175,10 +1186,14 @@ function BunaBoltApp() {
 
   const handleRunEnded = useCallback(async (endedStats: RunStats) => {
     const lockedSetNumber = missionRunTrackRef.current?.lockedSetNumber;
-    const previousBest = profileRef.current.bestScore;
-    const isNewBest = isStrictlyNewPersonalBest(endedStats.score, previousBest);
+    const previousBest = runStartingBestScoreRef.current > 0
+      ? runStartingBestScoreRef.current
+      : profileRef.current.bestScore;
+    const celebration = evaluateHighScoreCelebration(endedStats.score, previousBest);
+    const isNewBest = celebration.isNewHighScore;
     const runId = generateRunId();
 
+    setHighScoreCelebrationResult(celebration);
     clearMissionToastState();
     clearMilestoneToastState();
     gameOverExitLockRef.current = false;
@@ -1245,7 +1260,7 @@ function BunaBoltApp() {
       } else {
         void reconcileAndRefreshLeaderboard(user.uid);
       }
-      if (isNewBest || scoreRes.isNewBest) {
+      if (isNewBest) {
         if (scoreRes.queued) {
           setLeaderboardSyncStatus('queued');
         } else if (profileRes === 'synced' || scoreRes.submitted || scoreRes.duplicate) {
@@ -1357,6 +1372,12 @@ function BunaBoltApp() {
     clearMilestoneToastState();
     initMissionRunTrack(profileRef.current);
     gameOverExitLockRef.current = true;
+    runStartingBestScoreRef.current = profileRef.current.bestScore;
+    setHighScoreCelebrationResult({
+      isNewHighScore: false,
+      previousBestScore: profileRef.current.bestScore,
+      highScoreDelta: 0,
+    });
     runUnopenedAgelgelsRef.current = discardRunUnopenedAgelgels();
     setRunUnopenedAgelgels(0);
     setFinalStats(INITIAL_STATS);
@@ -1390,6 +1411,12 @@ function BunaBoltApp() {
     clearMissionToastState();
     clearMilestoneToastState();
     initMissionRunTrack(profileRef.current);
+    runStartingBestScoreRef.current = profileRef.current.bestScore;
+    setHighScoreCelebrationResult({
+      isNewHighScore: false,
+      previousBestScore: profileRef.current.bestScore,
+      highScoreDelta: 0,
+    });
     runUnopenedAgelgelsRef.current = discardRunUnopenedAgelgels();
     setRunUnopenedAgelgels(0);
     setFinalStats(INITIAL_STATS);
@@ -1523,6 +1550,12 @@ function BunaBoltApp() {
     clearMilestoneToastState();
     initMissionRunTrack(profileRef.current);
     gameOverExitLockRef.current = true;
+    runStartingBestScoreRef.current = profileRef.current.bestScore;
+    setHighScoreCelebrationResult({
+      isNewHighScore: false,
+      previousBestScore: profileRef.current.bestScore,
+      highScoreDelta: 0,
+    });
     runUnopenedAgelgelsRef.current = discardRunUnopenedAgelgels();
     setRunUnopenedAgelgels(0);
     setFinalStats(INITIAL_STATS);
@@ -1543,6 +1576,11 @@ function BunaBoltApp() {
   const handleGameOverRestart = useCallback(() => {
     if (gameStateRef.current !== 'gameover' || gameOverExitLockRef.current) return;
     gameOverExitLockRef.current = true;
+    setHighScoreCelebrationResult({
+      isNewHighScore: false,
+      previousBestScore: profileRef.current.bestScore,
+      highScoreDelta: 0,
+    });
     runUnopenedAgelgelsRef.current = discardRunUnopenedAgelgels();
     setRunUnopenedAgelgels(0);
     setFinalStats(INITIAL_STATS);
@@ -1551,6 +1589,11 @@ function BunaBoltApp() {
 
   const handleGameOverMainMenu = useCallback(() => {
     if (gameStateRef.current !== 'gameover' || gameOverExitLockRef.current) return;
+    setHighScoreCelebrationResult({
+      isNewHighScore: false,
+      previousBestScore: profileRef.current.bestScore,
+      highScoreDelta: 0,
+    });
     handleAbortToMainMenu();
   }, [handleAbortToMainMenu]);
 
@@ -1561,6 +1604,11 @@ function BunaBoltApp() {
     pauseExitLockRef.current = true;
     pauseConfirmActionRef.current = null;
     setPauseConfirmAction(null);
+    setHighScoreCelebrationResult({
+      isNewHighScore: false,
+      previousBestScore: profileRef.current.bestScore,
+      highScoreDelta: 0,
+    });
     if (action === 'restart') {
       setRunStats(INITIAL_STATS);
       handleStart();
@@ -2878,6 +2926,9 @@ function BunaBoltApp() {
             runUnopenedAgelgels={runUnopenedAgelgels}
             isSignedIn={Boolean(telegramUser)}
             leaderboardSyncStatus={leaderboardSyncStatus}
+            isNewHighScore={highScoreCelebrationResult.isNewHighScore}
+            previousBestScore={highScoreCelebrationResult.previousBestScore}
+            highScoreDelta={highScoreCelebrationResult.highScoreDelta}
             onOpenRunAgelgel={handleOpenRunAgelgel}
             onRestart={handleGameOverRestart}
             onMainMenu={handleGameOverMainMenu}

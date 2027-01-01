@@ -7,8 +7,10 @@ import {
   clearAllLocalProgressAndCaches,
   compareLeaderboardEntriesClient,
   createDefaultProfile,
+  evaluateHighScoreCelebration,
   getPendingProfileSync,
   getPerUserCacheKey,
+  isStrictlyNewPersonalBest,
   getPerUserPendingProfileKey,
   getPerUserPendingRunsKey,
   getQueuedPendingRuns,
@@ -507,4 +509,106 @@ test('Client and server leaderboard comparators agree on score DESC, updatedAtMs
   assert.deepEqual(serverOrder, ['tg_903', 'tg_900', 'tg_901', 'tg_902']);
   assert.deepEqual(clientOrder, serverOrder);
 });
+
+test('evaluateHighScoreCelebration strictly gates record-break celebrations and calculates deltas accurately', () => {
+  // Never celebrate when run score is 0
+  assert.deepEqual(evaluateHighScoreCelebration(0, 0), {
+    isNewHighScore: false,
+    highScoreDelta: 0,
+    finalScore: 0,
+    previousBestScore: 0,
+  });
+  assert.deepEqual(evaluateHighScoreCelebration(0, 500), {
+    isNewHighScore: false,
+    highScoreDelta: 0,
+    finalScore: 0,
+    previousBestScore: 500,
+  });
+
+  // Never celebrate when score ties existing record
+  assert.deepEqual(evaluateHighScoreCelebration(500, 500), {
+    isNewHighScore: false,
+    highScoreDelta: 0,
+    finalScore: 500,
+    previousBestScore: 500,
+  });
+
+  // Never celebrate when score is strictly lower than previous record
+  assert.deepEqual(evaluateHighScoreCelebration(499, 500), {
+    isNewHighScore: false,
+    highScoreDelta: 0,
+    finalScore: 499,
+    previousBestScore: 500,
+  });
+
+  // Celebrate when score strictly beats previous record and compute accurate delta
+  assert.deepEqual(evaluateHighScoreCelebration(501, 500), {
+    isNewHighScore: true,
+    highScoreDelta: 1,
+    finalScore: 501,
+    previousBestScore: 500,
+  });
+  assert.deepEqual(evaluateHighScoreCelebration(1200, 500), {
+    isNewHighScore: true,
+    highScoreDelta: 700,
+    finalScore: 1200,
+    previousBestScore: 500,
+  });
+
+  // First run with positive score correctly celebrates and sets delta
+  assert.deepEqual(evaluateHighScoreCelebration(350, 0), {
+    isNewHighScore: true,
+    highScoreDelta: 350,
+    finalScore: 350,
+    previousBestScore: 0,
+  });
+
+  // Guard against NaN or negative numbers
+  assert.deepEqual(evaluateHighScoreCelebration(-50, 100), {
+    isNewHighScore: false,
+    highScoreDelta: 0,
+    finalScore: 0,
+    previousBestScore: 100,
+  });
+  assert.deepEqual(evaluateHighScoreCelebration(Number.NaN, 100), {
+    isNewHighScore: false,
+    highScoreDelta: 0,
+    finalScore: 0,
+    previousBestScore: 100,
+  });
+
+  // isStrictlyNewPersonalBest requires strictly positive score
+  assert.equal(isStrictlyNewPersonalBest(0, 0), false);
+  assert.equal(isStrictlyNewPersonalBest(10, 0), true);
+  assert.equal(isStrictlyNewPersonalBest(10, 10), false);
+  assert.equal(isStrictlyNewPersonalBest(9, 10), false);
+  assert.equal(isStrictlyNewPersonalBest(11, 10), true);
+
+  // Verify Modals.tsx wires HighScoreCelebrationOverlay and strict gating
+  const modalsSrc = fs.readFileSync('src/components/Modals.tsx', 'utf8');
+  assert.ok(modalsSrc.includes('import { HighScoreCelebrationOverlay } from \'./HighScoreCelebrationOverlay\';'));
+  assert.ok(modalsSrc.includes('showCelebrationOverlay && isNewHighScore'));
+  assert.ok(modalsSrc.includes('isNewHighScore && leaderboardSyncStatus === \'saved\''));
+  assert.ok(modalsSrc.includes('isNewHighScore && leaderboardSyncStatus === \'queued\''));
+  assert.ok(modalsSrc.includes('isNewHighScore ? t.newPersonalBest : t.bunaSpilled'));
+
+  // Verify HighScoreCelebrationOverlay component exists and has required elements
+  const overlaySrc = fs.readFileSync('src/components/HighScoreCelebrationOverlay.tsx', 'utf8');
+  assert.ok(overlaySrc.includes('data-testid="high-score-celebration-overlay"'));
+  assert.ok(overlaySrc.includes('data-testid="celebration-high-score"'));
+  assert.ok(overlaySrc.includes('data-testid="celebration-score-delta"'));
+  assert.ok(overlaySrc.includes('data-testid="celebration-sync-status"'));
+  assert.ok(overlaySrc.includes('backdrop-blur-md'));
+  assert.ok(overlaySrc.includes('motion-reduce:transition-none'));
+  assert.ok(overlaySrc.includes('Tap anywhere to continue'));
+
+  // Verify App.tsx captures runStartingBestScore and passes celebration props
+  const appSrc = fs.readFileSync('src/App.tsx', 'utf8');
+  assert.ok(appSrc.includes('evaluateHighScoreCelebration'));
+  assert.ok(appSrc.includes('runStartingBestScoreRef.current = profileRef.current.bestScore;'));
+  assert.ok(appSrc.includes('isNewHighScore={highScoreCelebrationResult.isNewHighScore}'));
+  assert.ok(appSrc.includes('previousBestScore={highScoreCelebrationResult.previousBestScore}'));
+  assert.ok(appSrc.includes('highScoreDelta={highScoreCelebrationResult.highScoreDelta}'));
+});
+
 

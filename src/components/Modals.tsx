@@ -85,6 +85,7 @@ import {
   type WardrobeHeadProjection,
 } from '../game/types';
 import { AvatarCropModal } from './AvatarCropModal';
+import { HighScoreCelebrationOverlay } from './HighScoreCelebrationOverlay';
 import {
   AgelgelSvgIcon,
   MissionSetSvgIcon,
@@ -619,6 +620,9 @@ interface GameOverModalProps {
   runUnopenedAgelgels?: number;
   isSignedIn: boolean;
   leaderboardSyncStatus: 'idle' | 'saving' | 'saved' | 'queued' | 'guest' | 'error';
+  isNewHighScore?: boolean;
+  previousBestScore?: number;
+  highScoreDelta?: number;
   onOpenRunAgelgel?: () => { reward: SurpriseBoxReward; remaining: number } | null;
   onOpenFreeSurpriseBox?: () => SurpriseBoxReward | null;
   onRestart: () => void;
@@ -635,6 +639,9 @@ export function GameOverModal({
   runUnopenedAgelgels,
   isSignedIn,
   leaderboardSyncStatus,
+  isNewHighScore = false,
+  previousBestScore = 0,
+  highScoreDelta = 0,
   onOpenRunAgelgel,
   onOpenFreeSurpriseBox,
   onRestart,
@@ -642,6 +649,7 @@ export function GameOverModal({
   onSignInAndSubmit,
 }: GameOverModalProps) {
   const { t, language, languageMeta } = useLanguage();
+  const [showCelebrationOverlay, setShowCelebrationOverlay] = useState(isNewHighScore);
   const [freeBoxState, setFreeBoxState] = useState<'idle' | 'opening' | 'reward'>('idle');
   const [freeBoxReward, setFreeBoxReward] = useState<SurpriseBoxReward | null>(null);
   const [isExiting, setIsExiting] = useState(false);
@@ -653,11 +661,17 @@ export function GameOverModal({
   );
 
   const freeBoxTimerRef = useRef<number | null>(null);
+
+  useEffect(() => {
+    setShowCelebrationOverlay(isNewHighScore);
+  }, [isNewHighScore]);
+
   useEffect(() => {
     exitLockRef.current = false;
     setIsExiting(false);
     return () => {
       exitLockRef.current = true;
+      setShowCelebrationOverlay(false);
       if (freeBoxTimerRef.current !== null) {
         window.clearTimeout(freeBoxTimerRef.current);
         freeBoxTimerRef.current = null;
@@ -699,6 +713,7 @@ export function GameOverModal({
     if (exitLockRef.current) return;
     exitLockRef.current = true;
     setIsExiting(true);
+    setShowCelebrationOverlay(false);
     if (freeBoxTimerRef.current !== null) {
       window.clearTimeout(freeBoxTimerRef.current);
       freeBoxTimerRef.current = null;
@@ -709,22 +724,21 @@ export function GameOverModal({
   };
 
   return (
-    <div className="absolute inset-0 z-30 flex items-center justify-center bg-black/35 p-3.5 overflow-y-auto">
-      <div
-        role="dialog"
-        aria-modal="true"
-        aria-label={t.runEnded}
-        dir={languageMeta.dir}
-        className="w-full max-w-md rounded-3xl bg-[#261409] border-2 border-[#f59e0b] p-6 shadow-2xl"
-      >
-        <div className="text-center mb-4">
-          <div className="text-xs uppercase tracking-widest font-bold text-[#f87171]">{t.runEnded}</div>
-          <h2 className="font-laser uppercase text-2xl sm:text-3xl text-[#fde047] mt-0.5">
-            {finalStats.score >= profile.bestScore && finalStats.score > 0
-              ? t.newPersonalBest
-              : t.bunaSpilled}
-          </h2>
-        </div>
+    <>
+      <div className="absolute inset-0 z-30 flex items-center justify-center bg-black/35 p-3.5 overflow-y-auto">
+        <div
+          role="dialog"
+          aria-modal="true"
+          aria-label={t.runEnded}
+          dir={languageMeta.dir}
+          className="w-full max-w-md rounded-3xl bg-[#261409] border-2 border-[#f59e0b] p-6 shadow-2xl"
+        >
+          <div className="text-center mb-4">
+            <div className="text-xs uppercase tracking-widest font-bold text-[#f87171]">{t.runEnded}</div>
+            <h2 className="font-laser uppercase text-2xl sm:text-3xl text-[#fde047] mt-0.5">
+              {isNewHighScore ? t.newPersonalBest : t.bunaSpilled}
+            </h2>
+          </div>
 
         {/* Confirmed Scoring Formula Breakdown */}
         <div className="rounded-2xl bg-[#1a0d05] border border-[#92400e]/70 p-4 mb-4">
@@ -886,15 +900,13 @@ export function GameOverModal({
               data-testid="gameover-sync-status"
               className="text-[#86efac] font-semibold"
             >
-              {leaderboardSyncStatus === 'saving'
-                ? t.syncSaving
-                : leaderboardSyncStatus === 'saved'
-                  ? t.newHighScoreSynced
-                  : leaderboardSyncStatus === 'queued'
-                    ? t.syncQueued
-                    : leaderboardSyncStatus === 'error'
-                      ? t.syncError
-                      : `${t.personalBest}: ${profile.bestScore}`}
+              {isNewHighScore && leaderboardSyncStatus === 'saved'
+                ? t.newHighScoreSynced
+                : isNewHighScore && leaderboardSyncStatus === 'queued'
+                  ? t.syncQueued
+                  : leaderboardSyncStatus === 'error'
+                    ? t.syncError
+                    : `${t.personalBest}: ${profile.bestScore}`}
             </span>
           ) : (
             <button
@@ -939,6 +951,18 @@ export function GameOverModal({
         )}
       </div>
     </div>
+
+    {showCelebrationOverlay && isNewHighScore && (
+      <HighScoreCelebrationOverlay
+        finalScore={finalStats.score}
+        previousBestScore={previousBestScore}
+        highScoreDelta={highScoreDelta}
+        leaderboardSyncStatus={leaderboardSyncStatus}
+        isSignedIn={isSignedIn}
+        onDismiss={() => setShowCelebrationOverlay(false)}
+      />
+    )}
+  </>
   );
 }
 

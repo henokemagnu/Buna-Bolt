@@ -102,7 +102,30 @@ export interface PendingLeaderboardRun {
 export function isStrictlyNewPersonalBest(runScore: number, currentPersonalBest: number): boolean {
   const safeRun = Number.isFinite(runScore) ? Math.max(0, Math.floor(runScore)) : 0;
   const safeBest = Number.isFinite(currentPersonalBest) ? Math.max(0, Math.floor(currentPersonalBest)) : 0;
-  return safeRun > safeBest;
+  return safeRun > safeBest && safeRun > 0;
+}
+
+export interface HighScoreCelebrationEvaluation {
+  isNewHighScore: boolean;
+  highScoreDelta: number;
+  finalScore: number;
+  previousBestScore: number;
+}
+
+export function evaluateHighScoreCelebration(
+  finalScore: number,
+  previousBestScore: number,
+): HighScoreCelebrationEvaluation {
+  const safeFinal = Number.isFinite(finalScore) ? Math.max(0, Math.floor(finalScore)) : 0;
+  const safePrevious = Number.isFinite(previousBestScore) ? Math.max(0, Math.floor(previousBestScore)) : 0;
+  const isNewHighScore = safeFinal > safePrevious && safeFinal > 0;
+  const highScoreDelta = isNewHighScore ? safeFinal - safePrevious : 0;
+  return {
+    isNewHighScore,
+    highScoreDelta,
+    finalScore: safeFinal,
+    previousBestScore: safePrevious,
+  };
 }
 
 export function generateRunId(): string {
