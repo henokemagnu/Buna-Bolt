@@ -1,7 +1,7 @@
 import {
-  getCeremonyAvatarDataUrlById,
   getNameChangeCooldownStatus,
-  sanitizeAvatarId,
+  resolveInGameAvatar,
+  sanitizeAvatarUpdatedAt,
   sanitizeLastNameChangedAt,
   validateOnboardingAge,
   validateOnboardingCountry,
@@ -9,6 +9,7 @@ import {
   validateStrictAuthUsername,
   type CeremonyAvatarId,
   type OnboardingGender,
+  type ProfileImageMode,
 } from './profileHelpers.ts';
 import { normalizePhoneToE164, PHONE_AUTH_ERRORS, sanitizeE164Phone } from './phoneFormat.ts';
 
@@ -22,7 +23,10 @@ export interface BunaBoltUserRecord {
   name?: string;
   username: string | null;
   hasPassword?: boolean;
+  profileImageMode?: ProfileImageMode;
   avatarId?: CeremonyAvatarId | null;
+  customAvatarUrl?: string | null;
+  avatarUpdatedAt?: number;
   photoUrl: string | null;
   phoneNumber?: string;
   age?: number;
@@ -42,7 +46,10 @@ export interface BunaBoltSessionRecord {
   username?: string | null;
   hasPassword?: boolean;
   telegramId: string;
+  profileImageMode?: ProfileImageMode;
   avatarId?: CeremonyAvatarId | null;
+  customAvatarUrl?: string | null;
+  avatarUpdatedAt?: number;
   photoUrl: string | null;
   phoneNumber?: string;
   country?: string;
@@ -109,7 +116,13 @@ export function listLocalUserRecords(
       const validPhone = sanitizeE164Phone(rec.phoneNumber) ?? undefined;
       const validLastNameChangedAt = sanitizeLastNameChangedAt(rec.lastNameChangedAt);
 
-      const validAvatarId = sanitizeAvatarId(rec.avatarId ?? rec.photoUrl);
+      const resolvedAvatar = resolveInGameAvatar({
+        profileImageMode: rec.profileImageMode,
+        avatarId: rec.avatarId,
+        customAvatarUrl: rec.customAvatarUrl,
+        photoUrl: rec.photoUrl,
+      });
+      const validAvatarUpdatedAt = sanitizeAvatarUpdatedAt(rec.avatarUpdatedAt);
       clean[telegramId] = {
         uid: typeof rec.uid === 'string' && rec.uid ? rec.uid : `tg_${telegramId}`,
         telegramId,
@@ -124,8 +137,11 @@ export function listLocalUserRecords(
         ...(validLastNameChangedAt ? { lastNameChangedAt: validLastNameChangedAt } : {}),
         authMethod: 'telegram',
         username: typeof rec.username === 'string' && rec.username.trim() ? rec.username.trim() : null,
-        avatarId: validAvatarId,
-        photoUrl: validAvatarId ? getCeremonyAvatarDataUrlById(validAvatarId) : null,
+        profileImageMode: resolvedAvatar.profileImageMode,
+        avatarId: resolvedAvatar.avatarId,
+        customAvatarUrl: resolvedAvatar.customAvatarUrl,
+        ...(validAvatarUpdatedAt ? { avatarUpdatedAt: validAvatarUpdatedAt } : {}),
+        photoUrl: resolvedAvatar.displayUrl,
         createdAt: typeof rec.createdAt === 'string' && rec.createdAt ? rec.createdAt : new Date().toISOString(),
       };
     }
@@ -175,9 +191,13 @@ export function saveLocalUserRecord(
   const validPhone = sanitizeE164Phone(record.phoneNumber) ?? undefined;
   const validLastNameChangedAt = sanitizeLastNameChangedAt(record.lastNameChangedAt);
 
-  const validAvatarId = sanitizeAvatarId(
-    record.avatarId !== undefined ? record.avatarId : record.photoUrl,
-  );
+  const resolvedAvatar = resolveInGameAvatar({
+    profileImageMode: record.profileImageMode,
+    avatarId: record.avatarId,
+    customAvatarUrl: record.customAvatarUrl,
+    photoUrl: record.photoUrl,
+  });
+  const validAvatarUpdatedAt = sanitizeAvatarUpdatedAt(record.avatarUpdatedAt);
   const normalized: BunaBoltUserRecord = {
     uid: record.uid || `tg_${cleanTelegramId}`,
     telegramId: cleanTelegramId,
@@ -192,8 +212,11 @@ export function saveLocalUserRecord(
     ...(validLastNameChangedAt ? { lastNameChangedAt: validLastNameChangedAt } : {}),
     authMethod: 'telegram',
     username: record.username ?? null,
-    avatarId: validAvatarId,
-    photoUrl: validAvatarId ? getCeremonyAvatarDataUrlById(validAvatarId) : null,
+    profileImageMode: resolvedAvatar.profileImageMode,
+    avatarId: resolvedAvatar.avatarId,
+    customAvatarUrl: resolvedAvatar.customAvatarUrl,
+    ...(validAvatarUpdatedAt ? { avatarUpdatedAt: validAvatarUpdatedAt } : {}),
+    photoUrl: resolvedAvatar.displayUrl,
     createdAt: record.createdAt || new Date().toISOString(),
   };
 
@@ -290,7 +313,13 @@ export function getLocalSession(
     const validPhone = sanitizeE164Phone(parsed.phoneNumber) ?? undefined;
     const validLastNameChangedAt = sanitizeLastNameChangedAt(parsed.lastNameChangedAt);
 
-    const validAvatarId = sanitizeAvatarId(parsed.avatarId ?? parsed.photoUrl);
+    const resolvedAvatar = resolveInGameAvatar({
+      profileImageMode: parsed.profileImageMode,
+      avatarId: parsed.avatarId,
+      customAvatarUrl: parsed.customAvatarUrl,
+      photoUrl: parsed.photoUrl,
+    });
+    const validAvatarUpdatedAt = sanitizeAvatarUpdatedAt(parsed.avatarUpdatedAt);
     return {
       uid,
       authMethod: 'telegram',
@@ -299,8 +328,11 @@ export function getLocalSession(
       ...(parsed.username !== undefined ? { username: parsed.username } : {}),
       ...(typeof parsed.hasPassword === 'boolean' ? { hasPassword: parsed.hasPassword } : {}),
       telegramId,
-      avatarId: validAvatarId,
-      photoUrl: validAvatarId ? getCeremonyAvatarDataUrlById(validAvatarId) : null,
+      profileImageMode: resolvedAvatar.profileImageMode,
+      avatarId: resolvedAvatar.avatarId,
+      customAvatarUrl: resolvedAvatar.customAvatarUrl,
+      ...(validAvatarUpdatedAt ? { avatarUpdatedAt: validAvatarUpdatedAt } : {}),
+      photoUrl: resolvedAvatar.displayUrl,
       ...(validPhone ? { phoneNumber: validPhone } : {}),
       ...(validCountry ? { country: validCountry } : {}),
       ...(typeof parsed.language === 'string' && parsed.language ? { language: parsed.language } : {}),
@@ -320,16 +352,23 @@ export function saveLocalSession(
   storage: StorageLike | null = getDefaultStorage(),
 ): BunaBoltSessionRecord {
   const cleanName = sanitizeAccountDisplayName(session.name || session.displayName);
-  const validAvatarId = sanitizeAvatarId(
-    session.avatarId !== undefined ? session.avatarId : session.photoUrl,
-  );
+  const resolvedAvatar = resolveInGameAvatar({
+    profileImageMode: session.profileImageMode,
+    avatarId: session.avatarId,
+    customAvatarUrl: session.customAvatarUrl,
+    photoUrl: session.photoUrl,
+  });
+  const validAvatarUpdatedAt = sanitizeAvatarUpdatedAt(session.avatarUpdatedAt);
   const normalized: BunaBoltSessionRecord = {
     ...session,
     authMethod: 'telegram',
     displayName: cleanName || 'Runner',
     name: cleanName || 'Runner',
-    avatarId: validAvatarId,
-    photoUrl: validAvatarId ? getCeremonyAvatarDataUrlById(validAvatarId) : null,
+    profileImageMode: resolvedAvatar.profileImageMode,
+    avatarId: resolvedAvatar.avatarId,
+    customAvatarUrl: resolvedAvatar.customAvatarUrl,
+    ...(validAvatarUpdatedAt ? { avatarUpdatedAt: validAvatarUpdatedAt } : {}),
+    photoUrl: resolvedAvatar.displayUrl,
     signedInAt: session.signedInAt || new Date().toISOString(),
     createdAt: session.createdAt || new Date().toISOString(),
   };
@@ -360,6 +399,13 @@ export function saveSessionFromUserRecord(
 ): BunaBoltSessionRecord {
   const validPhone = sanitizeE164Phone(record.phoneNumber) ?? undefined;
   const validLastNameChangedAt = sanitizeLastNameChangedAt(record.lastNameChangedAt);
+  const resolvedAvatar = resolveInGameAvatar({
+    profileImageMode: record.profileImageMode,
+    avatarId: record.avatarId,
+    customAvatarUrl: record.customAvatarUrl,
+    photoUrl: record.photoUrl,
+  });
+  const validAvatarUpdatedAt = sanitizeAvatarUpdatedAt(record.avatarUpdatedAt);
   return saveLocalSession(
     {
       uid: record.uid,
@@ -369,11 +415,11 @@ export function saveSessionFromUserRecord(
       username: record.username ?? null,
       ...(typeof record.hasPassword === 'boolean' ? { hasPassword: record.hasPassword } : {}),
       telegramId: record.telegramId,
-      avatarId: sanitizeAvatarId(record.avatarId ?? record.photoUrl),
-      photoUrl: (() => {
-        const id = sanitizeAvatarId(record.avatarId ?? record.photoUrl);
-        return id ? getCeremonyAvatarDataUrlById(id) : null;
-      })(),
+      profileImageMode: resolvedAvatar.profileImageMode,
+      avatarId: resolvedAvatar.avatarId,
+      customAvatarUrl: resolvedAvatar.customAvatarUrl,
+      ...(validAvatarUpdatedAt ? { avatarUpdatedAt: validAvatarUpdatedAt } : {}),
+      photoUrl: resolvedAvatar.displayUrl,
       ...(validPhone ? { phoneNumber: validPhone } : {}),
       ...(record.country ? { country: record.country } : {}),
       ...(record.language ? { language: record.language } : {}),
@@ -403,7 +449,10 @@ export function updateLocalUserProfileAndSession(
     phoneNumber?: string | null;
     hasPassword?: boolean;
     name: string;
+    profileImageMode?: ProfileImageMode;
     avatarId?: string | null;
+    customAvatarUrl?: string | null;
+    avatarUpdatedAt?: number;
     photoUrl: string | null;
     age: number;
     gender: OnboardingGender;
@@ -501,13 +550,27 @@ export function updateLocalUserProfileAndSession(
     resolvedPhoneNumber = cleanPhone;
   }
 
-  const nextAvatarId =
-    input.avatarId !== undefined
-      ? sanitizeAvatarId(input.avatarId)
-      : input.photoUrl === undefined
-        ? sanitizeAvatarId(existingRecord?.avatarId ?? existingRecord?.photoUrl ?? currentSession?.avatarId ?? currentSession?.photoUrl ?? null)
-        : sanitizeAvatarId(input.photoUrl);
-  const nextPhotoUrl = nextAvatarId ? getCeremonyAvatarDataUrlById(nextAvatarId) : null;
+  const hasAvatarPatch =
+    input.profileImageMode !== undefined ||
+    input.avatarId !== undefined ||
+    input.customAvatarUrl !== undefined ||
+    input.photoUrl !== undefined;
+  const resolvedAvatar = hasAvatarPatch
+    ? resolveInGameAvatar({
+        profileImageMode: input.profileImageMode,
+        avatarId: input.avatarId,
+        customAvatarUrl: input.customAvatarUrl,
+        photoUrl: input.photoUrl,
+      })
+    : resolveInGameAvatar({
+        profileImageMode: existingRecord?.profileImageMode ?? currentSession?.profileImageMode,
+        avatarId: existingRecord?.avatarId ?? currentSession?.avatarId,
+        customAvatarUrl: existingRecord?.customAvatarUrl ?? currentSession?.customAvatarUrl,
+        photoUrl: existingRecord?.photoUrl ?? currentSession?.photoUrl,
+      });
+  const nextAvatarUpdatedAt =
+    sanitizeAvatarUpdatedAt(input.avatarUpdatedAt) ??
+    (hasAvatarPatch ? nowMs : existingRecord?.avatarUpdatedAt ?? currentSession?.avatarUpdatedAt);
 
   const updatedAccount = saveLocalUserRecord(
     {
@@ -517,8 +580,11 @@ export function updateLocalUserProfileAndSession(
       name: cleanName,
       username: resolvedUsername,
       ...(typeof resolvedHasPassword === 'boolean' ? { hasPassword: resolvedHasPassword } : {}),
-      avatarId: nextAvatarId,
-      photoUrl: nextPhotoUrl,
+      profileImageMode: resolvedAvatar.profileImageMode,
+      avatarId: resolvedAvatar.avatarId,
+      customAvatarUrl: resolvedAvatar.customAvatarUrl,
+      ...(nextAvatarUpdatedAt ? { avatarUpdatedAt: nextAvatarUpdatedAt } : {}),
+      photoUrl: resolvedAvatar.displayUrl,
       ...(resolvedPhoneNumber ? { phoneNumber: resolvedPhoneNumber } : {}),
       age: ageCheck.age,
       gender: validGender,
@@ -542,7 +608,10 @@ export function updateLocalUserProfileAndSession(
         ? { hasPassword: updatedAccount.hasPassword }
         : {}),
       telegramId: updatedAccount.telegramId,
+      profileImageMode: updatedAccount.profileImageMode,
       avatarId: updatedAccount.avatarId ?? null,
+      customAvatarUrl: updatedAccount.customAvatarUrl ?? null,
+      ...(updatedAccount.avatarUpdatedAt ? { avatarUpdatedAt: updatedAccount.avatarUpdatedAt } : {}),
       photoUrl: updatedAccount.photoUrl,
       ...(updatedAccount.phoneNumber ? { phoneNumber: updatedAccount.phoneNumber } : {}),
       country: updatedAccount.country,

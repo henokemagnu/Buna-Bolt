@@ -7,8 +7,10 @@ import {
   savePersistedSession,
 } from './store.ts';
 import {
-  getCeremonyAvatarDataUrlById,
+  resolveInGameAvatar,
   sanitizeAvatarId,
+  sanitizeAvatarUpdatedAt,
+  type ProfileImageMode,
 } from '../src/services/profileHelpers.ts';
 
 const STATE_TTL_MS = 10 * 60 * 1000; // 10 minutes
@@ -21,7 +23,10 @@ export interface TelegramSessionUser {
   telegramId: string;
   displayName: string;
   username: string | null;
+  profileImageMode?: ProfileImageMode;
   avatarId?: string | null;
+  customAvatarUrl?: string | null;
+  avatarUpdatedAt?: number;
   photoUrl: string | null;
   phoneNumber?: string;
   country?: string;
@@ -369,7 +374,11 @@ export function createSignedSessionToken(
       telegramId: user.telegramId,
       displayName: user.displayName,
       username: user.username,
+      profileImageMode: user.profileImageMode === 'custom' ? 'custom' : 'preset',
       avatarId: sanitizeAvatarId(user.avatarId ?? user.photoUrl),
+      ...(sanitizeAvatarUpdatedAt(user.avatarUpdatedAt)
+        ? { avatarUpdatedAt: sanitizeAvatarUpdatedAt(user.avatarUpdatedAt) }
+        : {}),
       photoUrl: null,
       ...(user.phoneNumber ? { phoneNumber: user.phoneNumber } : {}),
       ...(user.country ? { country: user.country } : {}),
@@ -455,45 +464,75 @@ function verifySignedSessionToken(
   }
 
   const tgId = parsed.user.telegramId.trim();
-  const persistedUser = findServerUserByTelegramId(tgId);
-  const persistedAvatarId = persistedUser
-    ? sanitizeAvatarId(persistedUser.avatarId ?? persistedUser.photoUrl)
-    : null;
-  const tokenAvatarId = sanitizeAvatarId(parsed.user.avatarId ?? parsed.user.photoUrl);
-  const resolvedUser: TelegramSessionUser = persistedUser
-    ? {
-        uid: persistedUser.uid,
-        telegramId: persistedUser.telegramId,
-        displayName: persistedUser.displayName,
-        username: persistedUser.username,
-        avatarId: persistedAvatarId,
-        photoUrl: persistedAvatarId ? getCeremonyAvatarDataUrlById(persistedAvatarId) : null,
-        ...(persistedUser.phoneNumber ? { phoneNumber: persistedUser.phoneNumber } : {}),
-        ...(persistedUser.country ? { country: persistedUser.country } : {}),
-        ...(persistedUser.language ? { language: persistedUser.language } : {}),
-      }
-    : {
-        uid: parsed.user.uid.trim(),
-        telegramId: tgId,
-        displayName:
-          typeof parsed.user.displayName === 'string' && parsed.user.displayName.trim()
-            ? parsed.user.displayName.trim()
-            : 'Runner',
-        username: typeof parsed.user.username === 'string' ? parsed.user.username : null,
-        avatarId: tokenAvatarId,
-        photoUrl: tokenAvatarId ? getCeremonyAvatarDataUrlById(tokenAvatarId) : null,
-        ...(typeof parsed.user.phoneNumber === 'string' && parsed.user.phoneNumber
-          ? { phoneNumber: parsed.user.phoneNumber }
-          : {}),
-        ...(typeof parsed.user.country === 'string' && parsed.user.country
-          ? { country: parsed.user.country }
-          : {}),
-        ...(typeof parsed.user.language === 'string' && parsed.user.language
-          ? { language: parsed.user.language }
-          : {}),
-      };
+  const hydratedUser = hydrateSessionUserFromStore({
+    uid: parsed.user.uid.trim(),
+    telegramId: tgId,
+    displayName:
+      typeof parsed.user.displayName === 'string' && parsed.user.displayName.trim()
+        ? parsed.user.displayName.trim()
+        : 'Runner',
+    username: typeof parsed.user.username === 'string' ? parsed.user.username : null,
+    profileImageMode: parsed.user.profileImageMode === 'custom' ? 'custom' : 'preset',
+    avatarId: parsed.user.avatarId ?? null,
+    customAvatarUrl: null,
+    ...(sanitizeAvatarUpdatedAt(parsed.user.avatarUpdatedAt)
+      ? { avatarUpdatedAt: sanitizeAvatarUpdatedAt(parsed.user.avatarUpdatedAt) }
+      : {}),
+    photoUrl: parsed.user.photoUrl ?? null,
+    ...(typeof parsed.user.phoneNumber === 'string' && parsed.user.phoneNumber
+      ? { phoneNumber: parsed.user.phoneNumber }
+      : {}),
+    ...(typeof parsed.user.country === 'string' && parsed.user.country
+      ? { country: parsed.user.country }
+      : {}),
+    ...(typeof parsed.user.language === 'string' && parsed.user.language
+      ? { language: parsed.user.language }
+      : {}),
+  });
 
-  return { user: resolvedUser, exp: parsed.exp };
+  return { user: hydratedUser, exp: parsed.exp };
+}
+
+function hydrateSessionUserFromStore(base: TelegramSessionUser): TelegramSessionUser {
+  const persistedUser = findServerUserByTelegramId(base.telegramId);
+  if (persistedUser) {
+    const resolved = resolveInGameAvatar({
+      profileImageMode: persistedUser.profileImageMode,
+      avatarId: persistedUser.avatarId,
+      customAvatarUrl: persistedUser.customAvatarUrl,
+      photoUrl: persistedUser.photoUrl,
+    });
+    const avatarUpdatedAt = sanitizeAvatarUpdatedAt(persistedUser.avatarUpdatedAt);
+    return {
+      uid: persistedUser.uid,
+      telegramId: persistedUser.telegramId,
+      displayName: persistedUser.displayName,
+      username: persistedUser.username,
+      profileImageMode: resolved.profileImageMode,
+      avatarId: resolved.avatarId,
+      customAvatarUrl: resolved.customAvatarUrl,
+      ...(avatarUpdatedAt ? { avatarUpdatedAt } : {}),
+      photoUrl: resolved.displayUrl,
+      ...(persistedUser.phoneNumber ? { phoneNumber: persistedUser.phoneNumber } : {}),
+      ...(persistedUser.country ? { country: persistedUser.country } : {}),
+      ...(persistedUser.language ? { language: persistedUser.language } : {}),
+    };
+  }
+  const resolved = resolveInGameAvatar({
+    profileImageMode: base.profileImageMode,
+    avatarId: base.avatarId,
+    customAvatarUrl: base.customAvatarUrl,
+    photoUrl: base.photoUrl,
+  });
+  const avatarUpdatedAt = sanitizeAvatarUpdatedAt(base.avatarUpdatedAt);
+  return {
+    ...base,
+    profileImageMode: resolved.profileImageMode,
+    avatarId: resolved.avatarId,
+    customAvatarUrl: resolved.customAvatarUrl,
+    ...(avatarUpdatedAt ? { avatarUpdatedAt } : {}),
+    photoUrl: resolved.displayUrl,
+  };
 }
 
 export function saveSessionUser(sessionId: string, user: TelegramSessionUser): void {
@@ -529,13 +568,16 @@ export function getSessionUserDetailed(sessionId: string | undefined): SessionLo
       deletePersistedSession(cleanId);
       return { user: null, reason: 'token_expired' };
     }
-    return { user: entry.user, via: 'session_store' };
+    const hydrated = hydrateSessionUserFromStore(entry.user);
+    entry.user = hydrated;
+    return { user: hydrated, via: 'session_store' };
   }
 
   const persisted = getPersistedSession(cleanId);
   if (persisted) {
-    sessions.set(cleanId, { user: persisted, expiresAt: Date.now() + SESSION_TTL_MS });
-    return { user: persisted, via: 'session_store' };
+    const hydrated = hydrateSessionUserFromStore(persisted);
+    sessions.set(cleanId, { user: hydrated, expiresAt: Date.now() + SESSION_TTL_MS });
+    return { user: hydrated, via: 'session_store' };
   }
 
   if (cleanId.startsWith('v1.')) {

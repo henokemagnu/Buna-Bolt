@@ -10,12 +10,13 @@ import {
   Loader2,
   Lock,
   LogIn,
+  Upload,
   UserPlus,
   X,
 } from 'lucide-react';
 import { LANGUAGE_OPTIONS, type LanguageCode } from '../game/i18n';
 import { LanguageFlagDropdown } from './LanguageFlagDropdown';
-import type { PlayerProfile } from '../game/types';
+import type { PlayerProfile, ProfileImageMode } from '../game/types';
 import {
   DEFAULT_PHONE_COUNTRY_ISO,
   formatSubscriberDigits,
@@ -34,13 +35,13 @@ import {
   ONBOARDING_MAX_AGE,
   ONBOARDING_MIN_AGE,
   PRESET_AVATARS,
-  sanitizeAvatarId,
-  sanitizeAvatarOrPresetUrl,
+  resolveInGameAvatar,
   validateOnboardingAge,
   validateStrictAuthPassword,
   validateStrictAuthUsername,
   type OnboardingGender,
 } from '../services/profileHelpers';
+import { validateAvatarImageFile } from '../services/avatarUpload';
 import {
   checkAuthAvailability,
   checkPhoneRegistered,
@@ -67,6 +68,7 @@ import {
 } from './InternationalPhoneField';
 import { useLanguage } from './LanguageContext';
 import { PasswordRuleChecklist } from './PasswordRuleChecklist';
+import { AvatarCropModal } from './AvatarCropModal';
 
 type AuthStep = 'auth' | 'complete-profile' | 'forgot-password';
 type AuthTab = 'signin' | 'signup';
@@ -154,7 +156,13 @@ export function OnboardingAuthModal({ onAuthenticated }: OnboardingAuthModalProp
   const [profilePhoneCountryIso, setProfilePhoneCountryIso] =
     useState<string>(DEFAULT_PHONE_COUNTRY_ISO);
   const [profilePhoneDigits, setProfilePhoneDigits] = useState('');
+  const [profileImageMode, setProfileImageMode] = useState<ProfileImageMode>('preset');
+  const [avatarId, setAvatarId] = useState<string | null>(null);
+  const [customAvatarUrl, setCustomAvatarUrl] = useState<string | null>(null);
+  const [avatarUpdatedAt, setAvatarUpdatedAt] = useState<number | undefined>(undefined);
   const [photoUrl, setPhotoUrl] = useState<string | null>(null);
+  const [cropFile, setCropFile] = useState<File | null>(null);
+  const authAvatarFileInputRef = useRef<HTMLInputElement | null>(null);
   const [ageInput, setAgeInput] = useState('');
   const [gender, setGender] = useState<OnboardingGender>('Male');
   const [country, setCountry] = useState<string>(DEFAULT_COUNTRY_NAME);
@@ -545,7 +553,17 @@ export function OnboardingAuthModal({ onAuthenticated }: OnboardingAuthModalProp
       setProfilePhoneCountryIso(hydratedPhone.iso);
       setProfilePhoneDigits(hydratedPhone.digitsDisplay);
       setFullName(prefilledName || created.account.displayName || '');
-      setPhotoUrl(sanitizeAvatarOrPresetUrl(created.account.avatarId ?? created.account.photoUrl));
+      const initialAvatar = resolveInGameAvatar({
+        profileImageMode: created.account.profileImageMode,
+        avatarId: created.account.avatarId,
+        customAvatarUrl: created.account.customAvatarUrl,
+        photoUrl: created.account.photoUrl,
+      });
+      setProfileImageMode(initialAvatar.profileImageMode);
+      setAvatarId(initialAvatar.avatarId);
+      setCustomAvatarUrl(initialAvatar.customAvatarUrl);
+      setAvatarUpdatedAt(created.account.avatarUpdatedAt);
+      setPhotoUrl(initialAvatar.displayUrl);
       setProfileUsername(created.account.username ?? usernameCheck.username);
       setAgeInput('');
       setGender('Male');
@@ -594,15 +612,24 @@ export function OnboardingAuthModal({ onAuthenticated }: OnboardingAuthModalProp
       return;
     }
 
-    const resolvedAvatarId = sanitizeAvatarId(photoUrl);
-    const resolvedAvatarUrl = sanitizeAvatarOrPresetUrl(resolvedAvatarId);
+    const resolvedAvatar = resolveInGameAvatar({
+      profileImageMode,
+      avatarId,
+      customAvatarUrl,
+      photoUrl,
+    });
+    const nextAvatarUpdatedAt =
+      avatarUpdatedAt ?? (resolvedAvatar.displayUrl ? Date.now() : undefined);
 
     setBusyAction('profile');
     try {
       const serverResult = await updateTelegramAccountProfile({
         name: cleanName,
-        avatarId: resolvedAvatarId,
-        photoUrl: resolvedAvatarUrl,
+        profileImageMode: resolvedAvatar.profileImageMode,
+        avatarId: resolvedAvatar.avatarId,
+        customAvatarUrl: resolvedAvatar.customAvatarUrl,
+        ...(nextAvatarUpdatedAt ? { avatarUpdatedAt: nextAvatarUpdatedAt } : {}),
+        photoUrl: resolvedAvatar.displayUrl,
         age: ageCheck.age,
         gender,
         country,
@@ -619,8 +646,11 @@ export function OnboardingAuthModal({ onAuthenticated }: OnboardingAuthModalProp
         telegramId: createdAccount.account.telegramId,
         uid: createdAccount.account.uid,
         name: cleanName,
-        avatarId: resolvedAvatarId,
-        photoUrl: resolvedAvatarUrl,
+        profileImageMode: resolvedAvatar.profileImageMode,
+        avatarId: resolvedAvatar.avatarId,
+        customAvatarUrl: resolvedAvatar.customAvatarUrl,
+        ...(nextAvatarUpdatedAt ? { avatarUpdatedAt: nextAvatarUpdatedAt } : {}),
+        photoUrl: resolvedAvatar.displayUrl,
         age: ageCheck.age,
         gender,
         country,
@@ -631,7 +661,12 @@ export function OnboardingAuthModal({ onAuthenticated }: OnboardingAuthModalProp
         ...createdAccount.user,
         displayName: fallbackLocal.account.displayName,
         username: fallbackLocal.account.username,
+        profileImageMode: fallbackLocal.account.profileImageMode,
         avatarId: fallbackLocal.account.avatarId ?? null,
+        customAvatarUrl: fallbackLocal.account.customAvatarUrl ?? null,
+        ...(fallbackLocal.account.avatarUpdatedAt
+          ? { avatarUpdatedAt: fallbackLocal.account.avatarUpdatedAt }
+          : {}),
         photoUrl: fallbackLocal.account.photoUrl,
         ...(fallbackLocal.account.phoneNumber
           ? { phoneNumber: fallbackLocal.account.phoneNumber }
@@ -1218,17 +1253,23 @@ export function OnboardingAuthModal({ onAuthenticated }: OnboardingAuthModalProp
                   </h2>
                 </div>
 
-                {/* Photo (Telegram pre-fill or empty outline, upload + 6x3 coffee ceremony avatar grid) */}
+                {/* Photo (empty outline, Upload Picture + square cropper OR 6x3 coffee ceremony avatar grid) */}
                 <div className="rounded-2xl bg-[#1a0d05] border border-[#78350f] p-3 space-y-2.5">
                   <div className="flex items-center gap-3">
                     <div className="relative inline-flex shrink-0 overflow-visible">
                       <div className="w-14 h-14 rounded-full bg-[#381d0e] border-2 border-[#f59e0b] overflow-hidden flex items-center justify-center">
                         {photoUrl ? (
                           <img
+                            data-testid="auth-profile-avatar-preview"
                             src={photoUrl}
                             alt="Profile avatar preview"
                             referrerPolicy="no-referrer"
-                            onError={() => setPhotoUrl(null)}
+                            onError={() => {
+                              setProfileImageMode('preset');
+                              setAvatarId(null);
+                              setCustomAvatarUrl(null);
+                              setPhotoUrl(null);
+                            }}
                             className="w-full h-full object-cover"
                           />
                         ) : (
@@ -1240,7 +1281,14 @@ export function OnboardingAuthModal({ onAuthenticated }: OnboardingAuthModalProp
                           type="button"
                           aria-label="Remove profile photo"
                           data-testid="auth-profile-remove-photo-btn"
-                          onClick={() => setPhotoUrl(null)}
+                          onClick={() => {
+                            setProfileImageMode('preset');
+                            setAvatarId(null);
+                            setCustomAvatarUrl(null);
+                            setPhotoUrl(null);
+                            setAvatarUpdatedAt(Date.now());
+                            setPhotoError(null);
+                          }}
                           className="absolute -top-2 -right-2 z-10 w-7 h-7 p-0.5 rounded-full flex items-center justify-center cursor-pointer group focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#fde047]"
                         >
                           <span className="w-6 h-6 rounded-full bg-[#991b1b] group-hover:bg-[#b91c1c] border-2 border-[#241207] ring-1 ring-[#f87171]/75 text-white shadow-md flex items-center justify-center transition-colors">
@@ -1250,16 +1298,42 @@ export function OnboardingAuthModal({ onAuthenticated }: OnboardingAuthModalProp
                       )}
                     </div>
 
-                    <div className="flex-1 min-w-0 flex items-center justify-between gap-2">
+                    <div className="flex-1 min-w-0 flex flex-wrap items-center justify-between gap-2">
                       <div className="text-[11px] font-bold text-[#fcd34d] min-w-0">
                         {t.authPhotoLabel}{' '}
                         <span className="text-[#fde68a]/50 font-medium">
                           {t.authOptionalLabel}
                         </span>
                       </div>
-                      <span className="text-[10px] font-semibold text-[#fde68a]/65 shrink-0">
-                        18 Ceremony Avatars
-                      </span>
+                      <input
+                        ref={authAvatarFileInputRef}
+                        type="file"
+                        accept="image/jpeg,image/png,image/webp"
+                        data-testid="auth-upload-photo-input"
+                        onChange={(e) => {
+                          const file = e.target.files?.[0] ?? null;
+                          e.currentTarget.value = '';
+                          if (!file) return;
+                          const validation = validateAvatarImageFile(file);
+                          if (!validation.valid) {
+                            setPhotoError(validation.error);
+                            return;
+                          }
+                          setPhotoError(null);
+                          setCropFile(file);
+                        }}
+                        className="sr-only"
+                      />
+                      <button
+                        type="button"
+                        data-testid="auth-upload-photo-btn"
+                        disabled={isBusy}
+                        onClick={() => authAvatarFileInputRef.current?.click()}
+                        className="px-2.5 py-1.5 rounded-lg bg-[#381d0e] hover:bg-[#4a2613] disabled:opacity-50 border border-[#f59e0b]/70 text-[11px] font-bold text-[#fde047] flex items-center gap-1 cursor-pointer shrink-0"
+                      >
+                        <Upload className="w-3 h-3 shrink-0" />
+                        <span>Upload Picture</span>
+                      </button>
                     </div>
                   </div>
 
@@ -1270,7 +1344,7 @@ export function OnboardingAuthModal({ onAuthenticated }: OnboardingAuthModalProp
                     className="grid grid-cols-6 gap-2 pt-0.5"
                   >
                     {PRESET_AVATARS.map((preset) => {
-                      const isSelected = photoUrl === preset.dataUrl;
+                      const isSelected = profileImageMode === 'preset' && avatarId === preset.id;
                       return (
                         <button
                           key={preset.id}
@@ -1280,7 +1354,11 @@ export function OnboardingAuthModal({ onAuthenticated }: OnboardingAuthModalProp
                           aria-pressed={isSelected}
                           data-testid={`auth-avatar-${preset.id}`}
                           onClick={() => {
+                            setProfileImageMode('preset');
+                            setAvatarId(preset.id);
+                            setCustomAvatarUrl(null);
                             setPhotoUrl(preset.dataUrl);
+                            setAvatarUpdatedAt(Date.now());
                             setPhotoError(null);
                           }}
                           className={`aspect-square w-full min-w-[36px] min-h-[36px] rounded-full overflow-hidden border-2 cursor-pointer transition-transform duration-150 hover:scale-105 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#fde047] ${
@@ -1507,6 +1585,21 @@ export function OnboardingAuthModal({ onAuthenticated }: OnboardingAuthModalProp
           </>
         )}
       </div>
+      {cropFile && (
+        <AvatarCropModal
+          file={cropFile}
+          onCancel={() => setCropFile(null)}
+          onApply={(croppedDataUrl) => {
+            setProfileImageMode('custom');
+            setAvatarId(null);
+            setCustomAvatarUrl(croppedDataUrl);
+            setPhotoUrl(croppedDataUrl);
+            setAvatarUpdatedAt(Date.now());
+            setPhotoError(null);
+            setCropFile(null);
+          }}
+        />
+      )}
     </div>
   );
 }

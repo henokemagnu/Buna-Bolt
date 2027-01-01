@@ -22,6 +22,7 @@ import {
   Sparkles,
   Trash2,
   Trophy,
+  Upload,
   User,
   X,
   Zap,
@@ -75,6 +76,7 @@ import {
   type MissionDefinition,
   type PlayerProfile,
   type PowerUpType,
+  type ProfileImageMode,
   type RunnerId,
   type RunnerOutfitId,
   type RunStats,
@@ -82,6 +84,7 @@ import {
   type SurpriseBoxReward,
   type WardrobeHeadProjection,
 } from '../game/types';
+import { AvatarCropModal } from './AvatarCropModal';
 import {
   AgelgelSvgIcon,
   MissionSetSvgIcon,
@@ -133,14 +136,17 @@ import {
   ONBOARDING_MAX_AGE,
   ONBOARDING_MIN_AGE,
   PRESET_AVATARS,
+  resolveInGameAvatar,
+  resolveInGameAvatarDisplayUrl,
   sanitizeAvatarId,
-  sanitizeAvatarOrPresetUrl,
+  sanitizeAvatarUpdatedAt,
   validateDeleteAccountCaptchaInput,
   validateOnboardingAge,
   validateOnboardingCountry,
   validateOnboardingGender,
   type OnboardingGender,
 } from '../services/profileHelpers';
+import { validateAvatarImageFile } from '../services/avatarUpload';
 import { useLanguage } from './LanguageContext';
 
 export type PauseExitConfirmAction = 'restart' | 'main_menu';
@@ -1264,12 +1270,16 @@ export function MissionsModal({ profile, onClose }: MissionsModalProps) {
 }
 
 function LeaderboardAvatar({
+  profileImageMode,
   avatarId,
+  customAvatarUrl,
   photoUrl,
   name,
   ringClass,
 }: {
+  profileImageMode?: ProfileImageMode;
   avatarId?: string | null;
+  customAvatarUrl?: string | null;
   photoUrl?: string | null;
   name: string;
   ringClass: string;
@@ -1278,9 +1288,14 @@ function LeaderboardAvatar({
 
   useEffect(() => {
     setImgFailed(false);
-  }, [avatarId, photoUrl]);
+  }, [profileImageMode, avatarId, customAvatarUrl, photoUrl]);
 
-  const sanitizedSrc = sanitizeAvatarOrPresetUrl(avatarId ?? photoUrl ?? null);
+  const sanitizedSrc = resolveInGameAvatarDisplayUrl({
+    profileImageMode,
+    avatarId,
+    customAvatarUrl,
+    photoUrl,
+  });
   const resolvedSrc = !imgFailed && sanitizedSrc ? sanitizedSrc : DEFAULT_PROFILE_ICON_URL;
   const isDefaultIcon = resolvedSrc === DEFAULT_PROFILE_ICON_URL;
 
@@ -1547,7 +1562,9 @@ export function LeaderboardModal({
                       </span>
 
                       <LeaderboardAvatar
+                        profileImageMode={entry.profileImageMode}
                         avatarId={resolvedAvatarId}
+                        customAvatarUrl={entry.customAvatarUrl}
                         photoUrl={resolvedPhotoUrl}
                         name={entry.runnerName}
                         ringClass={avatarRingClass}
@@ -4151,7 +4168,10 @@ export function TelegramAuthNoticeModal({
 
 export interface ProfileUpdatePayload {
   name: string;
+  profileImageMode?: ProfileImageMode;
   avatarId?: string | null;
+  customAvatarUrl?: string | null;
+  avatarUpdatedAt?: number;
   photoUrl: string | null;
   age: number;
   gender: OnboardingGender;
@@ -4178,8 +4198,19 @@ export function ProfileModal({
   const { t, languageMeta } = useLanguage();
   const initialName =
     session?.name || session?.displayName || telegramUser?.displayName || profile.displayName;
-  const initialAvatarId = sanitizeAvatarId(session?.avatarId ?? session?.photoUrl ?? null);
-  const initialPhoto = sanitizeAvatarOrPresetUrl(session?.avatarId ?? session?.photoUrl ?? null);
+  const initialResolvedAvatar = resolveInGameAvatar({
+    profileImageMode: session?.profileImageMode ?? telegramUser?.profileImageMode,
+    avatarId: session?.avatarId ?? telegramUser?.avatarId ?? null,
+    customAvatarUrl: session?.customAvatarUrl ?? telegramUser?.customAvatarUrl ?? null,
+    photoUrl: session?.photoUrl ?? telegramUser?.photoUrl ?? null,
+  });
+  const initialProfileImageMode: ProfileImageMode = initialResolvedAvatar.profileImageMode;
+  const initialAvatarId = initialResolvedAvatar.avatarId;
+  const initialCustomAvatarUrl = initialResolvedAvatar.customAvatarUrl;
+  const initialPhoto = initialResolvedAvatar.displayUrl;
+  const initialAvatarUpdatedAt = sanitizeAvatarUpdatedAt(
+    session?.avatarUpdatedAt ?? telegramUser?.avatarUpdatedAt,
+  );
   const initialAge = typeof session?.age === 'number' ? String(session.age) : '';
   const initialGender: OnboardingGender = session?.gender ?? 'Male';
   const initialCountry = session?.country ?? DEFAULT_COUNTRY_NAME;
@@ -4201,8 +4232,15 @@ export function ProfileModal({
   const hasPasswordSet = Boolean(session?.hasPassword ?? localAccountRecord?.hasPassword);
 
   const [nameInput, setNameInput] = useState(initialName);
+  const [profileImageMode, setProfileImageMode] = useState<ProfileImageMode>(
+    initialProfileImageMode,
+  );
   const [selectedAvatarId, setSelectedAvatarId] = useState<string | null>(initialAvatarId);
+  const [customAvatarUrl, setCustomAvatarUrl] = useState<string | null>(initialCustomAvatarUrl);
+  const [avatarUpdatedAt, setAvatarUpdatedAt] = useState<number | undefined>(initialAvatarUpdatedAt);
   const [photoUrl, setPhotoUrl] = useState<string | null>(initialPhoto);
+  const [cropFile, setCropFile] = useState<File | null>(null);
+  const avatarFileInputRef = useRef<HTMLInputElement | null>(null);
   const [ageInput, setAgeInput] = useState(initialAge);
   const [gender, setGender] = useState<OnboardingGender>(initialGender);
   const [country, setCountry] = useState<string>(initialCountry);
@@ -4220,8 +4258,10 @@ export function ProfileModal({
 
   const isProfileDirty =
     nameInput !== initialName ||
+    profileImageMode !== initialProfileImageMode ||
     photoUrl !== initialPhoto ||
     selectedAvatarId !== initialAvatarId ||
+    customAvatarUrl !== initialCustomAvatarUrl ||
     ageInput !== initialAge ||
     gender !== initialGender ||
     country !== initialCountry;
@@ -4298,6 +4338,64 @@ export function ProfileModal({
   const avatarSrc = usingFallbackIcon ? DEFAULT_PROFILE_ICON_URL : photoUrl;
   const username = session?.username ?? telegramUser?.username ?? null;
 
+  const handleAvatarFileSelected = (e: React.ChangeEvent<HTMLInputElement>) => {
+    const file = e.target.files?.[0] ?? null;
+    e.currentTarget.value = '';
+    if (!file) return;
+    const validation = validateAvatarImageFile(file);
+    if (!validation.valid) {
+      setErrorMsg(validation.error);
+      return;
+    }
+    setErrorMsg(null);
+    setSavedNotice(false);
+    setCropFile(file);
+  };
+
+  const handleApplyCustomCrop = async (croppedDataUrl: string) => {
+    const saveTimestamp = Date.now();
+    const previousCleanName = sanitizeAccountDisplayName(initialName) || 'Runner';
+    const candidateName = sanitizeAccountDisplayName(nameInput) || previousCleanName;
+    const liveCooldown = getNameChangeCooldownStatus(lastNameChangedAt);
+    const saveName = liveCooldown.locked ? previousCleanName : candidateName;
+
+    const ageCheck = validateOnboardingAge(ageInput);
+    const initialAgeCheck = validateOnboardingAge(initialAge);
+    const saveAge = ageCheck.valid
+      ? ageCheck.age
+      : initialAgeCheck.valid
+        ? initialAgeCheck.age
+        : 24;
+    const saveGender = validateOnboardingGender(gender) ?? initialGender;
+    const saveCountry = validateOnboardingCountry(country) ?? initialCountry;
+
+    setSaving(true);
+    try {
+      await onSaveProfile({
+        name: saveName,
+        profileImageMode: 'custom',
+        avatarId: null,
+        customAvatarUrl: croppedDataUrl,
+        avatarUpdatedAt: saveTimestamp,
+        photoUrl: croppedDataUrl,
+        age: saveAge,
+        gender: saveGender,
+        country: saveCountry,
+      });
+      setProfileImageMode('custom');
+      setSelectedAvatarId(null);
+      setCustomAvatarUrl(croppedDataUrl);
+      setAvatarUpdatedAt(saveTimestamp);
+      setPhotoUrl(croppedDataUrl);
+      setImgError(false);
+      setErrorMsg(null);
+      setSavedNotice(true);
+      setCropFile(null);
+    } finally {
+      setSaving(false);
+    }
+  };
+
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
     if (saving) return;
@@ -4340,12 +4438,23 @@ export function ProfileModal({
       return;
     }
 
+    const resolvedSaveAvatar = resolveInGameAvatar({
+      profileImageMode,
+      avatarId: selectedAvatarId,
+      customAvatarUrl,
+      photoUrl,
+    });
+    const saveTimestamp = avatarUpdatedAt ?? Date.now();
+
     setSaving(true);
     try {
       await onSaveProfile({
         name: nameToSave,
-        avatarId: selectedAvatarId,
-        photoUrl: sanitizeAvatarOrPresetUrl(selectedAvatarId ?? photoUrl),
+        profileImageMode: resolvedSaveAvatar.profileImageMode,
+        avatarId: resolvedSaveAvatar.avatarId,
+        customAvatarUrl: resolvedSaveAvatar.customAvatarUrl,
+        avatarUpdatedAt: saveTimestamp,
+        photoUrl: resolvedSaveAvatar.displayUrl,
         age: ageCheck.age,
         gender: validGender,
         country: validCountry,
@@ -4361,6 +4470,7 @@ export function ProfileModal({
   };
 
   return (
+    <>
     <div
       role="dialog"
       aria-modal="true"
@@ -4371,6 +4481,7 @@ export function ProfileModal({
           e.target === e.currentTarget &&
           !isProfileDirty &&
           deleteStage === 'idle' &&
+          !cropFile &&
           !saving &&
           !deleteBusy
         ) {
@@ -4400,16 +4511,43 @@ export function ProfileModal({
 
         {/* Circular Avatar & Player Identity */}
         <div className="flex flex-col items-center text-center gap-1.5">
-          <div className="w-20 h-20 rounded-full overflow-hidden border-2 border-[#f59e0b] bg-[#1a0d05] shadow-[0_6px_18px_rgba(0,0,0,0.45)] shrink-0">
-            <img
-              src={avatarSrc}
-              alt={nameInput || 'Player profile avatar'}
-              referrerPolicy="no-referrer"
-              onError={() => setImgError(true)}
-              className={`w-full h-full object-cover object-center ${
-                usingFallbackIcon ? 'scale-115' : ''
-              }`}
-            />
+          <div className="relative inline-flex shrink-0 overflow-visible">
+            <div className="w-20 h-20 rounded-full overflow-hidden border-2 border-[#f59e0b] bg-[#1a0d05] shadow-[0_6px_18px_rgba(0,0,0,0.45)] shrink-0">
+              <img
+                data-testid="profile-avatar-preview"
+                src={avatarSrc}
+                alt={nameInput || 'Player profile avatar'}
+                referrerPolicy="no-referrer"
+                onError={() => setImgError(true)}
+                className={`w-full h-full object-cover object-center ${
+                  usingFallbackIcon ? 'scale-115' : ''
+                }`}
+              />
+            </div>
+            {photoUrl && (
+              <button
+                type="button"
+                aria-label="Remove profile photo"
+                data-testid="profile-remove-photo-btn"
+                disabled={saving}
+                onClick={() => {
+                  audioManager.playMenuClick();
+                  setProfileImageMode('preset');
+                  setSelectedAvatarId(null);
+                  setCustomAvatarUrl(null);
+                  setPhotoUrl(null);
+                  setAvatarUpdatedAt(Date.now());
+                  setImgError(false);
+                  setSavedNotice(false);
+                  setErrorMsg(null);
+                }}
+                className="absolute -top-2 -right-2 z-10 w-7 h-7 p-0.5 rounded-full flex items-center justify-center cursor-pointer group focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#fde047]"
+              >
+                <span className="w-6 h-6 rounded-full bg-[#991b1b] group-hover:bg-[#b91c1c] border-2 border-[#261409] ring-1 ring-[#f87171]/75 text-white shadow-md flex items-center justify-center transition-colors">
+                  <X className="w-3 h-3 stroke-[2.75]" />
+                </span>
+              </button>
+            )}
           </div>
           <div className="min-w-0 max-w-full">
             <div className="text-base font-extrabold text-[#fef3c7] truncate">
@@ -4466,26 +4604,52 @@ export function ProfileModal({
 
         {/* Editable Profile Form */}
         <form onSubmit={handleSubmit} className="space-y-3" data-testid="profile-edit-form">
-          {/* Ceremony Avatar Picker (strictly 18 icons, no uploads) */}
+          {/* Avatar Picker (Upload Picture + square cropper OR 18 Ethiopian coffee ceremony presets) */}
           <div className="rounded-2xl bg-[#1a0d05] border border-[#78350f] p-3 space-y-2">
-            <div className="flex items-center justify-between gap-2">
+            <div className="flex items-center justify-between gap-2 flex-wrap">
               <span className="text-[11px] font-bold uppercase tracking-wider text-[#fcd34d]">
                 Avatar
               </span>
-              <button
-                type="button"
-                disabled={saving || !selectedAvatarId}
-                onClick={() => {
-                  setSelectedAvatarId(null);
-                  setPhotoUrl(null);
-                  setImgError(false);
-                  setSavedNotice(false);
-                  setErrorMsg(null);
-                }}
-                className="px-2.5 py-1 rounded-lg bg-[#261409] hover:bg-[#381d0e] disabled:opacity-45 border border-[#78350f] text-[11px] font-bold text-[#fde68a] cursor-pointer"
-              >
-                Default
-              </button>
+              <div className="flex items-center gap-1.5">
+                <input
+                  ref={avatarFileInputRef}
+                  type="file"
+                  accept="image/jpeg,image/png,image/webp"
+                  data-testid="profile-upload-photo-input"
+                  onChange={handleAvatarFileSelected}
+                  className="sr-only"
+                />
+                <button
+                  type="button"
+                  data-testid="profile-upload-photo-btn"
+                  disabled={saving}
+                  onClick={() => {
+                    audioManager.playMenuClick();
+                    avatarFileInputRef.current?.click();
+                  }}
+                  className="px-2.5 py-1 rounded-lg bg-[#381d0e] hover:bg-[#4a2613] disabled:opacity-45 border border-[#f59e0b]/70 text-[11px] font-bold text-[#fde047] flex items-center gap-1 cursor-pointer"
+                >
+                  <Upload className="w-3 h-3 shrink-0" />
+                  <span>Upload Picture</span>
+                </button>
+                <button
+                  type="button"
+                  disabled={saving || (!selectedAvatarId && !customAvatarUrl && !photoUrl)}
+                  onClick={() => {
+                    setProfileImageMode('preset');
+                    setSelectedAvatarId(null);
+                    setCustomAvatarUrl(null);
+                    setPhotoUrl(null);
+                    setAvatarUpdatedAt(Date.now());
+                    setImgError(false);
+                    setSavedNotice(false);
+                    setErrorMsg(null);
+                  }}
+                  className="px-2.5 py-1 rounded-lg bg-[#261409] hover:bg-[#381d0e] disabled:opacity-45 border border-[#78350f] text-[11px] font-bold text-[#fde68a] cursor-pointer"
+                >
+                  Default
+                </button>
+              </div>
             </div>
 
             <div
@@ -4495,7 +4659,8 @@ export function ProfileModal({
               className="grid grid-cols-6 gap-2 py-1"
             >
               {PRESET_AVATARS.map((preset) => {
-                const isSelected = selectedAvatarId === preset.id;
+                const isSelected =
+                  profileImageMode === 'preset' && selectedAvatarId === preset.id;
                 return (
                   <button
                     key={preset.id}
@@ -4505,8 +4670,11 @@ export function ProfileModal({
                     aria-pressed={isSelected}
                     data-testid={`profile-avatar-${preset.id}`}
                     onClick={() => {
+                      setProfileImageMode('preset');
                       setSelectedAvatarId(preset.id);
+                      setCustomAvatarUrl(null);
                       setPhotoUrl(preset.dataUrl);
+                      setAvatarUpdatedAt(Date.now());
                       setImgError(false);
                       setSavedNotice(false);
                       setErrorMsg(null);
@@ -4966,6 +5134,17 @@ export function ProfileModal({
         </div>
       )}
     </div>
+    {cropFile && (
+      <AvatarCropModal
+        file={cropFile}
+        busy={saving}
+        onCancel={() => {
+          if (!saving) setCropFile(null);
+        }}
+        onApply={handleApplyCustomCrop}
+      />
+    )}
+    </>
   );
 }
 

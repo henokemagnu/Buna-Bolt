@@ -185,7 +185,7 @@ export function validateOptionalAuthPassword(
 }
 
 export function sanitizeAvatarPhotoUrl(_raw: unknown): string | null {
-  // Telegram profile photos and custom image uploads are strictly blocked.
+  // Telegram profile photos (https://t.me/...) and arbitrary external URLs are strictly blocked.
   return null;
 }
 
@@ -206,6 +206,10 @@ export {
   isValidCeremonyAvatarId,
 };
 export type { CeremonyAvatarId, PresetAvatarOption };
+
+export type ProfileImageMode = 'preset' | 'custom';
+export const CUSTOM_AVATAR_MAX_CHARS = 120_000;
+const CUSTOM_AVATAR_DATA_URL_RE = /^data:image\/(webp|jpeg);base64,([A-Za-z0-9+/=]{16,})$/i;
 
 export const PRESET_AVATARS: readonly PresetAvatarOption[] = ETHIOPIAN_COFFEE_CEREMONY_AVATARS;
 
@@ -231,6 +235,113 @@ export function sanitizeAvatarId(raw: unknown): CeremonyAvatarId | null {
 export function sanitizeAvatarOrPresetUrl(raw: unknown): string | null {
   const id = sanitizeAvatarId(raw);
   return id ? getCeremonyAvatarDataUrlById(id) : null;
+}
+
+/**
+ * Validates a client-cropped custom profile picture data URI.
+ * Only allows compressed raster WebP or JPEG data URIs within size caps;
+ * strictly blocks external HTTP(S)/tg:// URLs, SVG data URIs, and javascript: URIs.
+ */
+export function sanitizeCustomAvatarDataUrl(raw: unknown): string | null {
+  if (typeof raw !== 'string') return null;
+  const trimmed = raw.trim();
+  if (!trimmed || trimmed.length > CUSTOM_AVATAR_MAX_CHARS) return null;
+  const match = CUSTOM_AVATAR_DATA_URL_RE.exec(trimmed);
+  if (!match) return null;
+  const mimeSubtype = match[1].toLowerCase();
+  const base64Body = match[2];
+  return `data:image/${mimeSubtype};base64,${base64Body}`;
+}
+
+export function sanitizeProfileImageMode(
+  raw: unknown,
+  hasValidCustomAvatar = false,
+): ProfileImageMode {
+  if (raw === 'custom' && hasValidCustomAvatar) return 'custom';
+  if (raw === 'preset') return 'preset';
+  return hasValidCustomAvatar ? 'custom' : 'preset';
+}
+
+export function sanitizeAvatarUpdatedAt(raw: unknown): number | undefined {
+  const num = typeof raw === 'number' ? raw : Number(raw);
+  if (!Number.isFinite(num) || num <= 0) return undefined;
+  return Math.floor(num);
+}
+
+export function resolveInGameAvatar(input?: {
+  profileImageMode?: unknown;
+  avatarId?: unknown;
+  customAvatarUrl?: unknown;
+  photoUrl?: unknown;
+} | null): {
+  profileImageMode: ProfileImageMode;
+  avatarId: CeremonyAvatarId | null;
+  customAvatarUrl: string | null;
+  displayUrl: string | null;
+} {
+  if (!input || typeof input !== 'object') {
+    return {
+      profileImageMode: 'preset',
+      avatarId: null,
+      customAvatarUrl: null,
+      displayUrl: null,
+    };
+  }
+  const explicitCustom = sanitizeCustomAvatarDataUrl(input.customAvatarUrl);
+  const photoAsCustom =
+    input.customAvatarUrl === undefined ? sanitizeCustomAvatarDataUrl(input.photoUrl) : null;
+  const validCustom = explicitCustom ?? photoAsCustom;
+  const validPresetId = sanitizeAvatarId(
+    input.avatarId !== undefined ? input.avatarId : input.photoUrl,
+  );
+
+  if (input.profileImageMode === 'custom' && validCustom) {
+    return {
+      profileImageMode: 'custom',
+      avatarId: null,
+      customAvatarUrl: validCustom,
+      displayUrl: validCustom,
+    };
+  }
+  if (input.profileImageMode === 'preset') {
+    return {
+      profileImageMode: 'preset',
+      avatarId: validPresetId,
+      customAvatarUrl: null,
+      displayUrl: validPresetId ? getCeremonyAvatarDataUrlById(validPresetId) : null,
+    };
+  }
+  if (validCustom && !validPresetId) {
+    return {
+      profileImageMode: 'custom',
+      avatarId: null,
+      customAvatarUrl: validCustom,
+      displayUrl: validCustom,
+    };
+  }
+  if (validPresetId) {
+    return {
+      profileImageMode: 'preset',
+      avatarId: validPresetId,
+      customAvatarUrl: null,
+      displayUrl: getCeremonyAvatarDataUrlById(validPresetId),
+    };
+  }
+  return {
+    profileImageMode: 'preset',
+    avatarId: null,
+    customAvatarUrl: null,
+    displayUrl: null,
+  };
+}
+
+export function resolveInGameAvatarDisplayUrl(input?: {
+  profileImageMode?: unknown;
+  avatarId?: unknown;
+  customAvatarUrl?: unknown;
+  photoUrl?: unknown;
+} | null): string | null {
+  return resolveInGameAvatar(input).displayUrl;
 }
 
 export const NAME_CHANGE_COOLDOWN_DAYS = 7;

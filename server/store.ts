@@ -20,12 +20,12 @@ import {
 } from '../src/game/outfits.ts';
 import type { LeaderboardEntry, PlayerProfile, RunnerId } from '../src/game/types.ts';
 import {
-  getCeremonyAvatarDataUrlById,
   getNameChangeCooldownStatus,
   LEADERBOARD_TOP_LIMIT,
   normalizeAuthUsername,
   normalizeAuthUsernameKey,
-  sanitizeAvatarId,
+  resolveInGameAvatar,
+  sanitizeAvatarUpdatedAt,
   sanitizeLastNameChangedAt,
   validateOnboardingAge,
   validateOnboardingCountry,
@@ -33,6 +33,7 @@ import {
   validateStrictAuthUsername,
   type CeremonyAvatarId,
   type OnboardingGender,
+  type ProfileImageMode,
 } from '../src/services/profileHelpers.ts';
 import {
   normalizePhoneToE164,
@@ -80,7 +81,10 @@ export interface BunaBoltUserRecord {
   name?: string;
   username: string | null;
   passwordHash?: string;
+  profileImageMode?: ProfileImageMode;
   avatarId?: CeremonyAvatarId | null;
+  customAvatarUrl?: string | null;
+  avatarUpdatedAt?: number;
   photoUrl: string | null;
   phoneNumber?: string;
   age?: number;
@@ -104,11 +108,20 @@ export type PublicServerUserRecord = Omit<BunaBoltUserRecord, 'passwordHash'> & 
 
 export function toPublicServerUserRecord(record: BunaBoltUserRecord): PublicServerUserRecord {
   const { passwordHash, ...rest } = record;
-  const avatarId = sanitizeAvatarId(rest.avatarId ?? rest.photoUrl ?? null);
+  const resolvedAvatar = resolveInGameAvatar({
+    profileImageMode: rest.profileImageMode,
+    avatarId: rest.avatarId,
+    customAvatarUrl: rest.customAvatarUrl,
+    photoUrl: rest.photoUrl,
+  });
+  const avatarUpdatedAt = sanitizeAvatarUpdatedAt(rest.avatarUpdatedAt);
   return {
     ...rest,
-    avatarId,
-    photoUrl: avatarId ? getCeremonyAvatarDataUrlById(avatarId) : null,
+    profileImageMode: resolvedAvatar.profileImageMode,
+    avatarId: resolvedAvatar.avatarId,
+    customAvatarUrl: resolvedAvatar.customAvatarUrl,
+    ...(avatarUpdatedAt ? { avatarUpdatedAt } : {}),
+    photoUrl: resolvedAvatar.displayUrl,
     hasPassword: Boolean(passwordHash),
   };
 }
@@ -259,7 +272,10 @@ export interface PersistedSessionUser {
   telegramId: string;
   displayName: string;
   username: string | null;
+  profileImageMode?: ProfileImageMode;
   avatarId?: string | null;
+  customAvatarUrl?: string | null;
+  avatarUpdatedAt?: number;
   photoUrl: string | null;
   phoneNumber?: string;
   country?: string;
@@ -950,7 +966,10 @@ export function createServerUserAccount(
     displayName: string;
     username: string | null | undefined;
     passwordHash?: string;
+    profileImageMode?: ProfileImageMode;
     avatarId?: string | null;
+    customAvatarUrl?: string | null;
+    avatarUpdatedAt?: number;
     photoUrl: string | null;
     phoneNumber: string | null | undefined;
     age?: number | string;
@@ -1042,9 +1061,15 @@ export function createServerUserAccount(
     return { ...existing };
   }
 
-  const resolvedAvatarId = sanitizeAvatarId(
-    input.avatarId !== undefined ? input.avatarId : input.photoUrl,
-  );
+  const resolvedAvatar = resolveInGameAvatar({
+    profileImageMode: input.profileImageMode,
+    avatarId: input.avatarId,
+    customAvatarUrl: input.customAvatarUrl,
+    photoUrl: input.photoUrl,
+  });
+  const avatarUpdatedAt =
+    sanitizeAvatarUpdatedAt(input.avatarUpdatedAt) ??
+    (resolvedAvatar.displayUrl ? nowMs : undefined);
   const uid = `tg_${cleanId}`;
   const record: BunaBoltUserRecord = {
     uid,
@@ -1055,8 +1080,11 @@ export function createServerUserAccount(
     ...(typeof input.passwordHash === 'string' && input.passwordHash
       ? { passwordHash: input.passwordHash }
       : {}),
-    avatarId: resolvedAvatarId,
-    photoUrl: resolvedAvatarId ? getCeremonyAvatarDataUrlById(resolvedAvatarId) : null,
+    profileImageMode: resolvedAvatar.profileImageMode,
+    avatarId: resolvedAvatar.avatarId,
+    customAvatarUrl: resolvedAvatar.customAvatarUrl,
+    ...(avatarUpdatedAt ? { avatarUpdatedAt } : {}),
+    photoUrl: resolvedAvatar.displayUrl,
     phoneNumber: validatedPhone,
     ...(validatedAge !== undefined ? { age: validatedAge } : {}),
     ...(validatedGender ? { gender: validatedGender } : {}),
@@ -1095,7 +1123,10 @@ export function updateServerUserAccount(
     displayName: string;
     username?: string | null;
     passwordHash?: string;
+    profileImageMode?: ProfileImageMode;
     avatarId?: string | null;
+    customAvatarUrl?: string | null;
+    avatarUpdatedAt?: number;
     photoUrl?: string | null;
     phoneNumber?: string | null;
     age?: number | string;
@@ -1239,15 +1270,40 @@ export function updateServerUserAccount(
   const resolvedPasswordHash = existing?.passwordHash ?? input.passwordHash;
   const resolvedLanguage = cleanLanguage ?? existing?.language;
 
-  const resolvedAvatarId =
-    input.avatarId !== undefined
-      ? sanitizeAvatarId(input.avatarId)
-      : input.photoUrl !== undefined
-        ? sanitizeAvatarId(input.photoUrl)
-        : sanitizeAvatarId(existing?.avatarId ?? existing?.photoUrl ?? null);
-  const resolvedPhotoUrl = resolvedAvatarId
-    ? getCeremonyAvatarDataUrlById(resolvedAvatarId)
-    : null;
+  const existingAvatar = resolveInGameAvatar({
+    profileImageMode: existing?.profileImageMode,
+    avatarId: existing?.avatarId,
+    customAvatarUrl: existing?.customAvatarUrl,
+    photoUrl: existing?.photoUrl,
+  });
+  const existingAvatarUpdatedAt = sanitizeAvatarUpdatedAt(existing?.avatarUpdatedAt) ?? 0;
+
+  const hasAvatarUpdate =
+    input.profileImageMode !== undefined ||
+    input.avatarId !== undefined ||
+    input.customAvatarUrl !== undefined ||
+    input.photoUrl !== undefined;
+
+  const incomingAvatarUpdatedAt = sanitizeAvatarUpdatedAt(input.avatarUpdatedAt);
+  const isStaleAvatarUpdate =
+    hasAvatarUpdate &&
+    incomingAvatarUpdatedAt !== undefined &&
+    existingAvatarUpdatedAt > 0 &&
+    incomingAvatarUpdatedAt < existingAvatarUpdatedAt;
+
+  const resolvedAvatar =
+    hasAvatarUpdate && !isStaleAvatarUpdate
+      ? resolveInGameAvatar({
+          profileImageMode: input.profileImageMode,
+          avatarId: input.avatarId,
+          customAvatarUrl: input.customAvatarUrl,
+          photoUrl: input.photoUrl,
+        })
+      : existingAvatar;
+  const resolvedAvatarUpdatedAt =
+    hasAvatarUpdate && !isStaleAvatarUpdate
+      ? Math.max(incomingAvatarUpdatedAt ?? nowMs, existingAvatarUpdatedAt + 1)
+      : existingAvatarUpdatedAt || undefined;
 
   const updated: BunaBoltUserRecord = {
     uid,
@@ -1256,8 +1312,11 @@ export function updateServerUserAccount(
     name: trimmedName,
     username: validatedUsername,
     ...(resolvedPasswordHash ? { passwordHash: resolvedPasswordHash } : {}),
-    avatarId: resolvedAvatarId,
-    photoUrl: resolvedPhotoUrl,
+    profileImageMode: resolvedAvatar.profileImageMode,
+    avatarId: resolvedAvatar.avatarId,
+    customAvatarUrl: resolvedAvatar.customAvatarUrl,
+    ...(resolvedAvatarUpdatedAt ? { avatarUpdatedAt: resolvedAvatarUpdatedAt } : {}),
+    photoUrl: resolvedAvatar.displayUrl,
     phoneNumber: validatedPhone,
     ...(validatedAge !== undefined
       ? { age: validatedAge }
@@ -1314,8 +1373,11 @@ export function updateServerUserAccount(
     store.leaderboard[uid] = {
       ...store.leaderboard[uid],
       runnerName: trimmedName,
-      avatarId: resolvedAvatarId,
-      photoUrl: resolvedPhotoUrl,
+      profileImageMode: resolvedAvatar.profileImageMode,
+      avatarId: resolvedAvatar.avatarId,
+      customAvatarUrl: resolvedAvatar.customAvatarUrl,
+      ...(resolvedAvatarUpdatedAt ? { avatarUpdatedAt: resolvedAvatarUpdatedAt } : {}),
+      photoUrl: resolvedAvatar.displayUrl,
       country: updated.country ?? null,
     };
   }
@@ -1590,7 +1652,10 @@ function lookupPublicUserLeaderboardMeta(
 ): {
   hasUser: boolean;
   displayName: string | null;
+  profileImageMode: ProfileImageMode;
   avatarId: CeremonyAvatarId | null;
+  customAvatarUrl: string | null;
+  avatarUpdatedAt?: number;
   photoUrl: string | null;
   country: string | null;
 } {
@@ -1605,12 +1670,21 @@ function lookupPublicUserLeaderboardMeta(
     : typeof user?.name === 'string' && user.name.trim()
       ? user.name
       : null;
-  const avatarId = sanitizeAvatarId(user?.avatarId ?? user?.photoUrl ?? null);
+  const resolvedAvatar = resolveInGameAvatar({
+    profileImageMode: user?.profileImageMode,
+    avatarId: user?.avatarId,
+    customAvatarUrl: user?.customAvatarUrl,
+    photoUrl: user?.photoUrl,
+  });
+  const avatarUpdatedAt = sanitizeAvatarUpdatedAt(user?.avatarUpdatedAt);
   return {
     hasUser: Boolean(user),
     displayName: rawName ? sanitizeDisplayName(rawName, 32) : null,
-    avatarId,
-    photoUrl: avatarId ? getCeremonyAvatarDataUrlById(avatarId) : null,
+    profileImageMode: resolvedAvatar.profileImageMode,
+    avatarId: resolvedAvatar.avatarId,
+    customAvatarUrl: resolvedAvatar.customAvatarUrl,
+    ...(avatarUpdatedAt ? { avatarUpdatedAt } : {}),
+    photoUrl: resolvedAvatar.displayUrl,
     country: validateOnboardingCountry(user?.country ?? null),
   };
 }
@@ -1649,7 +1723,10 @@ function applyProfileBestToLeaderboardEntry(
   store.leaderboard[uid] = {
     userId: uid,
     runnerName,
+    profileImageMode: publicMeta.profileImageMode,
     avatarId: publicMeta.avatarId,
+    customAvatarUrl: publicMeta.customAvatarUrl,
+    ...(publicMeta.avatarUpdatedAt ? { avatarUpdatedAt: publicMeta.avatarUpdatedAt } : {}),
     photoUrl: publicMeta.photoUrl,
     country,
     score: bestScore,
@@ -2107,7 +2184,10 @@ export function submitServerLeaderboardRun(
   const nextEntry: LeaderboardEntry & { updatedAtMs: number; lastRunId?: string } = {
     userId: uid,
     runnerName: publicMeta.displayName ?? cleanName,
+    profileImageMode: publicMeta.profileImageMode,
     avatarId,
+    customAvatarUrl: publicMeta.customAvatarUrl,
+    ...(publicMeta.avatarUpdatedAt ? { avatarUpdatedAt: publicMeta.avatarUpdatedAt } : {}),
     photoUrl,
     country,
     score,
@@ -2239,7 +2319,10 @@ export function listServerLeaderboard(
     byUser.set(entry.userId, {
       ...entry,
       runnerName: publicMeta.displayName ?? sanitizeDisplayName(entry.runnerName, 32),
+      profileImageMode: publicMeta.profileImageMode,
       avatarId: publicMeta.avatarId,
+      customAvatarUrl: publicMeta.customAvatarUrl,
+      ...(publicMeta.avatarUpdatedAt ? { avatarUpdatedAt: publicMeta.avatarUpdatedAt } : {}),
       photoUrl: publicMeta.photoUrl,
       country: publicMeta.country ?? validateOnboardingCountry(entry.country ?? null),
     });
@@ -2269,7 +2352,10 @@ export function listServerLeaderboard(
       userId: user.uid,
       runnerName:
         publicMeta.displayName ?? sanitizeDisplayName(existing?.runnerName || profile.displayName, 32),
+      profileImageMode: publicMeta.profileImageMode,
       avatarId: publicMeta.avatarId,
+      customAvatarUrl: publicMeta.customAvatarUrl,
+      ...(publicMeta.avatarUpdatedAt ? { avatarUpdatedAt: publicMeta.avatarUpdatedAt } : {}),
       photoUrl: publicMeta.photoUrl,
       country: publicMeta.country ?? validateOnboardingCountry(existing?.country ?? null),
       score: bestScore,

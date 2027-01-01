@@ -34,6 +34,7 @@ import type {
   PlayerProfile,
   PlayerUpgrades,
   PowerUpType,
+  ProfileImageMode,
   RunnerId,
   RunnerOutfitId,
   RunStats,
@@ -50,6 +51,8 @@ import {
 } from './telegramAuth';
 import {
   LEADERBOARD_TOP_LIMIT,
+  resolveInGameAvatar,
+  sanitizeAvatarUpdatedAt,
 } from './profileHelpers';
 
 const LOCAL_PROFILE_KEY = 'buna_bolt_profile_v1';
@@ -501,10 +504,22 @@ function normalizeClientLeaderboardEntry(entry: LeaderboardEntry): LeaderboardEn
   const bestScore = Math.max(0, Math.floor(entry.bestScore ?? entry.score ?? 0));
   const updatedAtMs = entry.updatedAtMs ?? entry.updatedAt;
   const achievedAtMs = entry.achievedAtMs ?? entry.achievedAt ?? updatedAtMs;
+  const resolvedAvatar = resolveInGameAvatar({
+    profileImageMode: entry.profileImageMode,
+    avatarId: entry.avatarId,
+    customAvatarUrl: entry.customAvatarUrl,
+    photoUrl: entry.photoUrl,
+  });
+  const avatarUpdatedAt = sanitizeAvatarUpdatedAt(entry.avatarUpdatedAt);
   return {
     ...entry,
     userId,
     tg_user_id: userId,
+    profileImageMode: resolvedAvatar.profileImageMode,
+    avatarId: resolvedAvatar.avatarId,
+    customAvatarUrl: resolvedAvatar.customAvatarUrl,
+    ...(avatarUpdatedAt ? { avatarUpdatedAt } : {}),
+    photoUrl: resolvedAvatar.displayUrl,
     score: bestScore,
     bestScore,
     ...(typeof updatedAtMs === 'number' ? { updatedAtMs, updatedAt: updatedAtMs } : {}),
@@ -530,7 +545,10 @@ export function buildReconciledLeaderboardSnapshot(
   playerProfile: Pick<PlayerProfile, 'uid' | 'displayName' | 'bestScore' | 'bestDistance' | 'selectedRunner' | 'updatedAtMs'> | null | undefined,
   playerMeta?: {
     username?: string | null;
+    profileImageMode?: ProfileImageMode;
     avatarId?: string | null;
+    customAvatarUrl?: string | null;
+    avatarUpdatedAt?: number;
     photoUrl?: string | null;
     country?: string | null;
   } | null,
@@ -549,6 +567,21 @@ export function buildReconciledLeaderboardSnapshot(
   if (uid && uid.startsWith('tg_') && candidateBest > 0) {
     const existing = byUser.get(uid);
     const existingScore = Math.max(0, Math.floor(existing?.bestScore ?? existing?.score ?? 0));
+    const playerAvatar = resolveInGameAvatar(
+      playerMeta
+        ? {
+            profileImageMode: playerMeta.profileImageMode,
+            avatarId: playerMeta.avatarId,
+            customAvatarUrl: playerMeta.customAvatarUrl,
+            photoUrl: playerMeta.photoUrl,
+          }
+        : existing ?? null,
+    );
+    const playerAvatarTs = sanitizeAvatarUpdatedAt(playerMeta?.avatarUpdatedAt);
+    const existingAvatarTs = sanitizeAvatarUpdatedAt(existing?.avatarUpdatedAt);
+    const usePlayerAvatar =
+      Boolean(playerMeta) &&
+      (!existing || !existingAvatarTs || !playerAvatarTs || playerAvatarTs >= existingAvatarTs);
     if (!existing || candidateBest > existingScore) {
       const ts =
         typeof playerProfile?.updatedAtMs === 'number' &&
@@ -556,13 +589,22 @@ export function buildReconciledLeaderboardSnapshot(
         playerProfile.updatedAtMs > 0
           ? Math.floor(playerProfile.updatedAtMs)
           : existing?.achievedAtMs ?? existing?.updatedAtMs ?? Date.now();
+      const chosenAvatar = usePlayerAvatar
+        ? playerAvatar
+        : resolveInGameAvatar(existing ?? null);
+      const chosenAvatarTs = usePlayerAvatar
+        ? playerAvatarTs ?? existingAvatarTs
+        : existingAvatarTs;
       byUser.set(uid, {
         userId: uid,
         tg_user_id: uid,
         runnerName: sanitizeDisplayName(playerProfile?.displayName || existing?.runnerName || 'Runner', 32),
         username: playerMeta?.username ?? existing?.username ?? null,
-        avatarId: playerMeta?.avatarId ?? existing?.avatarId ?? null,
-        photoUrl: playerMeta?.photoUrl ?? existing?.photoUrl ?? null,
+        profileImageMode: chosenAvatar.profileImageMode,
+        avatarId: chosenAvatar.avatarId,
+        customAvatarUrl: chosenAvatar.customAvatarUrl,
+        ...(chosenAvatarTs ? { avatarUpdatedAt: chosenAvatarTs } : {}),
+        photoUrl: chosenAvatar.displayUrl,
         country: playerMeta?.country ?? existing?.country ?? null,
         countryCode: existing?.countryCode ?? null,
         score: candidateBest,
@@ -577,6 +619,15 @@ export function buildReconciledLeaderboardSnapshot(
         updatedAt: ts,
         achievedAtMs: ts,
         achievedAt: ts,
+      });
+    } else if (existing && usePlayerAvatar) {
+      byUser.set(uid, {
+        ...existing,
+        profileImageMode: playerAvatar.profileImageMode,
+        avatarId: playerAvatar.avatarId,
+        customAvatarUrl: playerAvatar.customAvatarUrl,
+        ...(playerAvatarTs ? { avatarUpdatedAt: playerAvatarTs } : {}),
+        photoUrl: playerAvatar.displayUrl,
       });
     }
   }

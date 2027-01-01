@@ -19,10 +19,21 @@ import {
   isValidCeremonyAvatarId,
 } from '../src/services/coffeeCeremonyAvatars.ts';
 import {
+  CUSTOM_AVATAR_MAX_CHARS,
+  resolveInGameAvatar,
   sanitizeAvatarId,
   sanitizeAvatarOrPresetUrl,
   sanitizeAvatarPhotoUrl,
+  sanitizeCustomAvatarDataUrl,
 } from '../src/services/profileHelpers.ts';
+import {
+  clampCropPan,
+  computeCoverScale,
+  computeCropDrawTransform,
+  getRotatedDimensions,
+  MAX_UPLOAD_FILE_BYTES,
+  validateAvatarImageFile,
+} from '../src/services/avatarUpload.ts';
 import {
   compareLeaderboardEntries,
   createServerDefaultProfile,
@@ -42,7 +53,7 @@ import {
   reconcileCloudAndLocalProfiles,
 } from '../src/services/progression.ts';
 
-test('strict 18-value ceremony avatarId allowlist blocks external URLs, uploads, and unknown IDs', () => {
+test('strict 18-value ceremony avatarId allowlist blocks external URLs, SVG/script injection, and allows safe WebP crops', () => {
   assert.equal(CEREMONY_AVATAR_IDS.length, 18);
   for (const id of CEREMONY_AVATAR_IDS) {
     assert.equal(isValidCeremonyAvatarId(id), true);
@@ -57,7 +68,18 @@ test('strict 18-value ceremony avatarId allowlist blocks external URLs, uploads,
   assert.equal(sanitizeAvatarPhotoUrl('data:image/jpeg;base64,/9j/4AAQ='), null);
   assert.equal(sanitizeAvatarOrPresetUrl('data:image/png;base64,iVBORw0KGgo='), null);
   assert.equal(sanitizeAvatarOrPresetUrl('javascript:alert(1)'), null);
-  assert.equal(fs.existsSync('src/services/avatarUpload.ts'), false);
+
+  const sampleWebp = `data:image/webp;base64,${'UklGRiQAAABXRUJQVlA4IBgAAAAwAQCdASoBAAEAAwA0JaQAA3AA/vuUAAA='}`;
+  assert.equal(sanitizeCustomAvatarDataUrl(sampleWebp), sampleWebp);
+  assert.equal(sanitizeCustomAvatarDataUrl('https://t.me/i/userpic/320/user.jpg'), null);
+  assert.equal(sanitizeCustomAvatarDataUrl('data:image/svg+xml,<svg/>'), null);
+  assert.equal(sanitizeCustomAvatarDataUrl('javascript:alert(1)'), null);
+  assert.equal(
+    sanitizeCustomAvatarDataUrl(`data:image/webp;base64,${'A'.repeat(CUSTOM_AVATAR_MAX_CHARS)}`),
+    null,
+  );
+  assert.equal(fs.existsSync('src/services/avatarUpload.ts'), true);
+  assert.equal(fs.existsSync('src/components/AvatarCropModal.tsx'), true);
 });
 
 test('registered credentials are permanently locked and unregistered phones never create shadow accounts', async () => {
@@ -155,7 +177,7 @@ test('cross-device sync uses monotonic revision and resetAtMs epoch without adva
   }
 });
 
-test('leaderboard tie-breaking is deterministic and UI has zero syncing badges or upload controls', () => {
+test('leaderboard tie-breaking is deterministic and UI wires safe custom upload + cropper controls cleanly', () => {
   const tgA = '995511003';
   const tgB = '995511004';
   deleteServerAccountCompletely(tgA, `tg_${tgA}`);
@@ -222,12 +244,24 @@ test('leaderboard tie-breaking is deterministic and UI has zero syncing badges o
   assert.ok(!titleSrc.includes('Syncing...'), 'TitleOverlay must not render Syncing pill');
 
   const profileSlice = modalsSrc.slice(modalsSrc.indexOf('export function ProfileModal'));
-  assert.ok(!profileSlice.includes('type="file"'), 'ProfileModal must not allow file uploads');
+  assert.ok(profileSlice.includes('type="file"'), 'ProfileModal must expose Upload Picture file input');
+  assert.ok(profileSlice.includes('accept="image/jpeg,image/png,image/webp"'), 'ProfileModal upload input must restrict to JPG/PNG/WebP');
+  assert.ok(profileSlice.includes('Upload Picture'), 'ProfileModal must label Upload Picture CTA');
+  assert.ok(profileSlice.includes('profile-remove-photo-btn'), 'ProfileModal must preserve Venn-diagram remove button');
   assert.ok(profileSlice.includes('permanently locked after Sign-Up'), 'ProfileModal must show locked credentials notice');
 
   const onboardingSrc = fs.readFileSync('src/components/OnboardingAuthModal.tsx', 'utf8');
-  assert.ok(!onboardingSrc.includes('type="file"'), 'OnboardingAuthModal must not allow file uploads');
+  assert.ok(onboardingSrc.includes('type="file"'), 'OnboardingAuthModal Sign-Up picker must expose Upload Picture file input');
+  assert.ok(onboardingSrc.includes('accept="image/jpeg,image/png,image/webp"'), 'OnboardingAuthModal upload input must restrict to JPG/PNG/WebP');
+  assert.ok(onboardingSrc.includes('Upload Picture'), 'OnboardingAuthModal must label Upload Picture CTA');
+  assert.ok(onboardingSrc.includes('auth-profile-remove-photo-btn'), 'OnboardingAuthModal must preserve Venn-diagram remove button');
   assert.ok(onboardingSrc.includes('t.me/spursfanforever (Heni Martin)'), 'Forgot password view must point to Support');
+
+  const cropModalSrc = fs.readFileSync('src/components/AvatarCropModal.tsx', 'utf8');
+  assert.ok(cropModalSrc.includes('Rotate 90°'), 'AvatarCropModal must include Rotate 90° button');
+  assert.ok(cropModalSrc.includes('Reset Crop'), 'AvatarCropModal must include Reset Crop button');
+  assert.ok(cropModalSrc.includes('Apply Crop'), 'AvatarCropModal must include Apply Crop button');
+  assert.ok(cropModalSrc.includes('aspect-square'), 'AvatarCropModal must enforce a locked 1:1 square stage');
 });
 
 test('leaderboard achievedAtMs tie-breaking, snapshot seeding, SSE stream, and client sync guards', () => {
@@ -337,3 +371,173 @@ test('leaderboard achievedAtMs tie-breaking, snapshot seeding, SSE stream, and c
   assert.ok(worldSrc.includes('resolveCutsceneCameraClearance('), 'world.ts must apply post-spring camera collision clearance');
   assert.ok(worldSrc.includes('clampCameraLookSlope('), 'world.ts must clamp post-spring look slope');
 });
+
+test('square cropper geometry clamps pan/zoom without empty margins across rotations and validates files', () => {
+  assert.equal(validateAvatarImageFile({ name: 'photo.jpg', type: 'image/jpeg', size: 1024 }).valid, true);
+  assert.equal(validateAvatarImageFile({ name: 'photo.png', type: 'image/png', size: 2048 }).valid, true);
+  assert.equal(validateAvatarImageFile({ name: 'photo.webp', type: 'image/webp', size: 2048 }).valid, true);
+  assert.equal(validateAvatarImageFile({ name: 'bad.svg', type: 'image/svg+xml', size: 512 }).valid, false);
+  assert.equal(validateAvatarImageFile({ name: 'bad.gif', type: 'image/gif', size: 512 }).valid, false);
+  assert.equal(validateAvatarImageFile({ name: 'empty.jpg', type: 'image/jpeg', size: 0 }).valid, false);
+  assert.equal(validateAvatarImageFile({ name: 'huge.webp', type: 'image/webp', size: MAX_UPLOAD_FILE_BYTES + 1 }).valid, false);
+
+  // Landscape 1600x900 photo at 0° vs 90° rotation inside a 280x280 square stage
+  assert.deepEqual(getRotatedDimensions(1600, 900, 0), { width: 1600, height: 900 });
+  assert.deepEqual(getRotatedDimensions(1600, 900, 90), { width: 900, height: 1600 });
+
+  const scale0 = computeCoverScale(1600, 900, 0, 280);
+  assert.ok(Math.abs(scale0 - 280 / 900) < 1e-6);
+  const pan0At1x = clampCropPan({
+    panX: 9999,
+    panY: 9999,
+    zoom: 1,
+    imageWidth: 1600,
+    imageHeight: 900,
+    rotationDeg: 0,
+    viewportSize: 280,
+  });
+  // Vertical is exact cover height at zoom=1 -> maxPanY=0; horizontal overflows -> maxPanX > 0
+  assert.equal(pan0At1x.maxPanY, 0);
+  assert.equal(pan0At1x.panY, 0);
+  assert.ok(pan0At1x.maxPanX > 100);
+  assert.equal(pan0At1x.panX, pan0At1x.maxPanX);
+
+  const transform90 = computeCropDrawTransform({
+    imageWidth: 1600,
+    imageHeight: 900,
+    viewportSize: 280,
+    zoom: 2,
+    panX: -5000,
+    panY: 5000,
+    rotationDeg: 90,
+  });
+  assert.equal(transform90.rotationDeg, 90);
+  assert.equal(transform90.zoom, 2);
+  assert.ok(transform90.centerX >= 0 && transform90.centerY >= 0);
+  // Drawn half-width must always reach >= viewport/2 from clamped center
+  const rotatedDims90 = getRotatedDimensions(1600, 900, 90);
+  const halfW = (rotatedDims90.width * transform90.effectiveScale) / 2;
+  const halfH = (rotatedDims90.height * transform90.effectiveScale) / 2;
+  assert.ok(transform90.centerX - halfW <= 1e-6 && transform90.centerX + halfW >= 280 - 1e-6);
+  assert.ok(transform90.centerY - halfH <= 1e-6 && transform90.centerY + halfH >= 280 - 1e-6);
+});
+
+test('server custom WebP avatar persistence, monotonic cross-device sync, reset preservation, and account deletion', () => {
+  const tgId = '995511099';
+  const uid = `tg_${tgId}`;
+  deleteServerAccountCompletely(tgId, uid);
+
+  const customWebp1 = `data:image/webp;base64,${'UklGRiQAAABXRUJQVlA4IBgAAAAwAQCdASoBAAEAAwA0JaQAA3AA/vuUAAA='}`;
+  const customWebp2 = `data:image/webp;base64,${'UklGRkoAAABXRUJQVlA4ID4AAAAQAgCdASoCAAMAAUAmJZgCdAEO+gAA/v8AAA=='}`;
+
+  try {
+    const t0 = Date.UTC(2026, 7, 1, 10, 0, 0);
+    const created = createServerUserAccount(
+      {
+        telegramId: tgId,
+        displayName: 'Crop Runner',
+        username: 'crop_runner_99',
+        phoneNumber: '+251911999899',
+        profileImageMode: 'custom',
+        avatarId: null,
+        customAvatarUrl: customWebp1,
+        avatarUpdatedAt: t0,
+        photoUrl: 'https://t.me/i/userpic/320/ignored.jpg',
+      },
+      t0,
+    );
+    assert.equal(created.profileImageMode, 'custom');
+    assert.equal(created.avatarId, null);
+    assert.equal(created.customAvatarUrl, customWebp1);
+    assert.equal(created.photoUrl, customWebp1);
+
+    // Submit score and check leaderboard renders custom WebP avatar
+    submitServerLeaderboardRun(
+      uid,
+      'Crop Runner',
+      { distance: 1250, multiplier: 2, sini: 5, powerups: 1, rekebots: 0 },
+      t0 + 1000,
+    );
+    const board1 = listServerLeaderboard(10, t0 + 1500).filter((e) => e.userId === uid);
+    assert.equal(board1.length, 1);
+    assert.equal(board1[0].profileImageMode, 'custom');
+    assert.equal(board1[0].customAvatarUrl, customWebp1);
+    assert.equal(board1[0].avatarId, null);
+
+    // Update to newer custom crop
+    const updatedCustom = updateServerUserAccount(
+      {
+        telegramId: tgId,
+        displayName: 'Crop Runner',
+        profileImageMode: 'custom',
+        avatarId: null,
+        customAvatarUrl: customWebp2,
+        avatarUpdatedAt: t0 + 5000,
+        photoUrl: customWebp2,
+      },
+      t0 + 5000,
+    );
+    assert.equal(updatedCustom.customAvatarUrl, customWebp2);
+
+    // Stale offline device cannot overwrite newer custom avatar with older preset
+    const afterStalePreset = updateServerUserAccount(
+      {
+        telegramId: tgId,
+        displayName: 'Crop Runner',
+        profileImageMode: 'preset',
+        avatarId: 'jebena_pour',
+        customAvatarUrl: null,
+        avatarUpdatedAt: t0 + 2000,
+        photoUrl: null,
+      },
+      t0 + 6000,
+    );
+    assert.equal(afterStalePreset.profileImageMode, 'custom');
+    assert.equal(afterStalePreset.customAvatarUrl, customWebp2);
+
+    // Newer clear (Venn-diagram X) clears both customAvatarUrl and avatarId cleanly
+    const cleared = updateServerUserAccount(
+      {
+        telegramId: tgId,
+        displayName: 'Crop Runner',
+        profileImageMode: 'preset',
+        avatarId: null,
+        customAvatarUrl: null,
+        avatarUpdatedAt: t0 + 8000,
+        photoUrl: null,
+      },
+      t0 + 8000,
+    );
+    assert.equal(cleared.profileImageMode, 'preset');
+    assert.equal(cleared.customAvatarUrl, null);
+    assert.equal(cleared.avatarId, null);
+    assert.equal(cleared.photoUrl, null);
+
+    // Re-apply custom crop, verify Reset All Progress preserves account avatar while resetting score
+    updateServerUserAccount(
+      {
+        telegramId: tgId,
+        displayName: 'Crop Runner',
+        profileImageMode: 'custom',
+        avatarId: null,
+        customAvatarUrl: customWebp1,
+        avatarUpdatedAt: t0 + 9000,
+        photoUrl: customWebp1,
+      },
+      t0 + 9000,
+    );
+    const resetProfile = resetServerProfileAndScore(uid, 'Crop Runner', t0 + 10_000);
+    assert.equal(resetProfile.bestScore, 0);
+    const resolvedAfterReset = resolveInGameAvatar(
+      updateServerUserAccount(
+        { telegramId: tgId, displayName: 'Crop Runner' },
+        t0 + 11_000,
+      ),
+    );
+    assert.equal(resolvedAfterReset.profileImageMode, 'custom');
+    assert.equal(resolvedAfterReset.customAvatarUrl, customWebp1);
+  } finally {
+    deleteServerAccountCompletely(tgId, uid);
+  }
+});
+

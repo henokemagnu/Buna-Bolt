@@ -8,9 +8,11 @@ import {
 import { normalizePhoneToE164, PHONE_AUTH_ERRORS, sanitizeE164Phone } from './phoneFormat';
 import {
   normalizeAuthUsername,
-  sanitizeAvatarId,
+  resolveInGameAvatar,
+  sanitizeAvatarUpdatedAt,
   validateStrictAuthPassword,
   validateStrictAuthUsername,
+  type ProfileImageMode,
 } from './profileHelpers';
 import {
   getLocalUserByTelegramId,
@@ -30,7 +32,10 @@ export interface TelegramUser {
   telegramId: string;
   displayName: string;
   username: string | null;
+  profileImageMode?: ProfileImageMode;
   avatarId?: string | null;
+  customAvatarUrl?: string | null;
+  avatarUpdatedAt?: number;
   photoUrl: string | null;
   phoneNumber?: string;
   country?: string;
@@ -1166,6 +1171,10 @@ export async function signUpWithCredentials(params: {
   password: string;
   displayName?: string;
   language?: string;
+  profileImageMode?: ProfileImageMode;
+  avatarId?: string | null;
+  customAvatarUrl?: string | null;
+  avatarUpdatedAt?: number;
   photoUrl?: string | null;
 }): Promise<{ user: TelegramUser; account: BunaBoltUserRecord; redirectTo: 'profile_adjust' }> {
   const usernameCheck = validateStrictAuthUsername(params.username);
@@ -1200,6 +1209,20 @@ export async function signUpWithCredentials(params: {
   const cleanDisplayName = params.displayName
     ? sanitizeAccountDisplayName(params.displayName)
     : '';
+  const hasAvatarParam =
+    params.profileImageMode !== undefined ||
+    params.avatarId !== undefined ||
+    params.customAvatarUrl !== undefined ||
+    params.photoUrl !== undefined;
+  const resolvedAvatar = hasAvatarParam
+    ? resolveInGameAvatar({
+        profileImageMode: params.profileImageMode,
+        avatarId: params.avatarId,
+        customAvatarUrl: params.customAvatarUrl,
+        photoUrl: params.photoUrl,
+      })
+    : null;
+  const validAvatarUpdatedAt = sanitizeAvatarUpdatedAt(params.avatarUpdatedAt);
 
   const resp = await fetchWithTimeout(
     '/api/auth/signup',
@@ -1217,8 +1240,13 @@ export async function signUpWithCredentials(params: {
         password: passwordCheck.password,
         ...(cleanDisplayName ? { displayName: cleanDisplayName, name: cleanDisplayName } : {}),
         ...(params.language ? { language: params.language } : {}),
-        ...(params.photoUrl !== undefined
-          ? { avatarId: sanitizeAvatarId(params.photoUrl) }
+        ...(resolvedAvatar
+          ? {
+              profileImageMode: resolvedAvatar.profileImageMode,
+              avatarId: resolvedAvatar.avatarId,
+              customAvatarUrl: resolvedAvatar.customAvatarUrl,
+              ...(validAvatarUpdatedAt ? { avatarUpdatedAt: validAvatarUpdatedAt } : {}),
+            }
           : {}),
       }),
     },
@@ -1264,6 +1292,10 @@ export async function completeTelegramAccountCreation(params: {
   displayName: string;
   username?: string | null;
   password?: string;
+  profileImageMode?: ProfileImageMode;
+  avatarId?: string | null;
+  customAvatarUrl?: string | null;
+  avatarUpdatedAt?: number;
   photoUrl?: string | null;
   age?: number;
   gender?: string;
@@ -1274,6 +1306,21 @@ export async function completeTelegramAccountCreation(params: {
   if (!cleanName) {
     throw new TelegramAuthError('Please enter a display name.');
   }
+
+  const hasAvatarParam =
+    params.profileImageMode !== undefined ||
+    params.avatarId !== undefined ||
+    params.customAvatarUrl !== undefined ||
+    params.photoUrl !== undefined;
+  const resolvedAvatar = hasAvatarParam
+    ? resolveInGameAvatar({
+        profileImageMode: params.profileImageMode,
+        avatarId: params.avatarId,
+        customAvatarUrl: params.customAvatarUrl,
+        photoUrl: params.photoUrl,
+      })
+    : null;
+  const validAvatarUpdatedAt = sanitizeAvatarUpdatedAt(params.avatarUpdatedAt);
 
   const resp = await fetchWithTimeout(
     '/api/auth/telegram/register',
@@ -1288,8 +1335,13 @@ export async function completeTelegramAccountCreation(params: {
         name: cleanName,
         ...(params.username !== undefined ? { username: params.username } : {}),
         ...(params.password ? { password: params.password } : {}),
-        ...(params.photoUrl !== undefined
-          ? { avatarId: sanitizeAvatarId(params.photoUrl) }
+        ...(resolvedAvatar
+          ? {
+              profileImageMode: resolvedAvatar.profileImageMode,
+              avatarId: resolvedAvatar.avatarId,
+              customAvatarUrl: resolvedAvatar.customAvatarUrl,
+              ...(validAvatarUpdatedAt ? { avatarUpdatedAt: validAvatarUpdatedAt } : {}),
+            }
           : {}),
         ...(params.age !== undefined ? { age: params.age } : {}),
         ...(params.gender !== undefined ? { gender: params.gender } : {}),
@@ -1330,7 +1382,10 @@ export async function updateTelegramAccountProfile(params: {
   phoneNumber?: string;
   countryDialCode?: string;
   password?: string;
+  profileImageMode?: ProfileImageMode;
   avatarId?: string | null;
+  customAvatarUrl?: string | null;
+  avatarUpdatedAt?: number;
   photoUrl: string | null;
   age: number;
   gender: string;
@@ -1372,6 +1427,14 @@ export async function updateTelegramAccountProfile(params: {
     validatedPhone = cleanPhone;
   }
 
+  const resolvedAvatar = resolveInGameAvatar({
+    profileImageMode: params.profileImageMode,
+    avatarId: params.avatarId,
+    customAvatarUrl: params.customAvatarUrl,
+    photoUrl: params.photoUrl,
+  });
+  const validAvatarUpdatedAt = sanitizeAvatarUpdatedAt(params.avatarUpdatedAt);
+
   const resp = await fetchWithTimeout(
     '/api/auth/telegram/profile',
     {
@@ -1388,7 +1451,10 @@ export async function updateTelegramAccountProfile(params: {
         ...(validatedPhone !== undefined ? { phoneNumber: validatedPhone } : {}),
         ...(params.countryDialCode ? { countryDialCode: params.countryDialCode } : {}),
         ...(params.password ? { password: params.password } : {}),
-        avatarId: sanitizeAvatarId(params.avatarId ?? params.photoUrl),
+        profileImageMode: resolvedAvatar.profileImageMode,
+        avatarId: resolvedAvatar.avatarId,
+        customAvatarUrl: resolvedAvatar.customAvatarUrl,
+        ...(validAvatarUpdatedAt ? { avatarUpdatedAt: validAvatarUpdatedAt } : {}),
         age: params.age,
         gender: params.gender,
         country: params.country,

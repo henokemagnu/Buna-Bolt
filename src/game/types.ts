@@ -260,12 +260,17 @@ export interface PlayerProfile {
   resetAtMs?: number;
 }
 
+export type ProfileImageMode = 'preset' | 'custom';
+
 export interface LeaderboardEntry {
   userId: string;
   tg_user_id?: string;
   runnerName: string;
   username?: string | null;
+  profileImageMode?: ProfileImageMode;
   avatarId?: string | null;
+  customAvatarUrl?: string | null;
+  avatarUpdatedAt?: number;
   photoUrl?: string | null;
   country?: string | null;
   countryCode?: string | null;
