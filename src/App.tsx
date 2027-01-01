@@ -2931,6 +2931,9 @@ function BunaBoltApp() {
             lastSyncedAtMs={leaderboardLastSyncedAtMs}
             profile={profile}
             isSignedIn={Boolean(telegramUser)}
+            currentUserAvatarId={activeSession?.avatarId ?? telegramUser?.avatarId ?? null}
+            currentUserProfileImageMode={activeSession?.profileImageMode ?? telegramUser?.profileImageMode ?? 'preset'}
+            currentUserCustomAvatarUrl={activeSession?.customAvatarUrl ?? telegramUser?.customAvatarUrl ?? null}
             currentUserPhotoUrl={resolveInGameAvatarDisplayUrl({
               profileImageMode: activeSession?.profileImageMode ?? telegramUser?.profileImageMode,
               avatarId: activeSession?.avatarId ?? telegramUser?.avatarId ?? null,

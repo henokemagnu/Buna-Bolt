@@ -803,13 +803,24 @@ test('new sign-ups read live Top 10 immediately while excluded until finishing t
     assert.ok(serverSrc.includes('account.hasCompletedRun || (account.runsCount ?? 0) >= 1'));
     const appSrc = fs.readFileSync(path.resolve('src/App.tsx'), 'utf8');
     assert.ok(appSrc.includes('if ((profileRef.current?.runsCompleted ?? 0) < 1) return;'));
+    assert.ok(appSrc.includes('currentUserAvatarId={activeSession?.avatarId ?? telegramUser?.avatarId ?? null}'));
+    assert.ok(appSrc.includes('currentUserProfileImageMode={activeSession?.profileImageMode ?? telegramUser?.profileImageMode ?? \'preset\'}'));
+    assert.ok(appSrc.includes('currentUserCustomAvatarUrl={activeSession?.customAvatarUrl ?? telegramUser?.customAvatarUrl ?? null}'));
+
     const modalsSrc = fs.readFileSync(path.resolve('src/components/Modals.tsx'), 'utf8');
     assert.ok(modalsSrc.includes('leaderboard-unranked-notice'));
+    assert.ok(modalsSrc.includes('leaderboard-self-badge'));
+    assert.ok(modalsSrc.includes('YOU'));
+    assert.ok(modalsSrc.includes('border-[#38bdf8]'));
+    assert.ok(modalsSrc.includes('leaderboard-pinned-self-row'));
+    assert.ok(modalsSrc.includes('leaderboard-pinned-rank-number'));
+    assert.ok(modalsSrc.includes('11+'));
   } finally {
     deleteServerAccountCompletely(veteranTg, veteranUid);
     deleteServerAccountCompletely(newbieTg, newbieUid);
   }
 });
+
 
 
 

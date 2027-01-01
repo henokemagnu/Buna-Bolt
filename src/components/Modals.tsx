@@ -144,6 +144,7 @@ import {
   validateOnboardingAge,
   validateOnboardingCountry,
   validateOnboardingGender,
+  type CeremonyAvatarId,
   type OnboardingGender,
 } from '../services/profileHelpers';
 import { validateAvatarImageFile } from '../services/avatarUpload';
@@ -1345,6 +1346,9 @@ interface LeaderboardModalProps {
   isSignedIn: boolean;
   currentUserPhotoUrl?: string | null;
   currentUserCountry?: string | null;
+  currentUserAvatarId?: CeremonyAvatarId | string | null;
+  currentUserProfileImageMode?: ProfileImageMode;
+  currentUserCustomAvatarUrl?: string | null;
   onSignIn: () => void;
   onRefresh: () => void;
   onClose: () => void;
@@ -1360,6 +1364,9 @@ export function LeaderboardModal({
   isSignedIn,
   currentUserPhotoUrl,
   currentUserCountry,
+  currentUserAvatarId,
+  currentUserProfileImageMode,
+  currentUserCustomAvatarUrl,
   onSignIn,
   onRefresh,
   onClose,
@@ -1378,6 +1385,10 @@ export function LeaderboardModal({
   const formattedErrorLabel = errorCode
     ? `${errorCode}${error && !error.includes(errorCode) ? `: ${error}` : ''}`
     : error || (modalSyncStatus === 'offline' ? t.syncOffline : t.retry);
+
+  const isSelfInTop10 = topEntries.some((e) => e.userId === profile.uid);
+  const hasCompletedAtLeastOneRun = (profile.runsCompleted ?? 0) >= 1 && profile.bestScore > 0;
+  const showPinnedOutsideCard = isSignedIn && hasCompletedAtLeastOneRun && !isSelfInTop10;
 
   return (
     <div
@@ -1434,15 +1445,6 @@ export function LeaderboardModal({
               <TelegramSvgIcon className="w-3.5 h-3.5" />
               <span>{t.signIn}</span>
             </button>
-          </div>
-        )}
-
-        {isSignedIn && (profile.runsCompleted ?? 0) < 1 && topEntries.length > 0 && (
-          <div
-            data-testid="leaderboard-unranked-notice"
-            className="mb-2.5 px-3 py-2 rounded-xl bg-[#1a0d05]/90 border border-[#78350f] text-[11px] text-[#fde68a]"
-          >
-            {t.finishRunToRank}
           </div>
         )}
 
@@ -1514,13 +1516,19 @@ export function LeaderboardModal({
 
               const rowBannerClass =
                 idx === 0
-                  ? 'bg-gradient-to-r from-[#784b06] via-[#b47409] to-[#4e3004] border-[#fde047] shadow-[0_4px_16px_rgba(250,204,21,0.28)]'
+                  ? isMe
+                    ? 'bg-gradient-to-r from-[#784b06] via-[#b47409] to-[#4e3004] border-[#38bdf8] shadow-[0_0_16px_rgba(56,189,248,0.45)] ring-1 ring-[#38bdf8]'
+                    : 'bg-gradient-to-r from-[#784b06] via-[#b47409] to-[#4e3004] border-[#fde047] shadow-[0_4px_16px_rgba(250,204,21,0.28)]'
                   : idx === 1
-                    ? 'bg-gradient-to-r from-[#334155] via-[#475569] to-[#1e293b] border-[#e2e8f0] shadow-[0_4px_14px_rgba(226,232,240,0.2)]'
+                    ? isMe
+                      ? 'bg-gradient-to-r from-[#334155] via-[#475569] to-[#1e293b] border-[#38bdf8] shadow-[0_0_16px_rgba(56,189,248,0.45)] ring-1 ring-[#38bdf8]'
+                      : 'bg-gradient-to-r from-[#334155] via-[#475569] to-[#1e293b] border-[#e2e8f0] shadow-[0_4px_14px_rgba(226,232,240,0.2)]'
                     : idx === 2
-                      ? 'bg-gradient-to-r from-[#6c2e12] via-[#9a3412] to-[#4a1d0b] border-[#fb923c] shadow-[0_4px_14px_rgba(251,146,60,0.22)]'
+                      ? isMe
+                        ? 'bg-gradient-to-r from-[#6c2e12] via-[#9a3412] to-[#4a1d0b] border-[#38bdf8] shadow-[0_0_16px_rgba(56,189,248,0.45)] ring-1 ring-[#38bdf8]'
+                        : 'bg-gradient-to-r from-[#6c2e12] via-[#9a3412] to-[#4a1d0b] border-[#fb923c] shadow-[0_4px_14px_rgba(251,146,60,0.22)]'
                       : isMe
-                        ? 'bg-[#14532d]/60 border-[#4ade80]'
+                        ? 'bg-[#0c2438]/85 border-[#38bdf8] shadow-[0_0_14px_rgba(56,189,248,0.32)] ring-1 ring-[#38bdf8]/70'
                         : 'bg-[#1a0d05] border-[#78350f]/70';
 
               const medalBadgeClass =
@@ -1530,17 +1538,19 @@ export function LeaderboardModal({
                     ? 'bg-gradient-to-b from-[#f8fafc] to-[#cbd5e1] text-[#0f172a] border border-white shadow-sm'
                     : idx === 2
                       ? 'bg-gradient-to-b from-[#fed7aa] to-[#ea580c] text-[#231208] border border-[#ffedd5] shadow-sm'
-                      : 'bg-[#2c180b] text-[#fde68a] border border-[#78350f]/60';
+                      : isMe
+                        ? 'bg-[#1e293b] text-[#38bdf8] border border-[#38bdf8]/60'
+                        : 'bg-[#2c180b] text-[#fde68a] border border-[#78350f]/60';
 
               const avatarRingClass =
-                idx === 0
-                  ? 'border-[#fde047]'
-                  : idx === 1
-                    ? 'border-[#e2e8f0]'
-                    : idx === 2
-                      ? 'border-[#fb923c]'
-                      : isMe
-                        ? 'border-[#4ade80]'
+                isMe
+                  ? 'border-[#38bdf8]'
+                  : idx === 0
+                    ? 'border-[#fde047]'
+                    : idx === 1
+                      ? 'border-[#e2e8f0]'
+                      : idx === 2
+                        ? 'border-[#fb923c]'
                         : 'border-[#78350f]';
 
               const scoreColorClass =
@@ -1550,16 +1560,16 @@ export function LeaderboardModal({
                     ? 'text-[#f8fafc]'
                     : idx === 2
                       ? 'text-[#fed7aa]'
-                      : 'text-[#fde047]';
+                      : isMe
+                        ? 'text-[#38bdf8]'
+                        : 'text-[#fde047]';
 
               return (
                   <div
                     key={entry.userId}
                     data-testid="leaderboard-row"
                     data-rank={idx + 1}
-                    className={`flex items-center justify-between gap-2 sm:gap-2.5 px-2.5 sm:px-3 py-2 sm:py-2.5 rounded-2xl border ${rowBannerClass} ${
-                      isMe && idx < 3 ? 'ring-2 ring-[#4ade80]' : ''
-                    }`}
+                    className={`flex items-center justify-between gap-2 sm:gap-2.5 px-2.5 sm:px-3 py-2 sm:py-2.5 rounded-2xl border ${rowBannerClass}`}
                   >
                     <div className="flex items-center gap-2 sm:gap-2.5 min-w-0 flex-1">
                       <span
@@ -1580,12 +1590,22 @@ export function LeaderboardModal({
                       />
 
                       <div className="flex flex-col justify-center min-w-0 flex-1 gap-0.5">
-                        <span
-                          className="text-[14px] sm:text-[15px] font-extrabold text-[#fffbeb] leading-tight drop-shadow-[0_1px_2px_rgba(0,0,0,0.65)] break-words"
-                          data-testid="leaderboard-player-name"
-                        >
-                          {entry.runnerName}
-                        </span>
+                        <div className="flex items-center gap-1.5 min-w-0">
+                          <span
+                            className="text-[14px] sm:text-[15px] font-extrabold text-[#fffbeb] leading-tight drop-shadow-[0_1px_2px_rgba(0,0,0,0.65)] truncate"
+                            data-testid="leaderboard-player-name"
+                          >
+                            {entry.runnerName}
+                          </span>
+                          {isMe && (
+                            <span
+                              data-testid="leaderboard-self-badge"
+                              className="px-1.5 py-0.5 rounded-md bg-[#0284c7] text-[10px] font-black text-white tracking-wider uppercase shrink-0 leading-none shadow-sm"
+                            >
+                              YOU
+                            </span>
+                          )}
+                        </div>
                         <div className="flex items-center gap-1.5 min-w-0">
                           <LeaderboardCountryFlag country={resolvedCountry} />
                           {resolvedCountry && (
@@ -1608,10 +1628,77 @@ export function LeaderboardModal({
             })
           )}
         </div>
+
+        {/* Footer unranked notice for 0-run players */}
+        {isSignedIn && (profile.runsCompleted ?? 0) < 1 && topEntries.length > 0 && (
+          <div
+            data-testid="leaderboard-unranked-notice"
+            className="mt-3 px-3 py-2 rounded-xl bg-[#1a0d05]/95 border border-[#78350f] text-center text-[11px] text-[#fde68a] shadow-inner shrink-0"
+          >
+            {t.finishRunToRank}
+          </div>
+        )}
+
+        {/* Footer pinned card for qualified players ranked outside Top 10 */}
+        {showPinnedOutsideCard && (
+          <div
+            data-testid="leaderboard-pinned-self-row"
+            className="mt-3 pt-2.5 border-t border-[#78350f]/80 flex flex-col gap-1.5 shrink-0"
+          >
+            <div className="flex items-center justify-between text-[11px] font-bold text-[#94a3b8] px-1">
+              <span>YOUR STANDING</span>
+              <span className="font-mono text-[#38bdf8]">Rank #11+</span>
+            </div>
+            <div className="flex items-center justify-between gap-2 sm:gap-2.5 px-2.5 sm:px-3 py-2 rounded-2xl border bg-[#0c2438]/85 border-[#38bdf8] shadow-[0_0_14px_rgba(56,189,248,0.25)] ring-1 ring-[#38bdf8]/60">
+              <div className="flex items-center gap-2 sm:gap-2.5 min-w-0 flex-1">
+                <span
+                  data-testid="leaderboard-pinned-rank-number"
+                  aria-label="Rank 11+"
+                  className="w-7 h-7 sm:w-8 sm:h-8 rounded-xl flex items-center justify-center shrink-0 font-laser tracking-normal text-xs sm:text-sm font-bold leading-none tabular-nums bg-[#1e293b] text-[#38bdf8] border border-[#38bdf8]/60"
+                >
+                  11+
+                </span>
+                <LeaderboardAvatar
+                  profileImageMode={currentUserProfileImageMode ?? 'preset'}
+                  avatarId={currentUserAvatarId ?? null}
+                  customAvatarUrl={currentUserCustomAvatarUrl ?? null}
+                  photoUrl={currentUserPhotoUrl ?? null}
+                  name={profile.displayName}
+                  ringClass="border-[#38bdf8]"
+                />
+                <div className="flex flex-col justify-center min-w-0 flex-1 gap-0.5">
+                  <div className="flex items-center gap-1.5 min-w-0">
+                    <span className="text-[14px] sm:text-[15px] font-extrabold text-[#fffbeb] leading-tight truncate">
+                      {profile.displayName}
+                    </span>
+                    <span className="px-1.5 py-0.5 rounded-md bg-[#0284c7] text-[10px] font-black text-white tracking-wider uppercase shrink-0 leading-none shadow-sm">
+                      YOU
+                    </span>
+                  </div>
+                  <div className="flex items-center gap-1.5 min-w-0">
+                    <LeaderboardCountryFlag country={currentUserCountry ?? null} />
+                    {currentUserCountry && (
+                      <span className="text-[11px] font-semibold text-[#fef3c7]/85 leading-none truncate">
+                        {currentUserCountry}
+                      </span>
+                    )}
+                  </div>
+                </div>
+              </div>
+              <div
+                data-testid="leaderboard-pinned-player-score"
+                className="text-lg sm:text-xl font-black tracking-tight tabular-nums shrink-0 pl-1 text-[#38bdf8] drop-shadow-[0_1px_2px_rgba(0,0,0,0.6)]"
+              >
+                {profile.bestScore}
+              </div>
+            </div>
+          </div>
+        )}
       </div>
     </div>
   );
 }
+
 
 interface SettingsModalProps {
   muted: boolean;
