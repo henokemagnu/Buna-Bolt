@@ -312,8 +312,28 @@ test('leaderboard achievedAtMs tie-breaking, snapshot seeding, SSE stream, and c
   assert.ok(activeSessionDeclIdx !== -1 && leaderboardInitIdx !== -1, 'Both activeSession and leaderboardEntries init must exist');
   assert.ok(activeSessionDeclIdx < leaderboardInitIdx, 'activeSession must be initialized before leaderboardEntries reads it');
 
-  // ErrorBoundary logs unminified stack + componentStack in console
+  // ErrorBoundary logs unminified stack + componentStack in console and exposes safe Clear Cache recovery
   const errBoundarySrc = fs.readFileSync('src/components/ErrorBoundary.tsx', 'utf8');
   assert.ok(errBoundarySrc.includes('componentDidCatch'), 'ErrorBoundary must implement componentDidCatch');
   assert.ok(errBoundarySrc.includes('componentStack'), 'ErrorBoundary must log componentStack');
+  assert.ok(errBoundarySrc.includes('error-boundary-reload-btn'), 'ErrorBoundary must expose Reload button');
+  assert.ok(errBoundarySrc.includes('error-boundary-clear-cache-btn'), 'ErrorBoundary must expose Clear Cache & Reload button');
+  assert.ok(errBoundarySrc.includes('clearTransientClientCachesPreservingAccount'), 'ErrorBoundary must preserve registered account caches on cache reset');
+
+  // Single-line GLOBAL LEADERBOARD header fit across all Mini App widths
+  const modalsSrc = fs.readFileSync('src/components/Modals.tsx', 'utf8');
+  const titleTagStart = modalsSrc.indexOf('data-testid="leaderboard-title"');
+  const titleTagSlice = modalsSrc.slice(titleTagStart, modalsSrc.indexOf('>', titleTagStart) + 1);
+  assert.ok(titleTagSlice.includes('whitespace-nowrap'), 'leaderboard-title must stay single-line across all widths');
+  assert.ok(!titleTagSlice.includes('whitespace-normal'), 'leaderboard-title must not wrap on narrow screens');
+
+  // Canonical server leaderboard payload aliases
+  assert.ok(serverSrc.includes('tg_user_id: entry.userId'), 'server.ts must expose canonical tg_user_id alias');
+  assert.ok(serverSrc.includes('achievedAt: achievedAtMs'), 'server.ts must expose canonical achievedAt alias');
+  assert.ok(serverSrc.includes('updatedAt: entry.updatedAtMs'), 'server.ts must expose canonical updatedAt alias');
+
+  // Post-spring zero-GC camera clearance clamp in world.ts
+  const worldSrc = fs.readFileSync('src/game/world.ts', 'utf8');
+  assert.ok(worldSrc.includes('resolveCutsceneCameraClearance('), 'world.ts must apply post-spring camera collision clearance');
+  assert.ok(worldSrc.includes('clampCameraLookSlope('), 'world.ts must clamp post-spring look slope');
 });

@@ -1379,13 +1379,13 @@ export function LeaderboardModal({
         dir={languageMeta.dir}
         className="w-full max-w-lg max-h-[88%] flex flex-col rounded-3xl bg-[#261409] border-2 border-[#16a34a] p-3.5 sm:p-5 shadow-2xl"
       >
-        <div className="flex items-center justify-between gap-3 mb-3">
-          <div className="flex items-center gap-2.5 min-w-0 flex-1">
+        <div className="flex items-center justify-between gap-2 mb-3">
+          <div className="flex items-center gap-2 min-w-0 flex-1">
             <Trophy className="w-5 h-5 sm:w-6 sm:h-6 text-[#4ade80] shrink-0" />
             <div className="min-w-0 flex-1">
               <h2
                 data-testid="leaderboard-title"
-                className="font-laser uppercase text-[clamp(0.92rem,3.4vw,1.4rem)] tracking-wide text-[#fef3c7] leading-tight whitespace-normal sm:whitespace-nowrap"
+                className="font-laser uppercase text-[clamp(0.76rem,3.2vw,1.35rem)] tracking-wide text-[#fef3c7] leading-tight whitespace-nowrap"
               >
                 {t.leaderboardTitle}
               </h2>

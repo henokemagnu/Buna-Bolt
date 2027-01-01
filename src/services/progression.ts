@@ -421,9 +421,13 @@ const CLIENT_SYNTHETIC_FIXTURE_NAMES = new Set([
 function isValidProductionLeaderboardEntry(entry: unknown): entry is LeaderboardEntry {
   if (!entry || typeof entry !== 'object') return false;
   const candidate = entry as Partial<LeaderboardEntry>;
-  const uid = typeof candidate.userId === 'string' ? candidate.userId.trim() : '';
+  const uid =
+    (typeof candidate.userId === 'string' && candidate.userId.trim()) ||
+    (typeof candidate.tg_user_id === 'string' && candidate.tg_user_id.trim()) ||
+    '';
+  const score = candidate.bestScore ?? candidate.score;
   const name = typeof candidate.runnerName === 'string' ? candidate.runnerName.trim() : '';
-  if (!uid || !Number.isFinite(candidate.score) || (candidate.score ?? 0) <= 0) {
+  if (!uid || !Number.isFinite(score) || (score ?? 0) <= 0) {
     return false;
   }
   if (CLIENT_SYNTHETIC_FIXTURE_ID_RE.test(uid)) {
@@ -464,11 +468,11 @@ export class LeaderboardRequestError extends Error {
 }
 
 function getClientEntryTieBreakMs(entry: LeaderboardEntry): number {
-  const achieved = entry.achievedAtMs;
+  const achieved = entry.achievedAtMs ?? entry.achievedAt;
   if (typeof achieved === 'number' && Number.isFinite(achieved) && achieved > 0) {
     return achieved;
   }
-  const updated = entry.updatedAtMs;
+  const updated = entry.updatedAtMs ?? entry.updatedAt;
   if (typeof updated === 'number' && Number.isFinite(updated) && updated > 0) {
     return updated;
   }
@@ -492,10 +496,27 @@ export function compareLeaderboardEntriesClient(
   return String(a.userId).localeCompare(String(b.userId));
 }
 
+function normalizeClientLeaderboardEntry(entry: LeaderboardEntry): LeaderboardEntry {
+  const userId = String(entry.userId || entry.tg_user_id || '').trim();
+  const bestScore = Math.max(0, Math.floor(entry.bestScore ?? entry.score ?? 0));
+  const updatedAtMs = entry.updatedAtMs ?? entry.updatedAt;
+  const achievedAtMs = entry.achievedAtMs ?? entry.achievedAt ?? updatedAtMs;
+  return {
+    ...entry,
+    userId,
+    tg_user_id: userId,
+    score: bestScore,
+    bestScore,
+    ...(typeof updatedAtMs === 'number' ? { updatedAtMs, updatedAt: updatedAtMs } : {}),
+    ...(typeof achievedAtMs === 'number' ? { achievedAtMs, achievedAt: achievedAtMs } : {}),
+  };
+}
+
 function sanitizePublicLeaderboardEntries(entries: unknown): LeaderboardEntry[] {
   if (!Array.isArray(entries)) return [];
   return entries
     .filter(isValidProductionLeaderboardEntry)
+    .map(normalizeClientLeaderboardEntry)
     .sort(compareLeaderboardEntriesClient)
     .slice(0, LEADERBOARD_TOP_LIMIT);
 }
@@ -537,6 +558,7 @@ export function buildReconciledLeaderboardSnapshot(
           : existing?.achievedAtMs ?? existing?.updatedAtMs ?? Date.now();
       byUser.set(uid, {
         userId: uid,
+        tg_user_id: uid,
         runnerName: sanitizeDisplayName(playerProfile?.displayName || existing?.runnerName || 'Runner', 32),
         username: playerMeta?.username ?? existing?.username ?? null,
         avatarId: playerMeta?.avatarId ?? existing?.avatarId ?? null,
@@ -552,7 +574,9 @@ export function buildReconciledLeaderboardSnapshot(
         rekebots: existing?.rekebots ?? 0,
         characterId: playerProfile?.selectedRunner ?? existing?.characterId ?? 'abebe',
         updatedAtMs: ts,
+        updatedAt: ts,
         achievedAtMs: ts,
+        achievedAt: ts,
       });
     }
   }
@@ -1077,6 +1101,33 @@ export function clearAllLocalProgressAndCaches(tgUserId?: string): PlayerProfile
   clearQueuedPendingRuns();
   safeRemoveKey(LEADERBOARD_CACHE_KEY);
   return fresh;
+}
+
+export function clearTransientClientCachesPreservingAccount(tgUserId?: string | null): void {
+  safeRemoveKey(LEADERBOARD_CACHE_KEY);
+  safeRemoveKey(PENDING_PROFILE_SYNC_KEY);
+  safeRemoveKey(PENDING_RUNS_SYNC_KEY);
+  if (tgUserId) {
+    clearPendingProfileSync(tgUserId);
+    clearQueuedPendingRuns(tgUserId);
+  }
+  const store = getStorage();
+  if (store) {
+    const keysToRemove: string[] = [];
+    for (let i = 0; i < store.length; i += 1) {
+      const k = store.key(i);
+      if (
+        k &&
+        (k.startsWith('bunabolt_pending_profile_') || k.startsWith('bunabolt_pending_runs_'))
+      ) {
+        keysToRemove.push(k);
+      }
+    }
+    for (const k of keysToRemove) {
+      safeRemoveKey(k);
+    }
+  }
+  clearSubmittedRunIdsCache();
 }
 
 export async function fetchGlobalLeaderboardDetailed(): Promise<{

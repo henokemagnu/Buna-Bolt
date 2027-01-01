@@ -733,15 +733,28 @@ export function clampCameraLookSlope(
   pos: LaunchVec3,
   look: LaunchVec3,
   maxSlope = CAMERA_MAX_PITCH_SLOPE,
+  out?: LaunchVec3,
 ): LaunchVec3 {
   const dx = look.x - pos.x;
   const dz = look.z - pos.z;
   const horiz = Math.hypot(dx, dz);
   if (horiz < 1e-4) {
+    if (out) {
+      out.x = look.x;
+      out.y = pos.y;
+      out.z = look.z - 1.0;
+      return out;
+    }
     return { x: look.x, y: pos.y, z: look.z - 1.0 };
   }
   const maxDy = horiz * maxSlope;
   const dy = Math.max(-maxDy, Math.min(maxDy, look.y - pos.y));
+  if (out) {
+    out.x = look.x;
+    out.y = pos.y + dy;
+    out.z = look.z;
+    return out;
+  }
   return { x: look.x, y: pos.y + dy, z: look.z };
 }
 
@@ -753,10 +766,10 @@ export function resolveCutsceneCameraClearance(
   rawPos: LaunchVec3,
   scrollOffset: number,
   doorAngleRad: number,
-  options?: { allowOutsideGardenWall?: boolean },
+  options?: { allowOutsideGardenWall?: boolean; out?: LaunchVec3 },
 ): LaunchVec3 {
   let x = rawPos.x;
-  let y = Math.max(CAMERA_MIN_HEIGHT_M, Math.min(CAMERA_MAX_HEIGHT_M, rawPos.y));
+  const y = Math.max(CAMERA_MIN_HEIGHT_M, Math.min(CAMERA_MAX_HEIGHT_M, rawPos.y));
   let z = rawPos.z;
 
   // Keep strictly clear of outer-lane Addis traffic corridor (|x| >= 6.42)
@@ -826,6 +839,12 @@ export function resolveCutsceneCameraClearance(
   }
 
   x = Math.max(-maxAbsX, Math.min(maxAbsX, localX));
+  if (options?.out) {
+    options.out.x = x;
+    options.out.y = y;
+    options.out.z = z;
+    return options.out;
+  }
   return { x, y, z };
 }
 

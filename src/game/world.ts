@@ -3,6 +3,7 @@ import { RoomEnvironment } from 'three/examples/jsm/environments/RoomEnvironment
 import { audioManager } from './audio';
 import {
   AUNTIE_FULL_STRIDE_METERS,
+  clampCameraLookSlope,
   createScalarSpring,
   createVec3Spring,
   evaluateGameOverCameraPose,
@@ -25,6 +26,7 @@ import {
   LAUNCH_STEP_MARKS_SEC,
   resetScalarSpring,
   resetVec3Spring,
+  resolveCutsceneCameraClearance,
   RUNNER_FULL_STRIDE_METERS,
   stepScalarSpring,
   stepVec3Spring,
@@ -330,6 +332,10 @@ const _dragHandPos = new THREE.Vector3();
 const _dragCollarPos = new THREE.Vector3();
 const _wardrobeHeadWorld = new THREE.Vector3();
 const _wardrobeHeadProj = new THREE.Vector3();
+const _camClearPosIn = { x: 0, y: 0, z: 0 };
+const _camClearPosOut = { x: 0, y: 0, z: 0 };
+const _camClearLookIn = { x: 0, y: 0, z: 0 };
+const _camClearLookOut = { x: 0, y: 0, z: 0 };
 
 export function mountBunaWorld(
   container: HTMLElement,
@@ -3280,16 +3286,31 @@ export function mountBunaWorld(
         camera.updateProjectionMatrix();
         prevCameraFov = camera.fov;
       }
-      camera.position.set(
-        camPosSpring.x + doorShake * 0.02,
-        camPosSpring.y + doorShake * 0.036,
-        camPosSpring.z,
-      );
+      _camClearPosIn.x = camPosSpring.x + doorShake * 0.02;
+      _camClearPosIn.y = camPosSpring.y + doorShake * 0.036;
+      _camClearPosIn.z = camPosSpring.z;
+      if (sample.elapsed < 1.92) {
+        resolveCutsceneCameraClearance(
+          _camClearPosIn,
+          sample.streetScrollOffset,
+          kitchenStage.doorPhysics.angleRad,
+          { out: _camClearPosOut },
+        );
+      } else {
+        _camClearPosOut.x = _camClearPosIn.x;
+        _camClearPosOut.y = _camClearPosIn.y;
+        _camClearPosOut.z = _camClearPosIn.z;
+      }
+      camera.position.set(_camClearPosOut.x, _camClearPosOut.y, _camClearPosOut.z);
+      _camClearLookIn.x = camLookSpring.x;
+      _camClearLookIn.y = camLookSpring.y + doorShake * 0.014;
+      _camClearLookIn.z = camLookSpring.z;
+      clampCameraLookSlope(_camClearPosOut, _camClearLookIn, undefined, _camClearLookOut);
       const orientAlpha = sample.elapsed > 1.84 ? 1 - Math.exp(-26 * dt) : 1 - Math.exp(-15 * dt);
       applySlerpedCameraOrientation(
-        camLookSpring.x,
-        camLookSpring.y + doorShake * 0.014,
-        camLookSpring.z,
+        _camClearLookOut.x,
+        _camClearLookOut.y,
+        _camClearLookOut.z,
         orientAlpha,
         dampedRoll,
       );
@@ -4428,11 +4449,24 @@ export function mountBunaWorld(
         camera.updateProjectionMatrix();
         prevCameraFov = camera.fov;
       }
-      camera.position.set(camPosSpring.x, camPosSpring.y, camPosSpring.z);
+      _camClearPosIn.x = camPosSpring.x;
+      _camClearPosIn.y = camPosSpring.y;
+      _camClearPosIn.z = camPosSpring.z;
+      resolveCutsceneCameraClearance(
+        _camClearPosIn,
+        gameOverDragDistRemaining,
+        kitchenStage.doorPhysics.angleRad,
+        { out: _camClearPosOut },
+      );
+      camera.position.set(_camClearPosOut.x, _camClearPosOut.y, _camClearPosOut.z);
+      _camClearLookIn.x = camLookSpring.x;
+      _camClearLookIn.y = camLookSpring.y;
+      _camClearLookIn.z = camLookSpring.z;
+      clampCameraLookSlope(_camClearPosOut, _camClearLookIn, undefined, _camClearLookOut);
       applySlerpedCameraOrientation(
-        camLookSpring.x,
-        camLookSpring.y,
-        camLookSpring.z,
+        _camClearLookOut.x,
+        _camClearLookOut.y,
+        _camClearLookOut.z,
         1 - Math.exp((enteredDoorPhase ? -6.5 : -7.5) * dt),
         0,
       );

@@ -262,6 +262,7 @@ export interface PlayerProfile {
 
 export interface LeaderboardEntry {
   userId: string;
+  tg_user_id?: string;
   runnerName: string;
   username?: string | null;
   avatarId?: string | null;
@@ -277,7 +278,9 @@ export interface LeaderboardEntry {
   rekebots: number;
   characterId: RunnerId;
   updatedAtMs?: number;
+  updatedAt?: number;
   achievedAtMs?: number;
+  achievedAt?: number;
 }
 
 export interface WardrobeHeadProjection {

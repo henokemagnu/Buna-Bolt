@@ -1453,8 +1453,10 @@ app.post('/api/profile/reset', requireTelegramMiniApp, async (req, res) => {
 function serializePublicLeaderboardEntry(entry: ReturnType<typeof listServerLeaderboard>[number]) {
   const safeAvatarId = sanitizeAvatarId(entry.avatarId ?? entry.photoUrl ?? null);
   const score = Math.max(0, Math.floor(entry.bestScore ?? entry.score ?? 0));
+  const achievedAtMs = entry.achievedAtMs ?? entry.updatedAtMs;
   return {
     userId: entry.userId,
+    tg_user_id: entry.userId,
     runnerName: entry.runnerName,
     username: entry.username ?? null,
     avatarId: safeAvatarId,
@@ -1464,7 +1466,9 @@ function serializePublicLeaderboardEntry(entry: ReturnType<typeof listServerLead
     score,
     bestScore: score,
     updatedAtMs: entry.updatedAtMs,
-    achievedAtMs: entry.achievedAtMs ?? entry.updatedAtMs,
+    updatedAt: entry.updatedAtMs,
+    achievedAtMs,
+    achievedAt: achievedAtMs,
   };
 }
 
