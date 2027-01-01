@@ -1099,7 +1099,7 @@ export async function syncBestScoreToLeaderboard(
     }
   }
   const resp = await fetchWithTimeout(
-    '/api/leaderboard/sync-best',
+    '/api/leaderboard/submit',
     {
       method: 'POST',
       credentials: 'include',

@@ -1395,18 +1395,6 @@ export function LeaderboardModal({
             </div>
           </div>
           <div className="flex items-center gap-2 shrink-0">
-            {hasSyncError && (
-              <button
-                type="button"
-                data-testid="leaderboard-retry-btn"
-                onClick={onRefresh}
-                title={formattedErrorLabel}
-                className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-full bg-[#451a03] hover:bg-[#78350f]/70 border border-[#f97316]/70 text-[11px] font-bold text-[#fed7aa] cursor-pointer"
-              >
-                <RefreshCw className="w-3 h-3" />
-                <span>{t.retry}</span>
-              </button>
-            )}
             <button
               type="button"
               aria-label={t.close}
@@ -1442,10 +1430,12 @@ export function LeaderboardModal({
             <span className="min-w-0 break-words font-mono">{formattedErrorLabel}</span>
             <button
               type="button"
+              data-testid="leaderboard-retry-btn"
               onClick={onRefresh}
-              className="px-2.5 py-1 rounded-lg bg-[#78350f] hover:bg-[#92400e] text-[#fef3c7] font-bold shrink-0 cursor-pointer"
+              className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg bg-[#78350f] hover:bg-[#92400e] text-[#fef3c7] font-bold shrink-0 cursor-pointer"
             >
-              {t.retry}
+              <RefreshCw className="w-3 h-3" />
+              <span>{t.retry}</span>
             </button>
           </div>
         )}
@@ -1467,10 +1457,12 @@ export function LeaderboardModal({
               <p className="mb-3 break-words">{error || (modalSyncStatus === 'offline' ? t.syncOffline : t.retry)}</p>
               <button
                 type="button"
+                data-testid="leaderboard-retry-btn"
                 onClick={onRefresh}
-                className="px-4 py-2 rounded-xl bg-[#381d0e] hover:bg-[#4a2613] border border-[#f97316]/60 text-[#fde68a] font-bold cursor-pointer"
+                className="inline-flex items-center gap-1.5 px-4 py-2 rounded-xl bg-[#381d0e] hover:bg-[#4a2613] border border-[#f97316]/60 text-[#fde68a] font-bold cursor-pointer"
               >
-                {t.retry}
+                <RefreshCw className="w-3.5 h-3.5" />
+                <span>{t.retry}</span>
               </button>
             </div>
           ) : showEmptyState ? (

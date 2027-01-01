@@ -184,7 +184,11 @@ test('leaderboard tie-breaking is deterministic and UI has zero syncing badges o
   assert.ok(!lbSlice.includes('t.syncSyncing'), 'LeaderboardModal must not render syncing text');
   assert.ok(!lbSlice.includes('t.loadingRankings'), 'LeaderboardModal must not render loading text');
   assert.ok(!lbSlice.includes('t.syncLive'), 'LeaderboardModal must not render Live badge');
-  assert.ok(lbSlice.includes('data-testid="leaderboard-retry-btn"'), 'LeaderboardModal must render Retry only on error');
+  assert.equal(
+    (lbSlice.match(/data-testid="leaderboard-retry-btn"/g) || []).length,
+    2,
+    'LeaderboardModal must only have one Retry button per mutually-exclusive branch (inline OR blocking error)',
+  );
   assert.ok(lbSlice.includes('data-testid="leaderboard-title"'), 'LeaderboardModal title must have stable testid');
   const titleTagStart = lbSlice.indexOf('data-testid="leaderboard-title"');
   const titleTagSlice = lbSlice.slice(titleTagStart, lbSlice.indexOf('>', titleTagStart) + 1);
@@ -193,12 +197,22 @@ test('leaderboard tie-breaking is deterministic and UI has zero syncing badges o
   assert.ok(lbSlice.includes('data-testid="leaderboard-error-code"'), 'LeaderboardModal must surface exact error code');
   assert.ok(lbSlice.includes('data-testid="leaderboard-inline-error"'), 'LeaderboardModal must show non-blocking inline error when rows exist');
 
-  const fsLbSrc = fs.readFileSync('src/services/firestoreLeaderboard.ts', 'utf8');
-  assert.ok(fsLbSrc.includes("export const LEADERBOARD_COLLECTION = 'leaderboard'"), 'Must use single leaderboard collection');
-  assert.ok(fsLbSrc.includes("orderBy('bestScore', 'desc')"), 'Must order by bestScore desc');
-  assert.ok(fsLbSrc.includes('limit(LEADERBOARD_QUERY_LIMIT)'), 'Must limit query to top 10');
-  assert.ok(fsLbSrc.includes('{ merge: true }'), 'Must upsert with merge: true');
-  assert.ok(!/catch\s*\([^)]*\)\s*\{\s*return\s*\[\]/.test(fsLbSrc), 'Must never swallow Firestore errors by returning []');
+  assert.equal(fs.existsSync('src/firebase.ts'), false, 'src/firebase.ts must be deleted');
+  assert.equal(fs.existsSync('src/services/firestoreLeaderboard.ts'), false, 'src/services/firestoreLeaderboard.ts must be deleted');
+
+  const serverSrc = fs.readFileSync('server.ts', 'utf8');
+  assert.ok(!serverSrc.includes('firestore.googleapis.com'), 'server.ts must not call Firestore REST API');
+  assert.ok(!serverSrc.includes('firebase-applet-config.json'), 'server.ts must not read firebase-applet-config.json');
+  for (const route of [
+    "app.post('/api/auth/signup'",
+    "app.post('/api/auth/signin'",
+    "app.post('/api/sync'",
+    "app.get('/api/leaderboard'",
+    "app.post('/api/leaderboard/submit'",
+    "app.delete('/api/account'",
+  ]) {
+    assert.ok(serverSrc.includes(route), `server.ts must expose ${route}`);
+  }
 
   const titleSrc = fs.readFileSync('src/components/TitleOverlay.tsx', 'utf8');
   assert.ok(!titleSrc.includes('Syncing...'), 'TitleOverlay must not render Syncing pill');

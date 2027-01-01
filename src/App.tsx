@@ -79,7 +79,6 @@ import {
   applyRunToProfile,
   clearAllLocalProgressAndCaches,
   clearSubmittedRunIdsCache,
-  compareLeaderboardEntriesClient,
   deductBankedRekebots,
   discardRunUnopenedAgelgels,
   equipRunnerOutfit,
@@ -107,12 +106,6 @@ import {
   upgradePowerUp,
   type UpgradeTrackKey,
 } from './services/progression';
-import {
-  fetchFirestoreLeaderboardTop10,
-  getFirestoreLeaderboardConfig,
-  LeaderboardFirestoreError,
-  upsertLeaderboardBestScore,
-} from './services/firestoreLeaderboard';
 import {
   sanitizeAvatarId,
   sanitizeAvatarOrPresetUrl,
@@ -401,238 +394,88 @@ function BunaBoltApp() {
 
   const leaderboardSyncInFlightRef = useRef(false);
 
-  const mergeLeaderboardLists = useCallback(
-    (primary: LeaderboardEntry[], secondary: LeaderboardEntry[]): LeaderboardEntry[] => {
-      const byUser = new Map<string, LeaderboardEntry>();
-      for (const entry of [...primary, ...secondary]) {
-        const uid = entry.userId?.trim();
-        if (!uid) continue;
-        const score = Math.max(0, Math.floor(entry.bestScore ?? entry.score ?? 0));
-        if (score <= 0) continue;
-        const existing = byUser.get(uid);
-        if (!existing || score > Math.max(0, existing.bestScore ?? existing.score ?? 0)) {
-          byUser.set(uid, { ...entry, score, bestScore: score });
-        }
-      }
-      return Array.from(byUser.values())
-        .sort(compareLeaderboardEntriesClient)
-        .slice(0, 10);
-    },
-    [],
-  );
-
   const refreshLeaderboard = useCallback(async () => {
-    const cfg = getFirestoreLeaderboardConfig();
     if (typeof navigator !== 'undefined' && navigator.onLine === false) {
       setLeaderboardModalSyncStatus('offline');
-      setLeaderboardErrorCode('unavailable');
-      setLeaderboardError('Network offline — unable to reach Firestore.');
+      setLeaderboardErrorCode('OFFLINE');
+      setLeaderboardError('Network offline — unable to reach leaderboard server.');
       setLeaderboardLoading(false);
-      console.info('[leaderboard:open]', {
-        projectId: cfg.projectId,
-        databaseId: cfg.databaseId,
-        collection: cfg.collection,
-        docCount: leaderboardEntriesRef.current.length,
-        errorCode: 'unavailable',
-      });
       return;
     }
 
     setLeaderboardLoading(false);
-    let firestoreEntries: LeaderboardEntry[] = [];
-    let firestoreDocCount = 0;
-    let firstErrorCode: string | null = null;
-    let firstErrorMessage: string | null = null;
-
-    try {
-      const fsRes = await fetchFirestoreLeaderboardTop10();
-      firestoreEntries = fsRes.entries;
-      firestoreDocCount = fsRes.docCount;
-    } catch (err) {
-      firstErrorCode =
-        err instanceof LeaderboardFirestoreError ? err.code : 'unknown';
-      firstErrorMessage =
-        err instanceof Error ? err.message : String(err);
-    }
-
-    let apiEntries: LeaderboardEntry[] = [];
     try {
       const { entries: list, syncMeta } = await fetchGlobalLeaderboardDetailed();
-      apiEntries = list;
-      setLeaderboardLastSyncedAtMs(syncMeta?.fetchedAtMs ?? Date.now());
-      if (!firstErrorCode && syncMeta?.mirrorDegraded && syncMeta.mirrorErrorCode) {
-        firstErrorCode = syncMeta.mirrorErrorCode;
-        firstErrorMessage = `Firestore mirror error (${syncMeta.mirrorErrorCode})`;
-      }
-    } catch (err) {
-      if (!firstErrorCode) {
-        firstErrorCode =
-          err && typeof err === 'object' && 'code' in err && typeof (err as { code?: unknown }).code === 'string'
-            ? String((err as { code: string }).code)
-            : 'api-error';
-        firstErrorMessage = err instanceof Error ? err.message : 'Unable to load leaderboard.';
-      }
-    }
-
-    const merged = mergeLeaderboardLists(firestoreEntries, apiEntries);
-    if (merged.length > 0 || !firstErrorCode) {
-      setLeaderboardEntries(merged);
-      saveCachedLeaderboard(merged);
-    }
-
-    console.info('[leaderboard:open]', {
-      projectId: cfg.projectId,
-      databaseId: cfg.databaseId,
-      collection: cfg.collection,
-      docCount: firestoreDocCount,
-      mergedCount: merged.length,
-      errorCode: firstErrorCode,
-    });
-
-    if (firstErrorCode) {
-      setLeaderboardErrorCode(firstErrorCode);
-      setLeaderboardError(firstErrorMessage);
-      setLeaderboardModalSyncStatus('error');
-    } else {
-      setLeaderboardErrorCode(null);
+      setLeaderboardEntries(list);
+      saveCachedLeaderboard(list);
       setLeaderboardError(null);
-      setLeaderboardLastSyncedAtMs(Date.now());
+      setLeaderboardErrorCode(null);
+      setLeaderboardLastSyncedAtMs(syncMeta?.fetchedAtMs ?? Date.now());
       setLeaderboardModalSyncStatus('live');
+    } catch (err) {
+      const code =
+        err && typeof err === 'object' && 'code' in err && typeof (err as { code?: unknown }).code === 'string'
+          ? String((err as { code: string }).code)
+          : 'API_UNREACHABLE';
+      const message = err instanceof Error ? err.message : 'Unable to load leaderboard.';
+      setLeaderboardErrorCode(code);
+      setLeaderboardError(message);
+      setLeaderboardModalSyncStatus('error');
+    } finally {
+      setLeaderboardLoading(false);
     }
-    setLeaderboardLoading(false);
-  }, [mergeLeaderboardLists]);
+  }, []);
 
   const reconcileAndRefreshLeaderboard = useCallback(
     async (uidOverride?: string) => {
       if (leaderboardSyncInFlightRef.current) return;
-      const cfg = getFirestoreLeaderboardConfig();
       if (typeof navigator !== 'undefined' && navigator.onLine === false) {
         setLeaderboardModalSyncStatus('offline');
-        setLeaderboardErrorCode('unavailable');
-        setLeaderboardError('Network offline — unable to reach Firestore.');
+        setLeaderboardErrorCode('OFFLINE');
+        setLeaderboardError('Network offline — unable to reach leaderboard server.');
         setLeaderboardLoading(false);
         return;
       }
       leaderboardSyncInFlightRef.current = true;
       try {
         const uid = uidOverride ?? telegramUserRef.current?.uid ?? activeSessionRef.current?.uid;
-        let firestoreWriteErrorCode: string | null = null;
-        let firestoreWriteErrorMessage: string | null = null;
-        let firestoreEntries: LeaderboardEntry[] = [];
-        let firestoreDocCount = 0;
-        let firestoreReadErrorCode: string | null = null;
-        let firestoreReadErrorMessage: string | null = null;
-
         if (uid && uid.startsWith('tg_')) {
-          const currentProfile = profileRef.current;
-          const activeUser = telegramUserRef.current;
-          const session = activeSessionRef.current;
-          const bestScore =
-            currentProfile && currentProfile.uid === uid
-              ? Math.max(0, Math.floor(currentProfile.bestScore))
-              : Math.max(0, Math.floor(currentProfile?.bestScore ?? 0));
-
-          // Always upsert signed-in user's bestScore (> 0) into Firestore leaderboard collection
-          if (bestScore > 0) {
-            try {
-              await upsertLeaderboardBestScore({
-                userId: uid,
-                runnerName:
-                  activeUser?.displayName ||
-                  currentProfile?.displayName ||
-                  session?.name ||
-                  'Runner',
-                username: activeUser?.username ?? session?.username ?? null,
-                bestScore,
-                avatarId: sanitizeAvatarId(
-                  activeUser?.avatarId ?? session?.avatarId ?? null,
-                ),
-                country: activeUser?.country ?? session?.country ?? null,
-                characterId: currentProfile?.selectedRunner ?? 'abebe',
-              });
-            } catch (err) {
-              firestoreWriteErrorCode =
-                err instanceof LeaderboardFirestoreError ? err.code : 'unknown';
-              firestoreWriteErrorMessage =
-                err instanceof Error ? err.message : String(err);
-            }
-          }
-
-          // Reconcile server profile & authoritative /api/leaderboard/sync-best
           void flushPendingCloudSync(uid);
-          let apiEntries: LeaderboardEntry[] = [];
+          const currentProfile = profileRef.current;
+          const candidate =
+            currentProfile && currentProfile.uid === uid
+              ? {
+                  bestScore: currentProfile.bestScore,
+                  bestDistance: currentProfile.bestDistance,
+                  updatedAtMs: currentProfile.updatedAtMs,
+                  resetAtMs: currentProfile.resetAtMs,
+                }
+              : undefined;
           try {
-            const candidate =
-              currentProfile && currentProfile.uid === uid
-                ? {
-                    bestScore: currentProfile.bestScore,
-                    bestDistance: currentProfile.bestDistance,
-                    updatedAtMs: currentProfile.updatedAtMs,
-                    resetAtMs: currentProfile.resetAtMs,
-                  }
-                : undefined;
             const syncRes = await syncBestScoreToLeaderboard(uid, candidate);
             if (Array.isArray(syncRes.entries)) {
-              apiEntries = syncRes.entries;
+              setLeaderboardEntries(syncRes.entries);
+              saveCachedLeaderboard(syncRes.entries);
+              setLeaderboardError(null);
+              setLeaderboardErrorCode(null);
               setLeaderboardLastSyncedAtMs(syncRes.syncMeta?.fetchedAtMs ?? Date.now());
+              setLeaderboardModalSyncStatus('live');
+              setLeaderboardLoading(false);
+              return;
             }
           } catch (err) {
-            console.warn('[leaderboard] Best-score server reconciliation failed:', {
+            console.warn('[leaderboard] Best-score submit failed, falling back to GET /api/leaderboard:', {
               uid,
               error: err instanceof Error ? err.message : String(err),
             });
           }
-
-          try {
-            const fsRes = await fetchFirestoreLeaderboardTop10();
-            firestoreEntries = fsRes.entries;
-            firestoreDocCount = fsRes.docCount;
-          } catch (err) {
-            firestoreReadErrorCode =
-              err instanceof LeaderboardFirestoreError ? err.code : 'unknown';
-            firestoreReadErrorMessage =
-              err instanceof Error ? err.message : String(err);
-          }
-
-          const merged = mergeLeaderboardLists(firestoreEntries, apiEntries);
-          const errorCode = firestoreReadErrorCode ?? firestoreWriteErrorCode;
-          const errorMessage = firestoreReadErrorMessage ?? firestoreWriteErrorMessage;
-
-          console.info('[leaderboard:open]', {
-            projectId: cfg.projectId,
-            databaseId: cfg.databaseId,
-            collection: cfg.collection,
-            docCount: firestoreDocCount,
-            mergedCount: merged.length,
-            writeErrorCode: firestoreWriteErrorCode,
-            readErrorCode: firestoreReadErrorCode,
-            errorCode,
-          });
-
-          if (merged.length > 0 || !errorCode) {
-            setLeaderboardEntries(merged);
-            saveCachedLeaderboard(merged);
-          }
-          if (errorCode) {
-            setLeaderboardErrorCode(errorCode);
-            setLeaderboardError(errorMessage);
-            setLeaderboardModalSyncStatus('error');
-          } else {
-            setLeaderboardErrorCode(null);
-            setLeaderboardError(null);
-            setLeaderboardLastSyncedAtMs(Date.now());
-            setLeaderboardModalSyncStatus('live');
-          }
-          setLeaderboardLoading(false);
-          return;
         }
-
         await refreshLeaderboard();
       } finally {
         leaderboardSyncInFlightRef.current = false;
       }
     },
-    [mergeLeaderboardLists, refreshLeaderboard],
+    [refreshLeaderboard],
   );
 
   // Keep Global Leaderboard always synced on app open/reopen, online/focus/visibility,

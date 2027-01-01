@@ -1,6 +1,5 @@
 import 'dotenv/config';
 import crypto from 'node:crypto';
-import fs from 'node:fs';
 import path from 'node:path';
 import cookieParser from 'cookie-parser';
 import express from 'express';
@@ -38,7 +37,6 @@ import {
   isSyntheticTestFixtureEntry,
   listServerLeaderboard,
   markWebhookUpdateProcessed,
-  mergeLeaderboardEntries,
   NameChangeCooldownError,
   PhoneConflictError,
   PhoneInvalidError,
@@ -66,7 +64,6 @@ import {
   LEADERBOARD_TOP_LIMIT,
   sanitizeAvatarId,
   TELEGRAM_BOT_URL,
-  validateOnboardingCountry,
   validateStrictAuthPassword,
   validateStrictAuthUsername,
 } from './src/services/profileHelpers.ts';
@@ -443,7 +440,7 @@ app.post('/api/auth/telegram/verify', requireTelegramMiniApp, async (req, res) =
 
 // OTP routes and passwordless phone sign-in removed; accounts sign in via username + password or Telegram OAuth.
 
-app.post('/api/auth/signin-password', requireTelegramMiniApp, async (req, res) => {
+async function handleSignInPassword(req: express.Request, res: express.Response): Promise<void> {
   const hasOriginHeader = typeof req.headers.origin === 'string' && req.headers.origin.trim().length > 0;
   if (
     hasOriginHeader &&
@@ -549,7 +546,10 @@ app.post('/api/auth/signin-password', requireTelegramMiniApp, async (req, res) =
     profile,
     sessionToken,
   });
-});
+}
+
+app.post('/api/auth/signin-password', requireTelegramMiniApp, handleSignInPassword);
+app.post('/api/auth/signin', requireTelegramMiniApp, handleSignInPassword);
 
 app.post('/api/auth/check-phone-registered', requireTelegramMiniApp, (req, res) => {
   if (!checkOriginIfPresent(req, res)) {
@@ -1320,7 +1320,7 @@ app.post('/api/auth/logout', requireTelegramMiniApp, (req, res) => {
   res.json({ ok: true });
 });
 
-app.delete('/api/auth/telegram/account', requireTelegramMiniApp, (req, res) => {
+function handleDeleteAccount(req: express.Request, res: express.Response): void {
   if (!checkOriginIfPresent(req, res)) {
     return;
   }
@@ -1341,11 +1341,13 @@ app.delete('/api/auth/telegram/account', requireTelegramMiniApp, (req, res) => {
   deleteSessionUser(bearerToken);
   deleteSessionUser(sid);
   deleteSessionUser(auth.sessionToken);
-  firestoreLeaderboardCache = null;
   res.setHeader('Cache-Control', 'no-store, no-cache, must-revalidate');
   res.clearCookie(SESSION_COOKIE_NAME, BASE_COOKIE_OPTIONS);
   res.json({ ok: true });
-});
+}
+
+app.delete('/api/auth/telegram/account', requireTelegramMiniApp, handleDeleteAccount);
+app.delete('/api/account', requireTelegramMiniApp, handleDeleteAccount);
 
 app.get('/api/profile', requireTelegramMiniApp, (req, res) => {
   const auth = resolveAuthenticatedSession(req, res, { allowVerifiedInitDataSession: true });
@@ -1390,8 +1392,7 @@ app.put('/api/profile', requireTelegramMiniApp, async (req, res) => {
   try {
     const nowMs = Date.now();
     const saved = saveServerProfile(user.uid, user.displayName, body, nowMs);
-    firestoreLeaderboardCache = null;
-    const { entries, syncMeta } = await getMergedPublicLeaderboardEntriesWithMeta(nowMs);
+    const { entries, syncMeta } = getPublicLeaderboardEntriesWithMeta(nowMs);
     res.setHeader('Cache-Control', 'no-store, no-cache, must-revalidate');
     res.json({
       profile: saved,
@@ -1429,8 +1430,7 @@ app.post('/api/profile/reset', requireTelegramMiniApp, async (req, res) => {
   try {
     const nowMs = Date.now();
     const fresh = resetServerProfileAndScore(user.uid, user.displayName, nowMs);
-    firestoreLeaderboardCache = null;
-    const { entries, syncMeta } = await getMergedPublicLeaderboardEntriesWithMeta(nowMs);
+    const { entries, syncMeta } = getPublicLeaderboardEntriesWithMeta(nowMs);
     res.setHeader('Cache-Control', 'no-store, no-cache, must-revalidate');
     res.status(200).json({
       ok: true,
@@ -1449,221 +1449,103 @@ app.post('/api/profile/reset', requireTelegramMiniApp, async (req, res) => {
   }
 });
 
-let firestoreLeaderboardCache: { entries: LeaderboardEntry[]; fetchedAtMs: number } | null = null;
-const FIRESTORE_LEADERBOARD_TTL_MS = 30_000;
-
-function readFirestoreConfig(): { projectId?: string; firestoreDatabaseId?: string } {
-  try {
-    const raw = fs.readFileSync(path.resolve('firebase-applet-config.json'), 'utf8');
-    return JSON.parse(raw) as { projectId?: string; firestoreDatabaseId?: string };
-  } catch {
-    return {};
-  }
-}
-
-async function fetchPublicFirestoreLeaderboard(): Promise<{
-  entries: LeaderboardEntry[];
-  mirrorDegraded: boolean;
-  mirrorErrorCode?: string;
-}> {
-  if (
-    firestoreLeaderboardCache &&
-    Date.now() - firestoreLeaderboardCache.fetchedAtMs < FIRESTORE_LEADERBOARD_TTL_MS
-  ) {
-    return { entries: firestoreLeaderboardCache.entries, mirrorDegraded: false };
-  }
-
-  const cfg = readFirestoreConfig();
-  if (!cfg.projectId || !cfg.firestoreDatabaseId) {
-    console.warn('[leaderboard:firestore-mirror] Missing Firebase config:', {
-      hasProjectId: Boolean(cfg.projectId),
-      hasDatabaseId: Boolean(cfg.firestoreDatabaseId),
-    });
-    return {
-      entries: [],
-      mirrorDegraded: true,
-      mirrorErrorCode: 'missing-config',
-    };
-  }
-
-  const endpoint = `https://firestore.googleapis.com/v1/projects/${encodeURIComponent(
-    cfg.projectId,
-  )}/databases/${encodeURIComponent(cfg.firestoreDatabaseId)}/documents:runQuery`;
-  try {
-    const resp = await fetch(endpoint, {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      signal: AbortSignal.timeout(1800),
-      body: JSON.stringify({
-        structuredQuery: {
-          from: [{ collectionId: 'leaderboard' }],
-          orderBy: [{ field: { fieldPath: 'bestScore' }, direction: 'DESCENDING' }],
-          limit: LEADERBOARD_TOP_LIMIT,
-        },
-      }),
-    });
-    if (!resp.ok) {
-      const errBody = (await resp.json().catch(() => null)) as
-        | { error?: { status?: string; message?: string } }
-        | Array<{ error?: { status?: string; message?: string } }>
-        | null;
-      const errObj = Array.isArray(errBody) ? errBody[0]?.error : errBody?.error;
-      const rawStatus = typeof errObj?.status === 'string' && errObj.status.trim()
-        ? errObj.status.trim().toLowerCase().replace(/_/g, '-')
-        : `http-${resp.status}`;
-      console.warn('[leaderboard:firestore-mirror] Query failed:', {
-        projectId: cfg.projectId,
-        databaseId: cfg.firestoreDatabaseId,
-        collection: 'leaderboard',
-        code: rawStatus,
-        status: resp.status,
-        message: errObj?.message ?? null,
-      });
-      return {
-        entries: firestoreLeaderboardCache?.entries ?? [],
-        mirrorDegraded: true,
-        mirrorErrorCode: rawStatus,
-      };
-    }
-
-    const rows = (await resp.json()) as Array<{
-      document?: {
-        name?: string;
-        updateTime?: string;
-        fields?: Record<string, { stringValue?: string; integerValue?: string; doubleValue?: number }>;
-      };
-    }>;
-
-    const validRunners = new Set<RunnerId>(['abebe', 'selam', 'dawit']);
-    const validIdRe = /^[a-zA-Z0-9_-]{1,128}$/;
-    const includeFixtures = allowTestFixturesInLeaderboard();
-    const parsed: LeaderboardEntry[] = [];
-    for (const row of rows) {
-      const fields = row.document?.fields;
-      if (!fields) continue;
-      const docId = row.document?.name?.split('/').pop() || '';
-      const rawUserId = fields['userId']?.stringValue || docId;
-      const rawRunnerName =
-        fields['runnerName']?.stringValue || fields['username']?.stringValue || '';
-      const numField = (key: string, fallback = 0): number => {
-        const f = fields[key];
-        if (!f) return fallback;
-        const val = f.integerValue ?? f.doubleValue ?? fallback;
-        const parsedNum = Number(val);
-        return Number.isFinite(parsedNum) ? Math.max(0, Math.floor(parsedNum)) : fallback;
-      };
-      const bestScore = numField('bestScore', 0) || numField('score', 0);
-      if (!validIdRe.test(rawUserId) || bestScore <= 0 || !rawRunnerName.trim()) {
-        continue;
-      }
-      if (
-        !includeFixtures &&
-        isSyntheticTestFixtureEntry({ userId: rawUserId, runnerName: rawRunnerName })
-      ) {
-        continue;
-      }
-      const rawChar = fields['characterId']?.stringValue || 'abebe';
-      const updatedFromField = numField('updatedAtMs', 0);
-      const updatedFromDoc = row.document?.updateTime ? Date.parse(row.document.updateTime) : 0;
-      const updatedAtMs =
-        updatedFromField > 0
-          ? updatedFromField
-          : Number.isFinite(updatedFromDoc) && updatedFromDoc > 0
-            ? updatedFromDoc
-            : 0;
-      const mirrorAvatarId = sanitizeAvatarId(
-        fields['avatarId']?.stringValue ?? fields['photoUrl']?.stringValue ?? null,
-      );
-      const rawCountryCode = fields['countryCode']?.stringValue?.trim().toUpperCase() || null;
-      const rawCountry = fields['country']?.stringValue ?? rawCountryCode;
-      parsed.push({
-        userId: rawUserId,
-        runnerName: rawRunnerName.trim(),
-        username: fields['username']?.stringValue?.trim() || null,
-        avatarId: mirrorAvatarId,
-        photoUrl: mirrorAvatarId ? getCeremonyAvatarDataUrlById(mirrorAvatarId) : null,
-        country: validateOnboardingCountry(rawCountry),
-        countryCode: rawCountryCode,
-        score: bestScore,
-        bestScore,
-        distance: numField('distance', 0),
-        multiplier: Math.max(1, numField('multiplier', 1)),
-        sini: numField('sini', 0),
-        powerups: numField('powerups', 0),
-        rekebots: numField('rekebots', 0),
-        characterId: validRunners.has(rawChar as RunnerId) ? (rawChar as RunnerId) : 'abebe',
-        updatedAtMs,
-      });
-    }
-
-    console.info('[leaderboard:firestore-mirror] Query succeeded:', {
-      projectId: cfg.projectId,
-      databaseId: cfg.firestoreDatabaseId,
-      collection: 'leaderboard',
-      docCount: parsed.length,
-      errorCode: null,
-    });
-    firestoreLeaderboardCache = { entries: parsed, fetchedAtMs: Date.now() };
-    return { entries: parsed, mirrorDegraded: false };
-  } catch (err) {
-    const errorCode =
-      err instanceof Error && err.name === 'TimeoutError'
-        ? 'deadline-exceeded'
-        : 'unavailable';
-    console.warn('[leaderboard:firestore-mirror] Read error:', {
-      projectId: cfg.projectId,
-      databaseId: cfg.firestoreDatabaseId,
-      collection: 'leaderboard',
-      code: errorCode,
-      message: err instanceof Error ? err.message : String(err),
-    });
-    return {
-      entries: firestoreLeaderboardCache?.entries ?? [],
-      mirrorDegraded: true,
-      mirrorErrorCode: errorCode,
-    };
-  }
-}
-
-async function getMergedPublicLeaderboardEntriesWithMeta(nowMs: number = Date.now()) {
-  const localEntries = listServerLeaderboard(LEADERBOARD_TOP_LIMIT, nowMs);
-  const mirror = await fetchPublicFirestoreLeaderboard();
-  const includeFixtures = allowTestFixturesInLeaderboard();
-  const merged = mergeLeaderboardEntries(
-    localEntries,
-    mirror.entries,
-    LEADERBOARD_TOP_LIMIT,
-    nowMs,
-  )
-    .filter((entry) => includeFixtures || !isSyntheticTestFixtureEntry(entry))
-    .map((entry) => {
-      const safeAvatarId = sanitizeAvatarId(entry.avatarId ?? entry.photoUrl ?? null);
-      return {
-        userId: entry.userId,
-        runnerName: entry.runnerName,
-        avatarId: safeAvatarId,
-        photoUrl: safeAvatarId ? getCeremonyAvatarDataUrlById(safeAvatarId) : null,
-        country: entry.country ?? null,
-        score: entry.score,
-        updatedAtMs: entry.updatedAtMs,
-      };
-    });
+function serializePublicLeaderboardEntry(entry: ReturnType<typeof listServerLeaderboard>[number]) {
+  const safeAvatarId = sanitizeAvatarId(entry.avatarId ?? entry.photoUrl ?? null);
+  const score = Math.max(0, Math.floor(entry.bestScore ?? entry.score ?? 0));
   return {
-    entries: merged,
+    userId: entry.userId,
+    runnerName: entry.runnerName,
+    username: entry.username ?? null,
+    avatarId: safeAvatarId,
+    photoUrl: safeAvatarId ? getCeremonyAvatarDataUrlById(safeAvatarId) : null,
+    country: entry.country ?? null,
+    countryCode: entry.countryCode ?? null,
+    score,
+    bestScore: score,
+    updatedAtMs: entry.updatedAtMs,
+    achievedAtMs: entry.achievedAtMs ?? entry.updatedAtMs,
+  };
+}
+
+function getPublicLeaderboardEntriesWithMeta(nowMs: number = Date.now()) {
+  const includeFixtures = allowTestFixturesInLeaderboard();
+  const rows = listServerLeaderboard(LEADERBOARD_TOP_LIMIT, nowMs)
+    .filter((entry) => includeFixtures || !isSyntheticTestFixtureEntry(entry))
+    .map(serializePublicLeaderboardEntry);
+  return {
+    entries: rows,
     syncMeta: {
       source: 'server' as const,
-      authoritativeCount: merged.length,
-      mirrorDegraded: mirror.mirrorDegraded,
-      ...(mirror.mirrorErrorCode ? { mirrorErrorCode: mirror.mirrorErrorCode } : {}),
+      storage: 'buna-bolt-server-store' as const,
+      authoritativeCount: rows.length,
+      mirrorDegraded: false,
       fetchedAtMs: nowMs,
     },
   };
 }
 
-app.get('/api/leaderboard', requireTelegramMiniApp, async (_req, res) => {
+// Unified deterministic cross-device force-sync endpoint (replaces all client Firestore sync)
+app.post('/api/sync', requireTelegramMiniApp, (req, res) => {
+  if (!checkOriginIfPresent(req, res)) {
+    return;
+  }
+  const auth = resolveAuthenticatedSession(req, res, { allowVerifiedInitDataSession: true });
+  if (!auth.ok) {
+    res.status(401).json({
+      ok: false,
+      code: 'NOT_SIGNED_IN',
+      reason: auth.primaryReason,
+      error: 'Not signed in with Telegram',
+    });
+    return;
+  }
+  const user = auth.user;
+  const body = (req.body ?? {}) as {
+    profile?: Record<string, unknown>;
+    bestScore?: unknown;
+    bestDistance?: unknown;
+    updatedAtMs?: unknown;
+    resetAtMs?: unknown;
+  };
+  try {
+    const nowMs = Date.now();
+    const profilePayload: Record<string, unknown> =
+      body.profile && typeof body.profile === 'object'
+        ? body.profile
+        : (req.body ?? {}) as Record<string, unknown>;
+    const savedProfile = saveServerProfile(user.uid, user.displayName, profilePayload, nowMs);
+    const syncRes = syncServerProfileBestToLeaderboard(user.uid, user.displayName, nowMs, {
+      bestScore: body.bestScore ?? savedProfile.bestScore,
+      bestDistance: body.bestDistance ?? savedProfile.bestDistance,
+      updatedAtMs: body.updatedAtMs ?? savedProfile.updatedAtMs,
+      resetAtMs: body.resetAtMs ?? savedProfile.resetAtMs,
+    });
+    const { entries, syncMeta } = getPublicLeaderboardEntriesWithMeta(nowMs);
+    res.setHeader('Cache-Control', 'no-store, no-cache, must-revalidate');
+    res.status(200).json({
+      ok: true,
+      profile: savedProfile,
+      synced: syncRes.synced,
+      profileBestScore: syncRes.profileBestScore,
+      entry: syncRes.entry ? serializePublicLeaderboardEntry(syncRes.entry) : null,
+      entries,
+      syncMeta,
+      ...(auth.recovered ? { sessionToken: auth.sessionToken } : {}),
+    });
+  } catch (err) {
+    console.error('[sync:post] Failed to force-sync account:', err);
+    res.status(500).json({
+      ok: false,
+      code: 'SYNC_FAILED',
+      error: 'Unable to sync account progress right now.',
+    });
+  }
+});
+
+app.get('/api/leaderboard', requireTelegramMiniApp, (_req, res) => {
   res.setHeader('Cache-Control', 'no-store, no-cache, must-revalidate');
   try {
-    const { entries, syncMeta } = await getMergedPublicLeaderboardEntriesWithMeta(Date.now());
+    const { entries, syncMeta } = getPublicLeaderboardEntriesWithMeta(Date.now());
     res.status(200).json({ ok: true, entries, syncMeta });
   } catch (err) {
     console.error('[leaderboard:get] Authoritative read failed:', err);
@@ -1675,7 +1557,7 @@ app.get('/api/leaderboard', requireTelegramMiniApp, async (_req, res) => {
   }
 });
 
-app.post('/api/leaderboard/sync-best', requireTelegramMiniApp, async (req, res) => {
+function handleLeaderboardSyncBest(req: express.Request, res: express.Response): void {
   if (!checkOriginIfPresent(req, res)) {
     return;
   }
@@ -1706,31 +1588,13 @@ app.post('/api/leaderboard/sync-best', requireTelegramMiniApp, async (req, res) 
       updatedAtMs: body.updatedAtMs,
       resetAtMs: body.resetAtMs,
     });
-    if (syncRes.synced) {
-      firestoreLeaderboardCache = null;
-    }
-    const { entries, syncMeta } = await getMergedPublicLeaderboardEntriesWithMeta(nowMs);
+    const { entries, syncMeta } = getPublicLeaderboardEntriesWithMeta(nowMs);
     res.setHeader('Cache-Control', 'no-store, no-cache, must-revalidate');
     res.status(200).json({
       ok: true,
       synced: syncRes.synced,
       profileBestScore: syncRes.profileBestScore,
-      entry: syncRes.entry
-        ? (() => {
-            const safeAvatarId = sanitizeAvatarId(
-              syncRes.entry.avatarId ?? syncRes.entry.photoUrl ?? null,
-            );
-            return {
-              userId: syncRes.entry.userId,
-              runnerName: syncRes.entry.runnerName,
-              avatarId: safeAvatarId,
-              photoUrl: safeAvatarId ? getCeremonyAvatarDataUrlById(safeAvatarId) : null,
-              country: syncRes.entry.country ?? null,
-              score: syncRes.entry.score,
-              updatedAtMs: syncRes.entry.updatedAtMs,
-            };
-          })()
-        : null,
+      entry: syncRes.entry ? serializePublicLeaderboardEntry(syncRes.entry) : null,
       entries,
       syncMeta,
       ...(auth.recovered ? { sessionToken: auth.sessionToken } : {}),
@@ -1743,9 +1607,9 @@ app.post('/api/leaderboard/sync-best', requireTelegramMiniApp, async (req, res) 
       error: 'Unable to sync best score to leaderboard.',
     });
   }
-});
+}
 
-app.post('/api/leaderboard', requireTelegramMiniApp, async (req, res) => {
+function handleLeaderboardSubmit(req: express.Request, res: express.Response): void {
   if (!checkOriginIfPresent(req, res)) {
     return;
   }
@@ -1772,36 +1636,69 @@ app.post('/api/leaderboard', requireTelegramMiniApp, async (req, res) => {
     rekebots?: unknown;
     powerUpScoreBonus?: unknown;
     characterId?: unknown;
+    bestScore?: unknown;
+    bestDistance?: unknown;
+    updatedAtMs?: unknown;
+    resetAtMs?: unknown;
   };
   const storedUser = findServerUserByTelegramId(user.telegramId);
   try {
     const nowMs = Date.now();
-    const storedAvatarId = sanitizeAvatarId(storedUser?.avatarId ?? storedUser?.photoUrl ?? null);
-    const result = submitServerLeaderboardRun(
-      user.uid,
-      typeof body.runnerName === 'string' && body.runnerName.trim() ? body.runnerName : user.displayName,
-      {
-        ...body,
-        photoUrl: storedAvatarId ? getCeremonyAvatarDataUrlById(storedAvatarId) : null,
-        country: storedUser?.country ?? user.country ?? null,
-      },
-      nowMs,
-    );
-    if (result.submitted) {
-      firestoreLeaderboardCache = null;
+    const hasRunTelemetry =
+      typeof body.distance === 'number' &&
+      Number.isFinite(body.distance) &&
+      typeof body.multiplier === 'number' &&
+      Number.isFinite(body.multiplier);
+
+    if (hasRunTelemetry) {
+      const storedAvatarId = sanitizeAvatarId(storedUser?.avatarId ?? storedUser?.photoUrl ?? null);
+      const result = submitServerLeaderboardRun(
+        user.uid,
+        typeof body.runnerName === 'string' && body.runnerName.trim() ? body.runnerName : user.displayName,
+        {
+          ...body,
+          photoUrl: storedAvatarId ? getCeremonyAvatarDataUrlById(storedAvatarId) : null,
+          country: storedUser?.country ?? user.country ?? null,
+        },
+        nowMs,
+      );
+      const { entries, syncMeta } = getPublicLeaderboardEntriesWithMeta(nowMs);
+      res.setHeader('Cache-Control', 'no-store, no-cache, must-revalidate');
+      res.status(200).json({ ok: true, ...result, entries, syncMeta });
+      return;
     }
-    const { entries, syncMeta } = await getMergedPublicLeaderboardEntriesWithMeta(nowMs);
+
+    const syncRes = syncServerProfileBestToLeaderboard(user.uid, user.displayName, nowMs, {
+      bestScore: body.bestScore,
+      bestDistance: body.bestDistance,
+      updatedAtMs: body.updatedAtMs,
+      resetAtMs: body.resetAtMs,
+    });
+    const { entries, syncMeta } = getPublicLeaderboardEntriesWithMeta(nowMs);
     res.setHeader('Cache-Control', 'no-store, no-cache, must-revalidate');
-    res.status(200).json({ ok: true, ...result, entries, syncMeta });
+    res.status(200).json({
+      ok: true,
+      submitted: syncRes.synced,
+      isNewBest: syncRes.synced,
+      profileBestScore: syncRes.profileBestScore,
+      entry: syncRes.entry ? serializePublicLeaderboardEntry(syncRes.entry) : null,
+      entries,
+      syncMeta,
+      ...(auth.recovered ? { sessionToken: auth.sessionToken } : {}),
+    });
   } catch (err) {
-    console.error('[leaderboard:post] Failed to persist run score:', err);
+    console.error('[leaderboard:submit] Failed to persist score:', err);
     res.status(500).json({
       ok: false,
       code: 'LEADERBOARD_PERSIST_FAILED',
       error: 'Unable to save run score on the server.',
     });
   }
-});
+}
+
+app.post('/api/leaderboard/sync-best', requireTelegramMiniApp, handleLeaderboardSyncBest);
+app.post('/api/leaderboard/submit', requireTelegramMiniApp, handleLeaderboardSubmit);
+app.post('/api/leaderboard', requireTelegramMiniApp, handleLeaderboardSubmit);
 
 app.post('/api/activity/run-start', requireTelegramMiniApp, (req, res) => {
   if (!checkOriginIfPresent(req, res)) {
