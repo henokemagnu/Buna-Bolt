@@ -254,6 +254,7 @@ export interface PlayerProfile {
   powerUpLevels: Record<PowerUpType, number>;
   upgrades?: PlayerUpgrades;
   freeSurpriseBoxes?: number;
+  language?: string;
   updatedAtMs?: number;
   resetAtMs?: number;
 }

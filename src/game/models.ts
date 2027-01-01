@@ -9,6 +9,12 @@ import type {
 } from './types';
 import { getOutfitDefinition } from './outfits';
 import { computeSefedAuraScale, type AuntieMood, type BajajCrashScenario } from './rules';
+import {
+  getOutfitClothSafetyLimits,
+  type GroundManeuverVariant,
+  type JumpVariant,
+  type LaneSwitchVariant,
+} from './locomotion';
 import type { WorldTextures } from './textures';
 import {
   applyStackedBurlapVariant,
@@ -3537,6 +3543,10 @@ export interface RunnerAnimInput {
   clothLagX?: number;
   clothLagZ?: number;
   smirkAmount?: number; // 0..1 mischievous evil smirk override facing player
+  jumpVariant?: JumpVariant;
+  groundVariant?: GroundManeuverVariant;
+  laneVariant?: LaneSwitchVariant;
+  locomotionBlend?: number; // 0..1 cross-fade envelope for variant switches
 }
 
 function animateAbebeFace(rig: RunnerRig, input: RunnerAnimInput) {
@@ -4105,6 +4115,7 @@ export function animateRunnerRig(rig: RunnerRig, input: RunnerAnimInput) {
   // Note: Runner faces -Z (away from camera into the street)
   rig.root.rotation.y = Math.PI;
 
+  const outfitLimits = getOutfitClothSafetyLimits(rig.outfitId);
   const applySecondaryOffsets = () => {
     const sq = input.recoilSquash ?? 0;
     const shrug = input.shoulderRaise ?? 0;
@@ -4122,17 +4133,41 @@ export function animateRunnerRig(rig: RunnerRig, input: RunnerAnimInput) {
       rig.leftClavicle.rotation.z += -shrug * 0.12;
       rig.rightClavicle.rotation.z += shrug * 0.12;
     }
-    if (rig.hairBouncePivot && (hLagX !== 0 || hLagZ !== 0)) {
-      rig.hairBouncePivot.rotation.x += hLagX;
-      rig.hairBouncePivot.rotation.z += hLagZ;
+    if (rig.hairBouncePivot) {
+      rig.hairBouncePivot.rotation.x = THREE.MathUtils.clamp(
+        rig.hairBouncePivot.rotation.x + hLagX,
+        -outfitLimits.hairPitchMax * 0.65,
+        outfitLimits.hairPitchMax,
+      );
+      rig.hairBouncePivot.rotation.z = THREE.MathUtils.clamp(
+        rig.hairBouncePivot.rotation.z + hLagZ,
+        -outfitLimits.hairRollMax,
+        outfitLimits.hairRollMax,
+      );
     }
-    if (rig.netelaTailPivot && (cLagX !== 0 || cLagZ !== 0)) {
-      rig.netelaTailPivot.rotation.x += cLagX;
-      rig.netelaTailPivot.rotation.z += cLagZ;
+    if (rig.netelaTailPivot) {
+      rig.netelaTailPivot.rotation.x = THREE.MathUtils.clamp(
+        rig.netelaTailPivot.rotation.x + cLagX,
+        outfitLimits.clothPitchMin,
+        outfitLimits.clothPitchMax,
+      );
+      rig.netelaTailPivot.rotation.z = THREE.MathUtils.clamp(
+        rig.netelaTailPivot.rotation.z + cLagZ,
+        -outfitLimits.clothRollMax,
+        outfitLimits.clothRollMax,
+      );
     }
-    if (rig.tunicSkirtPivot && (cLagX !== 0 || cLagZ !== 0)) {
-      rig.tunicSkirtPivot.rotation.x += cLagX * 0.6;
-      rig.tunicSkirtPivot.rotation.z += cLagZ * 0.55;
+    if (rig.tunicSkirtPivot) {
+      rig.tunicSkirtPivot.rotation.x = THREE.MathUtils.clamp(
+        rig.tunicSkirtPivot.rotation.x + cLagX * outfitLimits.skirtDampFactor * 0.6,
+        -0.22,
+        0.34,
+      );
+      rig.tunicSkirtPivot.rotation.z = THREE.MathUtils.clamp(
+        rig.tunicSkirtPivot.rotation.z + cLagZ * outfitLimits.skirtDampFactor * 0.55,
+        -outfitLimits.clothRollMax * 0.72,
+        outfitLimits.clothRollMax * 0.72,
+      );
     }
   };
 
@@ -4263,19 +4298,40 @@ export function animateRunnerRig(rig: RunnerRig, input: RunnerAnimInput) {
     return;
   }
 
-  // Compute whole-body lateral lane dodge bank (15-30 deg roll into target lane + 2-5 deg landing snap-back wobble + optional turn banking)
+  // Compute variant-aware whole-body lateral lane carve bank & redirect twist
+  const laneVariant: LaneSwitchVariant = input.laneVariant ?? 'crossover_cut';
+  const jumpVariant: JumpVariant = input.jumpVariant ?? 'stride_vault';
+  const groundVariant: GroundManeuverVariant = input.groundVariant ?? 'shoulder_roll';
+  const maxBankRad =
+    laneVariant === 'high_speed_swerve'
+      ? 0.51 // ~29 deg high-speed athletic carve
+      : laneVariant === 'feint_snap'
+        ? 0.46 // ~26 deg sharp hip-check redirect
+        : laneVariant === 'aerial_drift'
+          ? 0.25 // ~14 deg controlled mid-air lane shift
+          : 0.39; // ~22 deg crisp crossover cut
   let bankAngle = input.centrifugalBank ?? 0;
   let bankStrength = Math.min(1, Math.abs(bankAngle) / 0.35);
+  let cutTwistYaw = 0;
   if (dodgeDir !== 0 && dodgeProgress > 0 && dodgeProgress < 1) {
-    bankStrength = Math.sin(Math.min(1, dodgeProgress) * Math.PI * 0.78);
-    bankAngle = dodgeDir * 0.44 * bankStrength; // ~25 deg peak bank into target lane (local +Z -> world +X)
+    const pDodge = Math.min(1, dodgeProgress);
+    bankStrength =
+      laneVariant === 'feint_snap'
+        ? Math.sin(Math.pow(pDodge, 0.72) * Math.PI * 0.88)
+        : Math.sin(pDodge * Math.PI * 0.8);
+    bankAngle = dodgeDir * maxBankRad * bankStrength;
+    cutTwistYaw =
+      dodgeDir *
+      bankStrength *
+      (laneVariant === 'feint_snap' ? 0.34 : laneVariant === 'high_speed_swerve' ? 0.24 : 0.16);
   } else if (dodgeDir !== 0 && dodgeSettle > 0) {
-    // Tiny 2-5 deg overshoot wobble settling onto centerline
-    bankAngle = -dodgeDir * 0.085 * Math.sin((1 - dodgeSettle) * Math.PI) * dodgeSettle;
-    bankStrength = dodgeSettle * 0.28;
+    const settleAmp = laneVariant === 'feint_snap' ? 0.105 : 0.08;
+    bankAngle = -dodgeDir * settleAmp * Math.sin((1 - dodgeSettle) * Math.PI) * dodgeSettle;
+    bankStrength = dodgeSettle * 0.3;
+    cutTwistYaw = -dodgeDir * settleAmp * dodgeSettle * 0.5;
   } else if (Math.abs(laneVelocity) > 0.25) {
-    bankAngle += THREE.MathUtils.clamp(laneVelocity * 0.025, -0.35, 0.35);
-    bankStrength = Math.min(1, Math.abs(bankAngle) / 0.35);
+    bankAngle += THREE.MathUtils.clamp(laneVelocity * 0.025, -maxBankRad * 0.82, maxBankRad * 0.82);
+    bankStrength = Math.min(1, Math.abs(bankAngle) / Math.max(0.2, maxBankRad));
   }
 
   if (mode === 'drag') {
@@ -4639,118 +4695,265 @@ export function animateRunnerRig(rig: RunnerRig, input: RunnerAnimInput) {
   }
 
   if (mode === 'slide') {
-    // Full 360-degree forward somersault spanning the entire slide window,
-    // with tight C-curve tuck, arms hugging shins/knees, and decisive final-quarter foot plant
     const p = THREE.MathUtils.clamp(slideProgress, 0, 1);
-    const rollIn = Math.min(1, p / 0.12); // crisp 3-4 frame tuck-in
-    const rollOut = p > 0.74 ? (p - 0.74) / 0.26 : 0; // final quarter uncurl & upright plant
+
+    if (groundVariant === 'low_slide') {
+      // Baseball-style low-profile slide: drop rapidly, lead leg straight forward,
+      // trailing leg folded underneath, forearm/palm brushing near pavement, crisp pop-up exit.
+      const dropIn = Math.min(1, p / 0.14);
+      const easeIn = 1 - Math.pow(1 - dropIn, 3);
+      const popOut = p > 0.76 ? (p - 0.76) / 0.24 : 0;
+      const smoothOut = popOut * popOut * (3 - 2 * popOut);
+      const lowHold = easeIn * (1 - smoothOut);
+
+      rig.hips.position.set(
+        dodgeDir * 0.06 * lowHold,
+        THREE.MathUtils.lerp(0.92, 0.38, lowHold),
+        THREE.MathUtils.lerp(0, -0.1, lowHold),
+      );
+      rig.hips.rotation.set(
+        THREE.MathUtils.lerp(0.14, -0.78, lowHold),
+        THREE.MathUtils.lerp(0, 0.26, lowHold),
+        bankAngle * 0.45 + THREE.MathUtils.lerp(0, -0.22, lowHold),
+      );
+      rig.torso.rotation.set(
+        THREE.MathUtils.lerp(0.18, -0.36, lowHold),
+        THREE.MathUtils.lerp(0, -0.18, lowHold),
+        THREE.MathUtils.lerp(0, 0.12, lowHold),
+      );
+      rig.thorax.rotation.y = THREE.MathUtils.lerp(0, -0.14, lowHold);
+      // Chin up & eyes forward down the Addis boulevard under the banner
+      rig.head.rotation.set(THREE.MathUtils.lerp(-0.12, 0.88, lowHold), -0.1 * lowHold, -bankAngle * 0.3);
+
+      // Left arm brushes pavement behind hip for balance; right arm guards chest/ribs
+      rig.leftArm.rotation.set(
+        THREE.MathUtils.lerp(-0.45, 0.42, lowHold),
+        0,
+        THREE.MathUtils.lerp(-0.22, -0.92, lowHold),
+      );
+      rig.leftElbow.rotation.x = THREE.MathUtils.lerp(-0.9, -0.42, lowHold);
+      rig.rightArm.rotation.set(
+        THREE.MathUtils.lerp(0.25, -0.82, lowHold),
+        -0.18 * lowHold,
+        THREE.MathUtils.lerp(0.22, 0.56, lowHold),
+      );
+      rig.rightElbow.rotation.x = THREE.MathUtils.lerp(-0.95, -1.18, lowHold);
+      animateArticulatedHand(rig.leftHand, 0.18, 1.25);
+      animateArticulatedHand(rig.rightHand, 0.72, 0.92);
+
+      // Lead right leg extended straight low forward; trailing left leg folded neatly underneath
+      const leadHip = THREE.MathUtils.lerp(-0.25, -0.68, lowHold);
+      const leadKnee = THREE.MathUtils.lerp(0.32, 0.12, lowHold);
+      const leadAnkle = THREE.MathUtils.lerp(-0.08, 0.24, lowHold);
+      const trailHip = THREE.MathUtils.lerp(0.22, -1.12, lowHold);
+      const trailKnee = THREE.MathUtils.lerp(0.45, 1.88, lowHold);
+      const trailAnkle = THREE.MathUtils.lerp(-0.12, 0.46, lowHold);
+      rig.rightLeg.rotation.z = 0.08 * lowHold;
+      rig.leftLeg.rotation.z = -0.34 * lowHold;
+      animateArticulatedLeg(rig.rightLegRig, 1, leadHip, leadKnee, leadAnkle, -0.1, 0.35 * lowHold, 0.24 * lowHold, 0.06 * lowHold);
+      animateArticulatedLeg(rig.leftLegRig, -1, trailHip, trailKnee, trailAnkle, 0.12, 0.45 * lowHold, 0.12 * lowHold, 0.08 * lowHold);
+      updateFootShadowDisc(rig.rightFootShadow, rig.rightLegRig, 1, rig.hips.position.y, runnerY, leadHip, leadKnee, leadAnkle);
+      updateFootShadowDisc(rig.leftFootShadow, rig.leftLegRig, -1, rig.hips.position.y, runnerY, trailHip, trailKnee, trailAnkle);
+      if (rig.netelaTailPivot) rig.netelaTailPivot.rotation.x = 0.32 * lowHold;
+      if (rig.tunicSkirtPivot) rig.tunicSkirtPivot.rotation.x = -0.14 * lowHold;
+      applySecondaryOffsets();
+      return;
+    }
+
+    if (groundVariant === 'asphalt_skid') {
+      // Extended high-speed asphalt skid-slide with torso twist counterbalance & recovery stride
+      const skidIn = Math.min(1, p / 0.11);
+      const popOut = p > 0.78 ? (p - 0.78) / 0.22 : 0;
+      const smoothOut = popOut * popOut * (3 - 2 * popOut);
+      const hold = (1 - Math.pow(1 - skidIn, 3)) * (1 - smoothOut);
+      const roadFlutter = Math.sin(time * 38) * 0.012 * hold;
+
+      rig.hips.position.set(
+        dodgeDir * 0.1 * hold,
+        THREE.MathUtils.lerp(0.92, 0.43, hold) + roadFlutter,
+        THREE.MathUtils.lerp(0, -0.14, hold),
+      );
+      rig.hips.rotation.set(
+        THREE.MathUtils.lerp(0.18, -0.62, hold),
+        THREE.MathUtils.lerp(0, -0.34, hold),
+        bankAngle * 0.55 + 0.18 * hold,
+      );
+      rig.torso.rotation.set(
+        THREE.MathUtils.lerp(0.24, -0.22, hold),
+        THREE.MathUtils.lerp(0, 0.28, hold),
+        -0.14 * hold,
+      );
+      rig.thorax.rotation.y = 0.22 * hold;
+      rig.head.rotation.set(0.68 * hold, 0.12 * hold, -bankAngle * 0.35);
+
+      rig.rightArm.rotation.set(0.54 * hold, 0, 1.05 * hold);
+      rig.rightElbow.rotation.x = -0.36;
+      rig.leftArm.rotation.set(-0.96 * hold, 0.22 * hold, -0.78 * hold);
+      rig.leftElbow.rotation.x = -1.12;
+      animateArticulatedHand(rig.rightHand, 0.2, 1.32);
+      animateArticulatedHand(rig.leftHand, 0.64, 1.02);
+
+      const leadHip = THREE.MathUtils.lerp(-0.22, -0.78, hold);
+      const leadKnee = THREE.MathUtils.lerp(0.28, 0.18, hold);
+      const trailHip = THREE.MathUtils.lerp(0.26, -0.96, hold);
+      const trailKnee = THREE.MathUtils.lerp(0.42, 1.62, hold);
+      rig.leftLeg.rotation.z = -0.18 * hold;
+      rig.rightLeg.rotation.z = 0.28 * hold;
+      animateArticulatedLeg(rig.leftLegRig, -1, leadHip, leadKnee, 0.22 * hold, -0.14, 0.55 * hold, 0.28 * hold, 0.08 * hold);
+      animateArticulatedLeg(rig.rightLegRig, 1, trailHip, trailKnee, 0.34 * hold, 0.1, 0.4 * hold, 0.18 * hold, 0.06 * hold);
+      updateFootShadowDisc(rig.leftFootShadow, rig.leftLegRig, -1, rig.hips.position.y, runnerY, leadHip, leadKnee, 0.22 * hold);
+      updateFootShadowDisc(rig.rightFootShadow, rig.rightLegRig, 1, rig.hips.position.y, runnerY, trailHip, trailKnee, 0.34 * hold);
+      if (rig.netelaTailPivot) rig.netelaTailPivot.rotation.x = 0.44 * hold;
+      if (rig.tunicSkirtPivot) rig.tunicSkirtPivot.rotation.x = -0.12 * hold;
+      rig.root.scale.set(1 + 0.04 * hold, 1 - 0.06 * hold, 1 + 0.05 * hold);
+      applySecondaryOffsets();
+      return;
+    }
+
+    // Forward Shoulder / Combat Roll: diagonal rotation across shoulder girdle
+    // (avoids stiff rigid 360-degree disc spin), tucked chin clearance, decisive exit plant.
+    const rollIn = Math.min(1, p / 0.13);
+    const rollOut = p > 0.74 ? (p - 0.74) / 0.26 : 0;
     const smoothOut = rollOut * rollOut * (3 - 2 * rollOut);
     const tuck = rollIn * (1 - smoothOut);
 
-    // Complete 360 deg forward rotation around pelvis center of mass (+X = forward tumble toward world -Z)
     const rotProgress = THREE.MathUtils.clamp(p / 0.86, 0, 1);
-    const easeRoll = rotProgress < 0.8 ? rotProgress * 1.05 : 0.84 + (rotProgress - 0.8) * 0.8;
-    const somersaultX = Math.min(1, easeRoll) * Math.PI * 2;
+    const easeRoll = rotProgress < 0.78 ? rotProgress * 1.07 : 0.8346 + (rotProgress - 0.78) * 0.75;
+    const rollAngle = Math.min(1, easeRoll) * Math.PI * 2;
+    const shoulderBias = Math.sin(Math.min(1, easeRoll) * Math.PI);
 
-    const invertedClearance = Math.max(0, -Math.cos(somersaultX)) * 0.28 * tuck;
-    rig.hips.position.y = THREE.MathUtils.lerp(0.86, 0.56, tuck) + invertedClearance;
-    rig.hips.rotation.x = somersaultX;
-    rig.hips.rotation.z = bankAngle * 0.55;
+    const invertedClearance = Math.max(0, -Math.cos(rollAngle)) * 0.26 * tuck;
+    rig.hips.position.y = THREE.MathUtils.lerp(0.88, 0.54, tuck) + invertedClearance;
+    rig.hips.rotation.x = rollAngle;
+    rig.hips.rotation.y = shoulderBias * 0.46;
+    rig.hips.rotation.z = bankAngle * 0.48 + shoulderBias * 0.38;
 
-    // Rounded thoracic/lumbar C-curve + chin tucked tightly to sternum, uncurling into sprint lean at exit
-    rig.torso.rotation.x = THREE.MathUtils.lerp(0.21, 0.62, tuck);
-    rig.head.rotation.x = THREE.MathUtils.lerp(-0.18, 0.78, tuck);
-    rig.head.rotation.z = -bankAngle * 0.35;
+    rig.torso.rotation.x = THREE.MathUtils.lerp(0.22, 0.58, tuck);
+    rig.thorax.rotation.y = -shoulderBias * 0.28;
+    rig.head.rotation.x = THREE.MathUtils.lerp(-0.16, 0.82, tuck);
+    rig.head.rotation.y = shoulderBias * 0.24;
+    rig.head.rotation.z = -bankAngle * 0.32 - shoulderBias * 0.18;
 
-    // Arms wrapped firmly around shins/knees while rolling, opening cleanly back into pump on exit
-    const armX = THREE.MathUtils.lerp(-0.55, -1.36, tuck);
-    const armZ = THREE.MathUtils.lerp(0.18, 0.16, tuck);
-    rig.leftArm.rotation.set(armX, 0.25 * tuck, -armZ);
-    rig.rightArm.rotation.set(armX, -0.25 * tuck, armZ);
-    rig.leftElbow.rotation.x = THREE.MathUtils.lerp(-1.35, -1.22, tuck);
-    rig.rightElbow.rotation.x = THREE.MathUtils.lerp(-1.35, -1.22, tuck);
-    animateArticulatedHand(rig.leftHand, THREE.MathUtils.lerp(0.65, 0.92, tuck), 0.9);
-    animateArticulatedHand(rig.rightHand, THREE.MathUtils.lerp(0.65, 0.92, tuck), 0.9);
+    // Asymmetric diagonal wrap protects the leading shoulder through ground contact
+    rig.leftArm.rotation.set(THREE.MathUtils.lerp(-0.52, -1.28, tuck), 0.28 * tuck, -0.22 * tuck);
+    rig.rightArm.rotation.set(THREE.MathUtils.lerp(-0.42, -1.48, tuck), -0.34 * tuck, 0.34 * tuck);
+    rig.leftElbow.rotation.x = THREE.MathUtils.lerp(-1.25, -1.32, tuck);
+    rig.rightElbow.rotation.x = THREE.MathUtils.lerp(-1.25, -1.12, tuck);
+    animateArticulatedHand(rig.leftHand, THREE.MathUtils.lerp(0.62, 0.9, tuck), 0.9);
+    animateArticulatedHand(rig.rightHand, THREE.MathUtils.lerp(0.55, 0.85, tuck), 0.95);
 
-    // Pull both knees squarely against chest during roll; plant shoes decisively on exit
-    const lHip = THREE.MathUtils.lerp(-0.42, -1.78, tuck);
-    const rHip = THREE.MathUtils.lerp(0.16, -1.78, tuck);
-    const lKnee = THREE.MathUtils.lerp(0.55, 2.22, tuck);
-    const rKnee = THREE.MathUtils.lerp(0.45, 2.22, tuck);
+    const lHip = THREE.MathUtils.lerp(-0.44, -1.7, tuck);
+    const rHip = THREE.MathUtils.lerp(0.18, -1.56, tuck);
+    const lKnee = THREE.MathUtils.lerp(0.52, 2.16, tuck);
+    const rKnee = THREE.MathUtils.lerp(0.4, 2.02, tuck);
     const ankle = THREE.MathUtils.lerp(-0.18, 0.28, tuck);
-    animateArticulatedLeg(rig.leftLegRig, -1, lHip, lKnee, ankle, -0.25, smoothOut * 0.7, 0.2 * tuck, 0);
-    animateArticulatedLeg(rig.rightLegRig, 1, rHip, rKnee, ankle, -0.25, smoothOut * 0.7, 0.2 * tuck, 0);
+    animateArticulatedLeg(rig.leftLegRig, -1, lHip, lKnee, ankle, -0.22, smoothOut * 0.68, 0.18 * tuck, 0);
+    animateArticulatedLeg(rig.rightLegRig, 1, rHip, rKnee, ankle, -0.22, smoothOut * 0.68, 0.18 * tuck, 0);
 
-    const planted = smoothOut > 0.45;
+    const planted = smoothOut > 0.44;
     rig.leftFootShadow.visible = planted;
     rig.rightFootShadow.visible = planted;
     if (planted) {
       updateFootShadowDisc(rig.leftFootShadow, rig.leftLegRig, -1, rig.hips.position.y, runnerY, lHip, lKnee, ankle);
       updateFootShadowDisc(rig.rightFootShadow, rig.rightLegRig, 1, rig.hips.position.y, runnerY, rHip, rKnee, ankle);
     }
-    if (rig.netelaTailPivot) {
-      rig.netelaTailPivot.rotation.x = 0.55 * tuck + 0.18;
-    }
+    if (rig.netelaTailPivot) rig.netelaTailPivot.rotation.x = 0.28 * tuck + 0.12;
     rig.root.scale.set(
-      THREE.MathUtils.lerp(1, 1.07, tuck),
-      THREE.MathUtils.lerp(1, 0.88, tuck),
       THREE.MathUtils.lerp(1, 1.06, tuck),
+      THREE.MathUtils.lerp(1, 0.89, tuck),
+      THREE.MathUtils.lerp(1, 1.05, tuck),
     );
+    applySecondaryOffsets();
     return;
   }
 
   if (mode === 'jump') {
-    // Immediate airborne fast-drop slam tuck when Swipe Down cancels a jump mid-air
+    // Immediate airborne fast-drop slam tuck when Down cancels a jump mid-air
     if (fastDropping && runnerY > 0.05) {
-      rig.hips.position.y = 0.7;
+      rig.hips.position.y = 0.68;
+      rig.hips.rotation.y = cutTwistYaw * 0.45;
       rig.hips.rotation.z = bankAngle * 0.65;
-      rig.torso.rotation.x = 0.52;
-      rig.head.rotation.x = 0.35;
+      rig.torso.rotation.x = 0.56;
+      rig.head.rotation.x = 0.34;
       rig.head.rotation.z = -bankAngle * 0.4;
-      rig.leftArm.rotation.set(-1.35, 0.25, -0.22);
-      rig.rightArm.rotation.set(-1.35, -0.25, 0.22);
-      rig.leftElbow.rotation.x = -1.35;
-      rig.rightElbow.rotation.x = -1.35;
+      rig.leftArm.rotation.set(-1.38, 0.24, -0.24);
+      rig.rightArm.rotation.set(-1.38, -0.24, 0.24);
+      rig.leftElbow.rotation.x = -1.38;
+      rig.rightElbow.rotation.x = -1.38;
       animateArticulatedHand(rig.leftHand, 0.88, 0.88);
       animateArticulatedHand(rig.rightHand, 0.88, 0.88);
-      animateArticulatedLeg(rig.leftLegRig, -1, -1.62, 2.15, 0.25, -0.2, 0, 0.25, 0);
-      animateArticulatedLeg(rig.rightLegRig, 1, -1.62, 2.15, 0.25, -0.2, 0, 0.25, 0);
-      updateFootShadowDisc(rig.leftFootShadow, rig.leftLegRig, -1, rig.hips.position.y, runnerY, -1.62, 2.15, 0.25);
-      updateFootShadowDisc(rig.rightFootShadow, rig.rightLegRig, 1, rig.hips.position.y, runnerY, -1.62, 2.15, 0.25);
-      if (rig.netelaTailPivot) rig.netelaTailPivot.rotation.x = 0.24;
+      animateArticulatedLeg(rig.leftLegRig, -1, -1.66, 2.18, 0.24, -0.2, 0, 0.22, 0);
+      animateArticulatedLeg(rig.rightLegRig, 1, -1.66, 2.18, 0.24, -0.2, 0, 0.22, 0);
+      updateFootShadowDisc(rig.leftFootShadow, rig.leftLegRig, -1, rig.hips.position.y, runnerY, -1.66, 2.18, 0.24);
+      updateFootShadowDisc(rig.rightFootShadow, rig.rightLegRig, 1, rig.hips.position.y, runnerY, -1.66, 2.18, 0.24);
+      if (rig.netelaTailPivot) rig.netelaTailPivot.rotation.x = 0.22;
       rig.root.scale.set(1.06, 0.84, 1.06);
+      applySecondaryOffsets();
       return;
     }
 
     const uJump = THREE.MathUtils.clamp(jumpElapsed / Math.max(0.25, jumpAirDuration), 0, 1);
-    // 1-2 frame takeoff compression snap
     const antic = jumpElapsed < 0.045 ? Math.sin((jumpElapsed / 0.045) * Math.PI) : 0;
-    // Smooth apex leveling + dual-knee tuck around peak
     const apexBell = Math.exp(-Math.pow((uJump - 0.5) / 0.16, 2));
-    // Descent leg extension toward ground plane
-    const descent = vy < 0 && uJump > 0.6 ? THREE.MathUtils.clamp((uJump - 0.6) / 0.28, 0, 1) : 0;
+    const descent = vy < 0 && uJump > 0.58 ? THREE.MathUtils.clamp((uJump - 0.58) / 0.3, 0, 1) : 0;
 
-    // Asymmetric heroic stride -> apex tuck -> descent reach
-    const leadHip = THREE.MathUtils.lerp(
-      THREE.MathUtils.lerp(-1.68, -1.46, apexBell),
-      -0.36,
-      descent,
-    );
-    const leadKnee = THREE.MathUtils.lerp(
-      THREE.MathUtils.lerp(1.74, 1.98, apexBell),
-      0.48,
-      descent,
-    );
-    const trailHip = THREE.MathUtils.lerp(
-      THREE.MathUtils.lerp(0.46, -1.06, apexBell),
-      -0.18,
-      descent,
-    );
-    const trailKnee = THREE.MathUtils.lerp(
-      THREE.MathUtils.lerp(0.62, 1.88, apexBell),
-      0.38,
-      descent,
-    );
+    let leadHip = THREE.MathUtils.lerp(THREE.MathUtils.lerp(-1.68, -1.46, apexBell), -0.36, descent);
+    let leadKnee = THREE.MathUtils.lerp(THREE.MathUtils.lerp(1.74, 1.98, apexBell), 0.48, descent);
+    let trailHip = THREE.MathUtils.lerp(THREE.MathUtils.lerp(0.46, -1.06, apexBell), -0.18, descent);
+    let trailKnee = THREE.MathUtils.lerp(THREE.MathUtils.lerp(0.62, 1.88, apexBell), 0.38, descent);
+    let torsoPitch = THREE.MathUtils.lerp(0.22, 0.08, apexBell) + antic * 0.18;
+    let lArmX = -1.26 + descent * 0.55;
+    let rArmX = 0.68 - descent * 0.75;
+    let lArmZ = -0.34 - (dodgeDir < 0 ? 0 : bankStrength * 0.28);
+    let rArmZ = 0.4 + (dodgeDir > 0 ? 0 : bankStrength * 0.28);
+    let lElbowX = -1.52 + antic * 0.3;
+    let rElbowX = -1.12;
+    let hipLift = 0.96;
+
+    if (jumpVariant === 'hurdle_tuck') {
+      // High-clearance dual-knee chest tuck + tight arm guard + pitch-forward landing prep
+      leadHip = THREE.MathUtils.lerp(THREE.MathUtils.lerp(-1.78, -1.9, apexBell), -0.46, descent);
+      leadKnee = THREE.MathUtils.lerp(THREE.MathUtils.lerp(1.94, 2.28, apexBell), 0.62, descent);
+      trailHip = THREE.MathUtils.lerp(THREE.MathUtils.lerp(-1.24, -1.72, apexBell), -0.26, descent);
+      trailKnee = THREE.MathUtils.lerp(THREE.MathUtils.lerp(1.82, 2.22, apexBell), 0.52, descent);
+      torsoPitch = THREE.MathUtils.lerp(0.32, 0.24, apexBell) + descent * 0.16;
+      lArmX = -1.32 + descent * 0.4;
+      rArmX = -1.18 + descent * 0.35;
+      lArmZ = -0.26;
+      rArmZ = 0.26;
+      lElbowX = -1.62;
+      rElbowX = -1.58;
+      hipLift = 1.0 + apexBell * 0.06;
+    } else if (jumpVariant === 'gap_bound') {
+      // Extended horizontal projection leap with wide lead-leg reach & open wingspan balance
+      leadHip = THREE.MathUtils.lerp(THREE.MathUtils.lerp(-1.42, -1.28, apexBell), -0.58, descent);
+      leadKnee = THREE.MathUtils.lerp(THREE.MathUtils.lerp(0.92, 0.72, apexBell), 0.36, descent);
+      trailHip = THREE.MathUtils.lerp(THREE.MathUtils.lerp(0.72, 0.48, apexBell), -0.06, descent);
+      trailKnee = THREE.MathUtils.lerp(THREE.MathUtils.lerp(0.48, 0.64, apexBell), 0.44, descent);
+      torsoPitch = THREE.MathUtils.lerp(0.28, 0.2, apexBell);
+      lArmX = -1.12 + descent * 0.42;
+      rArmX = 0.88 - descent * 0.58;
+      lArmZ = -0.58;
+      rArmZ = 0.64;
+      lElbowX = -1.18;
+      rElbowX = -0.88;
+      hipLift = 0.98;
+    } else if (jumpVariant === 'nitro_surge') {
+      // Aggressive Jebena nitro launch with wind-tunnel swept arms & sleek forward lean
+      leadHip = THREE.MathUtils.lerp(THREE.MathUtils.lerp(-1.58, -1.38, apexBell), -0.44, descent);
+      leadKnee = THREE.MathUtils.lerp(THREE.MathUtils.lerp(1.56, 1.72, apexBell), 0.42, descent);
+      trailHip = THREE.MathUtils.lerp(THREE.MathUtils.lerp(0.64, 0.22, apexBell), -0.14, descent);
+      trailKnee = THREE.MathUtils.lerp(THREE.MathUtils.lerp(0.84, 1.12, apexBell), 0.34, descent);
+      torsoPitch = THREE.MathUtils.lerp(0.42, 0.36, apexBell);
+      lArmX = 0.56 - descent * 0.35;
+      rArmX = 0.62 - descent * 0.35;
+      lArmZ = -0.42;
+      rArmZ = 0.42;
+      lElbowX = -0.68;
+      rElbowX = -0.68;
+      hipLift = 0.97;
+    }
+
     const leadAnkle = THREE.MathUtils.lerp(0.18, -0.18, descent);
     const trailAnkle = THREE.MathUtils.lerp(0.46, -0.14, descent);
 
@@ -4759,20 +4962,18 @@ export function animateRunnerRig(rig: RunnerRig, input: RunnerAnimInput) {
     const rHipFinal = THREE.MathUtils.lerp(leadHip, -0.62, antic);
     const rKneeFinal = THREE.MathUtils.lerp(leadKnee, 1.18, antic);
 
-    rig.hips.position.y = 0.96 - antic * 0.15;
+    rig.hips.position.y = hipLift - antic * 0.15;
     rig.hips.rotation.z = bankAngle;
-    rig.hips.rotation.y = 0.08 * (1 - descent);
-    // Torso pitched 10-15 deg forward in air, briefly leveling near apex
-    rig.torso.rotation.x = THREE.MathUtils.lerp(0.22, 0.08, apexBell) + antic * 0.18;
-    rig.thorax.rotation.y = -0.18 * (1 - descent);
+    rig.hips.rotation.y = (jumpVariant === 'gap_bound' ? 0.14 : 0.08) * (1 - descent) + cutTwistYaw * 0.45;
+    rig.torso.rotation.x = torsoPitch;
+    rig.thorax.rotation.y = -0.18 * (1 - descent) - cutTwistYaw * 0.35;
     rig.head.rotation.x = -rig.torso.rotation.x * 0.72;
     rig.head.rotation.z = -bankAngle * 0.58;
 
-    // Open contralateral balance arms (lead left elbow high near shoulder, right swept back)
-    rig.leftArm.rotation.set(-1.26 + descent * 0.55, 0.16, -0.34 - (dodgeDir < 0 ? 0 : bankStrength * 0.28));
-    rig.rightArm.rotation.set(0.68 - descent * 0.75, -0.12, 0.4 + (dodgeDir > 0 ? 0 : bankStrength * 0.28));
-    rig.leftElbow.rotation.x = -1.52 + antic * 0.3;
-    rig.rightElbow.rotation.x = -1.12;
+    rig.leftArm.rotation.set(lArmX, 0.16, lArmZ);
+    rig.rightArm.rotation.set(rArmX, -0.12, rArmZ);
+    rig.leftElbow.rotation.x = lElbowX;
+    rig.rightElbow.rotation.x = rElbowX;
     rig.leftWrist.rotation.set(0.08, 0, -0.18);
     rig.rightWrist.rotation.set(0.08, 0, 0.14);
     animateArticulatedHand(rig.leftHand, 0.74, 0.96);
@@ -4783,16 +4984,17 @@ export function animateRunnerRig(rig: RunnerRig, input: RunnerAnimInput) {
     updateFootShadowDisc(rig.leftFootShadow, rig.leftLegRig, -1, rig.hips.position.y, runnerY, lHipFinal, lKneeFinal, trailAnkle);
     updateFootShadowDisc(rig.rightFootShadow, rig.rightLegRig, 1, rig.hips.position.y, runnerY, rHipFinal, rKneeFinal, leadAnkle);
     if (rig.netelaTailPivot) {
-      rig.netelaTailPivot.rotation.x = 0.52;
+      rig.netelaTailPivot.rotation.x = jumpVariant === 'nitro_surge' ? 0.56 : 0.46;
     }
     if (rig.hairBouncePivot) {
-      rig.hairBouncePivot.rotation.x = 0.26;
+      rig.hairBouncePivot.rotation.x = jumpVariant === 'nitro_surge' ? 0.3 : 0.22;
     }
     rig.root.scale.set(
       THREE.MathUtils.lerp(0.95, 1.07, antic),
       THREE.MathUtils.lerp(1.07, 0.9, antic),
       THREE.MathUtils.lerp(0.96, 1.05, antic),
     );
+    applySecondaryOffsets();
     return;
   }
 
@@ -4869,9 +5071,26 @@ export function animateRunnerRig(rig: RunnerRig, input: RunnerAnimInput) {
   const leftLaceWhip = THREE.MathUtils.clamp((leftKneeX - 0.75) * 0.18 - leftSquash * 0.12, -0.15, 0.34);
   const leftCuffLag = (leftKneeLag - leftKneeX) * 0.085;
 
-  // Push off / drive outer leg slightly outward during lateral dodge bank
-  rig.rightLeg.rotation.z = dodgeDir < 0 ? 0.14 * bankStrength : 0;
-  rig.leftLeg.rotation.z = dodgeDir > 0 ? -0.14 * bankStrength : 0;
+  // True crossover stride & athletic redirect leg drive during lane cuts
+  const isCrossCut = dodgeDir !== 0 && bankStrength > 0.05;
+  const crossFactor =
+    laneVariant === 'feint_snap'
+      ? 0.28
+      : laneVariant === 'high_speed_swerve'
+        ? 0.22
+        : 0.18;
+  rig.hips.rotation.y += cutTwistYaw * 0.55;
+  rig.thorax.rotation.y -= cutTwistYaw * 0.68;
+  rig.rightLeg.rotation.z = isCrossCut
+    ? dodgeDir < 0
+      ? crossFactor * bankStrength
+      : -crossFactor * 0.45 * bankStrength
+    : 0;
+  rig.leftLeg.rotation.z = isCrossCut
+    ? dodgeDir > 0
+      ? -crossFactor * bankStrength
+      : crossFactor * 0.45 * bankStrength
+    : 0;
 
   animateArticulatedLeg(
     rig.rightLegRig,
@@ -4962,8 +5181,16 @@ export function animateRunnerRig(rig: RunnerRig, input: RunnerAnimInput) {
   }
   applySecondaryOffsets();
   if (rig.netelaTailPivot) {
-    rig.netelaTailPivot.rotation.x = THREE.MathUtils.clamp(rig.netelaTailPivot.rotation.x, -0.04, 0.72);
-    rig.netelaTailPivot.rotation.z = THREE.MathUtils.clamp(rig.netelaTailPivot.rotation.z, -0.32, 0.32);
+    rig.netelaTailPivot.rotation.x = THREE.MathUtils.clamp(
+      rig.netelaTailPivot.rotation.x,
+      outfitLimits.clothPitchMin,
+      outfitLimits.clothPitchMax,
+    );
+    rig.netelaTailPivot.rotation.z = THREE.MathUtils.clamp(
+      rig.netelaTailPivot.rotation.z,
+      -outfitLimits.clothRollMax,
+      outfitLimits.clothRollMax,
+    );
   }
 }
 

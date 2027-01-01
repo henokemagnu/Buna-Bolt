@@ -1,3 +1,5 @@
+import { LOADING_TIPS } from './loadingTips.ts';
+
 export const MIN_LOADING_DURATION_MS = 0;
 export const MAX_LOADING_DURATION_MS = 30_000;
 
@@ -7,33 +9,11 @@ export interface GameplayHint {
   body: string;
 }
 
-export const GAMEPLAY_HINTS: GameplayHint[] = [
-  {
-    id: 'lanes',
-    title: 'Switch Lanes',
-    body: 'Swipe Left / Right (or press A / D / Arrow Keys) to dodge market carts, Bajajs, and burlap stacks.',
-  },
-  {
-    id: 'jump_slide',
-    title: 'Jump & Slide',
-    body: 'Swipe Up (or W / Space / ↑) to jump over carts, and Swipe Down (or S / ↓) to slide under woven arches.',
-  },
-  {
-    id: 'auntie',
-    title: 'Outrun Auntie',
-    body: 'Keep a clean streak to leave Auntie behind! Hitting an obstacle without a shield brings her surging back with her ማማሰያ.',
-  },
-  {
-    id: 'pickups',
-    title: 'Collect ሲኒ & Power-Ups',
-    body: 'Grab golden ሲኒ cups to unlock runners in "Me", plus Jebena Nitro, Sefed (ሰፌድ), and Magnet Tena Adam boosts.',
-  },
-  {
-    id: 'missions',
-    title: 'Missions & Lobby Secrets',
-    body: 'Complete Missions to increase your permanent Score Multiplier—and tap your runner in the lobby for blushing emotes!',
-  },
-];
+export const GAMEPLAY_HINTS: GameplayHint[] = LOADING_TIPS.map((tip) => ({
+  id: tip.id,
+  title: tip.translations.en.title,
+  body: tip.translations.en.body,
+}));
 
 export interface ConnectionSpeedMetrics {
   online?: boolean;

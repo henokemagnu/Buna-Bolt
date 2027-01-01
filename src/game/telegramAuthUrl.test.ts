@@ -314,9 +314,10 @@ test('leaderboard cache expires on weekly rollover and caps stored rows to Top 1
     assert.equal(sameWeekLoaded.length, 10);
     assert.equal(sameWeekLoaded[0]?.score, 1000);
 
-    // On Monday 00:01 UTC the previous week cache expires cleanly
+    // Permanent all-time Top 10 leaderboard cache does NOT expire on weekly rollover
     const rolledOver = loadCachedLeaderboard(mondayMs);
-    assert.deepEqual(rolledOver, []);
+    assert.equal(rolledOver.length, 10);
+    assert.equal(rolledOver[0]?.score, 1000);
   } finally {
     if (prevDescriptor) {
       Object.defineProperty(globalThis, 'localStorage', prevDescriptor);

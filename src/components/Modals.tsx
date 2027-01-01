@@ -54,7 +54,11 @@ import {
   SURPRISE_BOX_COST_SINI,
   UPGRADE_MAX_TIER,
 } from '../game/rules';
-import { ResetProgressError, type UpgradeTrackKey } from '../services/progression';
+import {
+  compareLeaderboardEntriesClient,
+  ResetProgressError,
+  type UpgradeTrackKey,
+} from '../services/progression';
 import {
   clampWardrobeHeadLabelPosition,
   getEquippedOutfitId,
@@ -1313,10 +1317,14 @@ function LeaderboardCountryFlag({ country }: { country?: string | null }) {
   );
 }
 
+export type LeaderboardModalSyncStatus = 'live' | 'syncing' | 'offline' | 'error';
+
 interface LeaderboardModalProps {
   entries: LeaderboardEntry[];
   loading: boolean;
   error: string | null;
+  modalSyncStatus?: LeaderboardModalSyncStatus;
+  lastSyncedAtMs?: number | null;
   profile: PlayerProfile;
   isSignedIn: boolean;
   currentUserPhotoUrl?: string | null;
@@ -1330,6 +1338,8 @@ export function LeaderboardModal({
   entries,
   loading,
   error,
+  modalSyncStatus = 'live',
+  lastSyncedAtMs = null,
   profile,
   isSignedIn,
   currentUserPhotoUrl,
@@ -1340,8 +1350,16 @@ export function LeaderboardModal({
 }: LeaderboardModalProps) {
   const { t, languageMeta } = useLanguage();
   const topEntries = [...entries]
-    .sort((a, b) => b.score - a.score)
+    .sort(compareLeaderboardEntriesClient)
     .slice(0, LEADERBOARD_TOP_LIMIT);
+  const showEmptyState =
+    !loading && !error && modalSyncStatus === 'live' && topEntries.length === 0;
+  const showBlockingError =
+    !loading && topEntries.length === 0 && (Boolean(error) || modalSyncStatus === 'offline' || modalSyncStatus === 'error');
+  const lastSyncLabel =
+    lastSyncedAtMs && Number.isFinite(lastSyncedAtMs)
+      ? new Date(lastSyncedAtMs).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })
+      : null;
 
   return (
     <div
@@ -1358,11 +1376,11 @@ export function LeaderboardModal({
         dir={languageMeta.dir}
         className="w-full max-w-lg max-h-[88%] flex flex-col rounded-3xl bg-[#261409] border-2 border-[#16a34a] p-3.5 sm:p-5 shadow-2xl"
       >
-        <div className="flex items-center justify-between mb-3">
-          <div className="flex items-center gap-2">
+        <div className="flex items-center justify-between gap-2 mb-3">
+          <div className="flex items-center gap-2 min-w-0">
             <Trophy className="w-6 h-6 text-[#4ade80] shrink-0" />
-            <div>
-              <h2 className="font-laser uppercase text-xl sm:text-2xl text-[#fef3c7] leading-tight">
+            <div className="min-w-0">
+              <h2 className="font-laser uppercase text-xl sm:text-2xl text-[#fef3c7] leading-tight truncate">
                 {t.leaderboardTitle}
               </h2>
               <p className="text-xs text-[#86efac]" data-testid="leaderboard-subtitle">
@@ -1370,14 +1388,50 @@ export function LeaderboardModal({
               </p>
             </div>
           </div>
-          <button
-            type="button"
-            aria-label={t.close}
-            onClick={onClose}
-            className="w-9 h-9 rounded-xl bg-[#1a0d05] border border-[#78350f] flex items-center justify-center text-[#fde68a] cursor-pointer shrink-0"
-          >
-            <X className="w-4 h-4" />
-          </button>
+          <div className="flex items-center gap-1.5 shrink-0">
+            {modalSyncStatus === 'syncing' ? (
+              <span
+                data-testid="leaderboard-sync-badge"
+                data-status="syncing"
+                className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-full bg-[#381d0e] border border-[#f59e0b]/60 text-[11px] font-bold text-[#fde68a]"
+              >
+                <RefreshCw className="w-3 h-3 animate-spin" />
+                <span>{t.syncSyncing}</span>
+              </span>
+            ) : modalSyncStatus === 'offline' || modalSyncStatus === 'error' ? (
+              <button
+                type="button"
+                data-testid="leaderboard-sync-badge"
+                data-status={modalSyncStatus}
+                onClick={onRefresh}
+                title={error || (lastSyncLabel ? `${lastSyncLabel}` : undefined)}
+                className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-full bg-[#451a03] hover:bg-[#78350f]/70 border border-[#f97316]/70 text-[11px] font-bold text-[#fed7aa] cursor-pointer"
+              >
+                <RefreshCw className="w-3 h-3" />
+                <span>{modalSyncStatus === 'offline' ? t.syncOffline : t.syncRetrying}</span>
+              </button>
+            ) : (
+              <button
+                type="button"
+                data-testid="leaderboard-sync-badge"
+                data-status="live"
+                onClick={onRefresh}
+                title={lastSyncLabel ? `${t.syncLive} · ${lastSyncLabel}` : t.syncLive}
+                className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-full bg-[#14532d]/60 hover:bg-[#14532d]/85 border border-[#4ade80]/60 text-[11px] font-bold text-[#bbf7d0] cursor-pointer"
+              >
+                <span className="w-1.5 h-1.5 rounded-full bg-[#4ade80]" />
+                <span>{t.syncLive}</span>
+              </button>
+            )}
+            <button
+              type="button"
+              aria-label={t.close}
+              onClick={onClose}
+              className="w-9 h-9 rounded-xl bg-[#1a0d05] border border-[#78350f] flex items-center justify-center text-[#fde68a] cursor-pointer shrink-0"
+            >
+              <X className="w-4 h-4" />
+            </button>
+          </div>
         </div>
 
         {!isSignedIn && (
@@ -1397,11 +1451,14 @@ export function LeaderboardModal({
         )}
 
         <div className="overflow-y-auto flex-1 space-y-2 pr-1">
-          {loading ? (
+          {loading && topEntries.length === 0 ? (
             <div className="py-10 text-center text-sm text-[#fde68a]">{t.loadingRankings}</div>
-          ) : error ? (
-            <div className="py-8 text-center text-xs text-[#fca5a5]">
-              <p className="mb-3">{error}</p>
+          ) : showBlockingError ? (
+            <div
+              data-testid="leaderboard-error-state"
+              className="py-8 text-center text-xs text-[#fca5a5]"
+            >
+              <p className="mb-3">{error || (modalSyncStatus === 'offline' ? t.syncOffline : t.syncRetrying)}</p>
               <button
                 type="button"
                 onClick={onRefresh}
@@ -1410,13 +1467,15 @@ export function LeaderboardModal({
                 {t.retry}
               </button>
             </div>
-          ) : topEntries.length === 0 ? (
+          ) : showEmptyState ? (
             <div
               data-testid="leaderboard-empty-state"
               className="py-10 text-center text-sm text-[#fde68a]/80 px-3"
             >
               {t.noOnlineRuns}
             </div>
+          ) : topEntries.length === 0 ? (
+            <div className="py-10 text-center text-sm text-[#fde68a]">{t.syncSyncing}</div>
           ) : (
             topEntries.map((entry, idx) => {
               const isMe = entry.userId === profile.uid;

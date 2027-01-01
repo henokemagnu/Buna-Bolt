@@ -1,14 +1,20 @@
-import React, { useEffect, useRef, useState } from 'react';
+import React, { useCallback, useEffect, useRef, useState } from 'react';
 import { ArrowRight, Lightbulb } from 'lucide-react';
 import {
   computeLoadingBeans,
-  GAMEPLAY_HINTS,
   getSiniHeadPose,
   MAX_LOADING_DURATION_MS,
   measureConnectionLoadingDurationMs,
   MIN_LOADING_DURATION_MS,
   SINI_EVAPORATION_MS,
 } from '../game/loading';
+import {
+  getLocalizedTip,
+  globalLoadingTipCycler,
+  resolveTipLanguage,
+  type LocalizedTipDefinition,
+  type SupportedTipLanguage,
+} from '../game/loadingTips';
 import { BunaBoltAppIcon, SiniSvgIcon } from './BunaIcons';
 import { useLanguage } from './LanguageContext';
 
@@ -30,11 +36,16 @@ export function LoadingScreen({
   onBeginExit,
   onContinue,
 }: LoadingScreenProps) {
-  const { t, languageMeta } = useLanguage();
+  const { t, language, languageMeta } = useLanguage();
+  const [tipLanguage, setTipLanguage] = useState<SupportedTipLanguage>(() =>
+    resolveTipLanguage({ explicitLanguage: language }),
+  );
+  const [currentTip, setCurrentTip] = useState<LocalizedTipDefinition>(() =>
+    globalLoadingTipCycler.peek(),
+  );
   const [durationMs, setDurationMs] = useState(700);
   const [speedLabel, setSpeedLabel] = useState('Warming up Addis Ababa streets...');
   const [progress, setProgress] = useState(skipToContinue ? 100 : 0);
-  const [hintIdx, setHintIdx] = useState(0);
   const [evaporating, setEvaporating] = useState(false);
   const [loadingDone, setLoadingDone] = useState(skipToContinue);
   const [fadingOut, setFadingOut] = useState(false);
@@ -44,6 +55,16 @@ export function LoadingScreen({
   onBeginExitRef.current = onBeginExit;
   const onContinueRef = useRef(onContinue);
   onContinueRef.current = onContinue;
+
+  // Re-resolve tip language whenever the loading screen becomes active or user changes language
+  useEffect(() => {
+    const nextLang = resolveTipLanguage({ explicitLanguage: language });
+    setTipLanguage(nextLang);
+  }, [active, language]);
+
+  const advanceTip = useCallback(() => {
+    setCurrentTip(globalLoadingTipCycler.next());
+  }, []);
 
   // Measure real connection speed once when mounted
   useEffect(() => {
@@ -62,13 +83,14 @@ export function LoadingScreen({
     };
   }, []);
 
-  // Rotate gameplay hints during loading
+  // Rotate gameplay tips every 4s during loading using the non-repeating deck
   useEffect(() => {
+    if (!active || loadingDone) return;
     const timer = window.setInterval(() => {
-      setHintIdx((prev) => (prev + 1) % GAMEPLAY_HINTS.length);
+      advanceTip();
     }, HINT_CYCLE_MS);
     return () => window.clearInterval(timer);
-  }, []);
+  }, [active, advanceTip, loadingDone]);
 
   // Smooth progress advance driven by connection speed and 3D readiness
   useEffect(() => {
@@ -131,7 +153,7 @@ export function LoadingScreen({
     return () => window.clearTimeout(timer);
   }, [fadingOut]);
 
-  const hint = GAMEPLAY_HINTS[hintIdx];
+  const localizedContent = getLocalizedTip(currentTip, tipLanguage);
   const beans = computeLoadingBeans(progress);
   const siniPose = getSiniHeadPose(progress);
 
@@ -156,29 +178,29 @@ export function LoadingScreen({
           <button
             type="button"
             data-testid="loading-hint-card"
-            onClick={() => setHintIdx((prev) => (prev + 1) % GAMEPLAY_HINTS.length)}
-            className="w-full text-left bg-[#241309]/92 border border-[#b45309]/70 rounded-xl px-3.5 py-2.5 shadow-lg cursor-pointer hover:border-[#f59e0b]/80 transition-colors"
+            onClick={advanceTip}
+            className="w-full text-left bg-[#241309]/92 border border-[#b45309]/70 rounded-xl px-3.5 py-2.5 shadow-lg cursor-pointer hover:border-[#f59e0b]/80 transition-colors select-none"
           >
             <div className="flex items-center justify-between gap-2 mb-1">
               <div
                 dir={languageMeta.dir}
-                className="flex items-center gap-1.5 text-[10px] font-extrabold uppercase tracking-wider text-[#facc15]"
+                className="flex items-center gap-1.5 text-[10px] font-extrabold uppercase tracking-wider text-[#facc15] truncate"
               >
-                <Lightbulb className="w-3.5 h-3.5 shrink-0" />
-                <span>{t.tipLabel} · {hint.title}</span>
+                <Lightbulb className="w-3.5 h-3.5 shrink-0 text-[#facc15]" />
+                <span className="truncate">
+                  {t.tipLabel} · {localizedContent.title}
+                </span>
               </div>
-              <div className="flex items-center gap-1">
-                {GAMEPLAY_HINTS.map((item, idx) => (
-                  <span
-                    key={item.id}
-                    className={`h-1 rounded-full transition-all ${
-                      idx === hintIdx ? 'w-4 bg-[#facc15]' : 'w-1.5 bg-[#92400e]'
-                    }`}
-                  />
-                ))}
-              </div>
+              <span className="text-[9px] font-bold tracking-widest text-[#f59e0b]/75 uppercase shrink-0">
+                {tipLanguage.toUpperCase()}
+              </span>
             </div>
-            <p className="text-[11px] leading-snug font-medium text-[#fef3c7]">{hint.body}</p>
+            <p
+              lang={tipLanguage}
+              className="text-[11px] leading-[1.45] font-medium text-[#fef3c7] min-h-[38px] flex items-center"
+            >
+              {localizedContent.body}
+            </p>
           </button>
 
           {/* Coffee Bean Roasting Progress Bar with Tilted ሲኒ Head OR "TAP TO CONTINUE" */}

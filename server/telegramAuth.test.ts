@@ -466,15 +466,15 @@ test('strict personal-best sync rejects ties/duplicate runIds and empty leaderbo
     resetServerProfileAndScore(uid, 'PB Runner');
   }
 
-  // Client submitLeaderboardRunWithQueue skips duplicate POSTs on success, but retries on failure
+  // Client submitLeaderboardRunWithQueue auto-retries transient 5xx failures and skips duplicate POSTs after success
   const prevFetch = globalThis.fetch;
   let fetchCalls = 0;
-  let failOnce = true;
+  let remainingFailures = 1;
   clearSubmittedRunIdsCache();
   globalThis.fetch = (async () => {
     fetchCalls += 1;
-    if (failOnce) {
-      failOnce = false;
+    if (remainingFailures > 0) {
+      remainingFailures -= 1;
       return new Response(JSON.stringify({ ok: false }), { status: 500 });
     }
     return new Response(
@@ -501,13 +501,23 @@ test('strict personal-best sync rejects ties/duplicate runIds and empty leaderbo
       hasShield: false,
       funnyQuip: null,
     };
-    const rFail = await submitLeaderboardRunWithQueue('tg_cli_1', 'Runner', 'abebe', sampleStats, 'run_cli_abc123');
-    const rRetry = await submitLeaderboardRunWithQueue('tg_cli_1', 'Runner', 'abebe', sampleStats, 'run_cli_abc123');
+    // Single transient 500 auto-recovers within retry backoff
+    const rRecovered = await submitLeaderboardRunWithQueue('tg_cli_1', 'Runner', 'abebe', sampleStats, 'run_cli_abc123');
     const rDup = await submitLeaderboardRunWithQueue('tg_cli_1', 'Runner', 'abebe', sampleStats, 'run_cli_abc123');
-    assert.equal(rFail.queued, true);
-    assert.equal(rRetry.submitted, true);
+    assert.equal(rRecovered.submitted, true);
+    assert.equal(rRecovered.queued, false);
     assert.equal(rDup.duplicate, true);
     assert.equal(fetchCalls, 2);
+
+    // Persistent 500 queues after 1 initial + 2 backoff retries
+    fetchCalls = 0;
+    remainingFailures = 3;
+    const rQueued = await submitLeaderboardRunWithQueue('tg_cli_1', 'Runner', 'abebe', sampleStats, 'run_cli_def456');
+    const rRetry = await submitLeaderboardRunWithQueue('tg_cli_1', 'Runner', 'abebe', sampleStats, 'run_cli_def456');
+    assert.equal(rQueued.queued, true);
+    assert.equal(rQueued.submitted, false);
+    assert.equal(rRetry.submitted, true);
+    assert.equal(fetchCalls, 4);
   } finally {
     globalThis.fetch = prevFetch;
     clearSubmittedRunIdsCache();

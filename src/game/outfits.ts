@@ -3,7 +3,7 @@ import type {
   RunnerId,
   RunnerOutfitDefinition,
   RunnerOutfitId,
-} from './types';
+} from './types.ts';
 
 export const VALID_RUNNER_IDS: readonly RunnerId[] = ['abebe', 'selam', 'dawit'];
 export const VALID_OUTFIT_IDS: readonly RunnerOutfitId[] = ['default', 'outfit_2', 'outfit_3'];

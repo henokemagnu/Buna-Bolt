@@ -37,6 +37,13 @@ import {
   resetLobbyHeistState,
 } from './lobbyHeistIk';
 import {
+  createInitialLocomotionState,
+  LOCOMOTION_ROLL_CHAIN_WINDOW_SEC,
+  resetLocomotionState,
+  stepLocomotionController,
+  type LocomotionContextProbe,
+} from './locomotion';
+import {
   animateAgelgelOpen,
   animateChasingAuntieRig,
   animateRunnerRig,
@@ -1436,8 +1443,18 @@ export function mountBunaWorld(
   const clothLagXSpring = createScalarSpring(0);
   const clothLagZSpring = createScalarSpring(0);
   const hairLagXSpring = createScalarSpring(0);
+  const hairLagZSpring = createScalarSpring(0);
   const mamaseyaPitchSpring = createScalarSpring(0);
   const mamaseyaRollSpring = createScalarSpring(0);
+  const locomotionState = createInitialLocomotionState();
+  const locomotionContextProbe: LocomotionContextProbe = {
+    nearestObstacleKind: null,
+    nearestObstacleZ: -999,
+    speedNorm: 0,
+    hasNitro: false,
+    isAirborne: false,
+    airborneHeight: 0,
+  };
 
   function resetSecondaryMotionSprings() {
     resetScalarSpring(camRollSpring, 0);
@@ -1449,8 +1466,10 @@ export function mountBunaWorld(
     resetScalarSpring(clothLagXSpring, 0);
     resetScalarSpring(clothLagZSpring, 0);
     resetScalarSpring(hairLagXSpring, 0);
+    resetScalarSpring(hairLagZSpring, 0);
     resetScalarSpring(mamaseyaPitchSpring, 0);
     resetScalarSpring(mamaseyaRollSpring, 0);
+    resetLocomotionState(locomotionState, 1);
     stolenPouch.rotation.set(0, 0, 0);
     stolenPouch.position.set(-0.2, -0.02, 0.06);
   }
@@ -2227,6 +2246,10 @@ export function mountBunaWorld(
     if (gameState !== 'resuming' && gameState !== 'paused') return;
     physics.jumpBufferTimer = 0;
     physics.slideBufferTimer = 0;
+    if (pendingReviveGrace) {
+      resetLocomotionState(locomotionState, physics.lane);
+      resetScalarSpring(camRollSpring, 0);
+    }
     const grace = resolvePostCountdownInvulnerability(pendingReviveGrace);
     invulnerabilityTimer = grace.invulnerabilityTimer;
     pendingReviveGrace = grace.pendingReviveGrace;
@@ -2279,6 +2302,14 @@ export function mountBunaWorld(
     physics.landRecoveryTimer = 0;
     physics.jumpBufferTimer = 0;
     physics.slideBufferTimer = 0;
+    physics.reversingPriorCut = false;
+    physics.dodgeDir = 0;
+    physics.dodgeSettleTimer = 0;
+    resetLocomotionState(locomotionState, physics.lane);
+    resetScalarSpring(clothLagXSpring, 0);
+    resetScalarSpring(clothLagZSpring, 0);
+    resetScalarSpring(hairLagXSpring, 0);
+    resetScalarSpring(hairLagZSpring, 0);
     prevX = physics.x;
     runnerRig.root.position.set(physics.x, 0, 0);
     runnerRig.root.rotation.set(0, Math.PI, 0);
@@ -2589,13 +2620,18 @@ export function mountBunaWorld(
 
   function inputSlide() {
     if (gameState !== 'playing') return;
+    locomotionState.downChainCount =
+      locomotionState.downChainCooldown > 0 ? locomotionState.downChainCount + 1 : 1;
+    locomotionState.downChainCooldown = LOCOMOTION_ROLL_CHAIN_WINDOW_SEC;
     if (triggerSlide(physics)) {
       queueAuntieMirroredAction(auntiePursuit, 'slide', elapsedTime);
       slidesCount += 1;
       recordAcrobaticAction('slide');
       audioManager.playSlide();
-      emitParticles(physics.x, 0.15, 0, 0xd6bfa3, 5);
+      emitFootDust(physics.x, 0.08, 1, 0.85);
+      emitFootDust(physics.x, 0.08, -1, 0.85);
     } else if (physics.fastDropping) {
+      locomotionState.wasFastFalling = true;
       queueAuntieMirroredAction(auntiePursuit, 'slide', elapsedTime);
     }
   }
@@ -3374,6 +3410,91 @@ export function mountBunaWorld(
                 ? 'jump'
                 : 'run';
 
+        // Zero-GC context probe: nearest upcoming obstacle in the active lane
+        let nearestKind = null as typeof locomotionContextProbe.nearestObstacleKind;
+        let nearestZ = -999;
+        for (let oi = 0; oi < activeObstacles.length; oi++) {
+          const obs = activeObstacles[oi];
+          if (obs.smashed || obs.lane !== physics.lane) continue;
+          if (obs.z > 1.35 || obs.z < -22) continue;
+          if (obs.z > nearestZ) {
+            nearestZ = obs.z;
+            nearestKind = obs.kind;
+          }
+        }
+        const hasNitroActive = hasActivePowerUp(powerUpStack, 'jebena_boost');
+        locomotionContextProbe.nearestObstacleKind = nearestKind;
+        locomotionContextProbe.nearestObstacleZ = nearestZ;
+        locomotionContextProbe.speedNorm = speedNorm;
+        locomotionContextProbe.hasNitro = hasNitroActive;
+        locomotionContextProbe.isAirborne = physics.isJumping;
+        locomotionContextProbe.airborneHeight = physics.y;
+
+        const locoMode: 'run' | 'jump' | 'slide' =
+          physics.isSliding ? 'slide' : physics.isJumping ? 'jump' : 'run';
+        const slideProg = physics.isSliding ? 1 - physics.slideTimer / SLIDE_DURATION : 0;
+        const jumpProg = physics.isJumping
+          ? Math.min(1, physics.jumpElapsed / Math.max(0.25, physics.jumpAirDuration))
+          : 0;
+        const dustEvent = stepLocomotionController(locomotionState, {
+          dt,
+          mode: locoMode,
+          runnerY: physics.y,
+          lane: physics.lane,
+          dodgeDir: physics.dodgeDir,
+          dodgeProgress: physics.dodgeDir !== 0 ? physics.dodgeElapsed / DODGE_DURATION : 0,
+          laneVelocity: laneVel,
+          speedNorm,
+          hasNitro: hasNitroActive,
+          fastDropping: physics.fastDropping,
+          slideProgress: slideProg,
+          jumpProgress: jumpProg,
+          landed: physEvents.landed,
+          jumpedFromBuffer: physEvents.jumpedFromBuffer,
+          slidFromBuffer: physEvents.slidFromBuffer,
+          crossedLaneTriggered: physics.lane !== locomotionState.previousLane,
+          reversingPriorCut: physics.reversingPriorCut,
+          outfitId: runnerRig.outfitId,
+          contextProbe: locomotionContextProbe,
+        });
+        if (dustEvent === 'skid') {
+          emitFootDust(physics.x, 0.12, physics.dodgeDir !== 0 ? -physics.dodgeDir as -1 | 1 : 1, 0.72);
+        } else if (dustEvent === 'crossover') {
+          emitFootDust(physics.x, -0.04, physics.dodgeDir > 0 ? -1 : 1, 0.85);
+        } else if (dustEvent === 'slam') {
+          emitFootDust(physics.x, -0.06, 1, 1.55);
+          emitFootDust(physics.x, -0.06, -1, 1.55);
+        }
+
+        const locoClothLagX = stepScalarSpring(
+          clothLagXSpring,
+          locomotionState.secondaryTargets.clothLagX,
+          16.0,
+          0.66,
+          dt,
+        );
+        const locoClothLagZ = stepScalarSpring(
+          clothLagZSpring,
+          locomotionState.secondaryTargets.clothLagZ,
+          16.5,
+          0.64,
+          dt,
+        );
+        const locoHairLagX = stepScalarSpring(
+          hairLagXSpring,
+          locomotionState.secondaryTargets.hairLagX,
+          18.0,
+          0.62,
+          dt,
+        );
+        const locoHairLagZ = stepScalarSpring(
+          hairLagZSpring,
+          locomotionState.secondaryTargets.hairLagZ,
+          18.0,
+          0.62,
+          dt,
+        );
+
         const stumbleElapsed = physics.stumbleTimer > 0 ? STUMBLE_DURATION - physics.stumbleTimer : 0;
         const stumbleProgress = physics.stumbleTimer > 0 ? stumbleElapsed / STUMBLE_DURATION : 0;
         const stumbleJitter =
@@ -3392,13 +3513,13 @@ export function mountBunaWorld(
           introProgress: introTimer > 0 ? 1 - introTimer / 0.42 : 0,
           hasShield: hasActivePowerUp(powerUpStack, 'teff_shield'),
           shieldRemaining: powerUpStack.slots.find((s) => s.type === 'teff_shield')?.remaining,
-          hasNitro: hasActivePowerUp(powerUpStack, 'jebena_boost'),
+          hasNitro: hasNitroActive,
           jumpElapsed: physics.jumpElapsed,
           jumpAirDuration: physics.jumpAirDuration,
           vy: physics.vy,
           landRecovery:
             physics.landRecoveryTimer > 0 ? physics.landRecoveryTimer / LAND_RECOVERY_DURATION : 0,
-          slideProgress: physics.isSliding ? 1 - physics.slideTimer / SLIDE_DURATION : 0,
+          slideProgress: slideProg,
           fastDropping: physics.fastDropping,
           dodgeProgress: physics.dodgeDir !== 0 ? physics.dodgeElapsed / DODGE_DURATION : 0,
           dodgeDir: physics.dodgeDir,
@@ -3407,6 +3528,14 @@ export function mountBunaWorld(
           stumbleProgress,
           stumbleSide: physics.stumbleSide,
           stumbleJitter,
+          clothLagX: locoClothLagX,
+          clothLagZ: locoClothLagZ,
+          hairLagX: locoHairLagX,
+          hairLagZ: locoHairLagZ,
+          jumpVariant: locomotionState.jumpVariant,
+          groundVariant: locomotionState.groundVariant,
+          laneVariant: locomotionState.laneVariant,
+          locomotionBlend: locomotionState.blendWeight,
         });
 
         // Chasing Auntie: obstacle-aware dodging/jumping/sliding with delayed safe player mirroring
@@ -3514,6 +3643,7 @@ export function mountBunaWorld(
               obs.lane,
               obs.kind,
               obs.z,
+              locomotionState.collider,
             );
             if (hit) {
               if (obs.kind === 'bajaj_parked') {
@@ -3928,6 +4058,16 @@ export function mountBunaWorld(
       camera.position.lerp(_camTargetPos, 1 - Math.exp(-10 * dt));
       _camLook.lerp(_camTargetLook, 1 - Math.exp(-12 * dt));
       camera.lookAt(_camLook);
+      const dampedPlayBank = stepScalarSpring(
+        camRollSpring,
+        locomotionState.cameraBankTargetRad,
+        14.0,
+        0.92,
+        dt,
+      );
+      if (Math.abs(dampedPlayBank) > 0.0002) {
+        camera.rotateZ(dampedPlayBank);
+      }
 
       if (now - lastHudSync > 90) {
         lastHudSync = now;

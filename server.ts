@@ -1340,6 +1340,8 @@ app.delete('/api/auth/telegram/account', requireTelegramMiniApp, (req, res) => {
   deleteSessionUser(bearerToken);
   deleteSessionUser(sid);
   deleteSessionUser(auth.sessionToken);
+  firestoreLeaderboardCache = null;
+  res.setHeader('Cache-Control', 'no-store, no-cache, must-revalidate');
   res.clearCookie(SESSION_COOKIE_NAME, BASE_COOKIE_OPTIONS);
   res.json({ ok: true });
 });
@@ -1387,10 +1389,13 @@ app.put('/api/profile', requireTelegramMiniApp, async (req, res) => {
   try {
     const nowMs = Date.now();
     const saved = saveServerProfile(user.uid, user.displayName, body, nowMs);
-    const entries = await getMergedPublicLeaderboardEntries(nowMs);
+    firestoreLeaderboardCache = null;
+    const { entries, syncMeta } = await getMergedPublicLeaderboardEntriesWithMeta(nowMs);
+    res.setHeader('Cache-Control', 'no-store, no-cache, must-revalidate');
     res.json({
       profile: saved,
       entries,
+      syncMeta,
       ...(auth.recovered ? { sessionToken: auth.sessionToken } : {}),
     });
   } catch (err) {
@@ -1399,7 +1404,7 @@ app.put('/api/profile', requireTelegramMiniApp, async (req, res) => {
   }
 });
 
-app.post('/api/profile/reset', requireTelegramMiniApp, (req, res) => {
+app.post('/api/profile/reset', requireTelegramMiniApp, async (req, res) => {
   if (!checkOriginIfPresent(req, res)) {
     return;
   }
@@ -1421,10 +1426,16 @@ app.post('/api/profile/reset', requireTelegramMiniApp, (req, res) => {
   const user = auth.user;
 
   try {
-    const fresh = resetServerProfileAndScore(user.uid, user.displayName);
+    const nowMs = Date.now();
+    const fresh = resetServerProfileAndScore(user.uid, user.displayName, nowMs);
+    firestoreLeaderboardCache = null;
+    const { entries, syncMeta } = await getMergedPublicLeaderboardEntriesWithMeta(nowMs);
+    res.setHeader('Cache-Control', 'no-store, no-cache, must-revalidate');
     res.status(200).json({
       ok: true,
       profile: fresh,
+      entries,
+      syncMeta,
       ...(auth.recovered ? { sessionToken: auth.sessionToken } : {}),
     });
   } catch (err) {
@@ -1449,27 +1460,31 @@ function readFirestoreConfig(): { projectId?: string; firestoreDatabaseId?: stri
   }
 }
 
-async function fetchPublicFirestoreLeaderboard(): Promise<LeaderboardEntry[]> {
+async function fetchPublicFirestoreLeaderboard(): Promise<{
+  entries: LeaderboardEntry[];
+  mirrorDegraded: boolean;
+  mirrorErrorCode?: string;
+}> {
   if (
     firestoreLeaderboardCache &&
     Date.now() - firestoreLeaderboardCache.fetchedAtMs < FIRESTORE_LEADERBOARD_TTL_MS
   ) {
-    return firestoreLeaderboardCache.entries;
+    return { entries: firestoreLeaderboardCache.entries, mirrorDegraded: false };
   }
 
   const cfg = readFirestoreConfig();
   if (!cfg.projectId || !cfg.firestoreDatabaseId) {
-    return [];
+    return { entries: [], mirrorDegraded: false };
   }
 
+  const endpoint = `https://firestore.googleapis.com/v1/projects/${encodeURIComponent(
+    cfg.projectId,
+  )}/databases/${encodeURIComponent(cfg.firestoreDatabaseId)}/documents:runQuery`;
   try {
-    const endpoint = `https://firestore.googleapis.com/v1/projects/${encodeURIComponent(
-      cfg.projectId,
-    )}/databases/${encodeURIComponent(cfg.firestoreDatabaseId)}/documents:runQuery`;
     const resp = await fetch(endpoint, {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
-      signal: AbortSignal.timeout(1200),
+      signal: AbortSignal.timeout(1800),
       body: JSON.stringify({
         structuredQuery: {
           from: [{ collectionId: 'leaderboard' }],
@@ -1479,7 +1494,17 @@ async function fetchPublicFirestoreLeaderboard(): Promise<LeaderboardEntry[]> {
       }),
     });
     if (!resp.ok) {
-      return firestoreLeaderboardCache?.entries ?? [];
+      const errorCode = `FIRESTORE_HTTP_${resp.status}`;
+      console.warn('[leaderboard:firestore-mirror] Query failed:', {
+        code: errorCode,
+        status: resp.status,
+        databaseId: cfg.firestoreDatabaseId,
+      });
+      return {
+        entries: firestoreLeaderboardCache?.entries ?? [],
+        mirrorDegraded: true,
+        mirrorErrorCode: errorCode,
+      };
     }
 
     const rows = (await resp.json()) as Array<{
@@ -1543,31 +1568,69 @@ async function fetchPublicFirestoreLeaderboard(): Promise<LeaderboardEntry[]> {
     }
 
     firestoreLeaderboardCache = { entries: parsed, fetchedAtMs: Date.now() };
-    return parsed;
-  } catch {
-    return firestoreLeaderboardCache?.entries ?? [];
+    return { entries: parsed, mirrorDegraded: false };
+  } catch (err) {
+    const errorCode =
+      err instanceof Error && err.name === 'TimeoutError'
+        ? 'FIRESTORE_TIMEOUT'
+        : 'FIRESTORE_NETWORK_ERROR';
+    console.warn('[leaderboard:firestore-mirror] Read error:', {
+      code: errorCode,
+      message: err instanceof Error ? err.message : String(err),
+      databaseId: cfg.firestoreDatabaseId,
+    });
+    return {
+      entries: firestoreLeaderboardCache?.entries ?? [],
+      mirrorDegraded: true,
+      mirrorErrorCode: errorCode,
+    };
   }
 }
 
-async function getMergedPublicLeaderboardEntries(nowMs: number = Date.now()) {
+async function getMergedPublicLeaderboardEntriesWithMeta(nowMs: number = Date.now()) {
   const localEntries = listServerLeaderboard(LEADERBOARD_TOP_LIMIT, nowMs);
-  const publicEntries = await fetchPublicFirestoreLeaderboard();
+  const mirror = await fetchPublicFirestoreLeaderboard();
   const includeFixtures = allowTestFixturesInLeaderboard();
-  const merged = mergeLeaderboardEntries(localEntries, publicEntries, LEADERBOARD_TOP_LIMIT, nowMs)
-    .filter((entry) => includeFixtures || !isSyntheticTestFixtureEntry(entry));
-  return merged.map((entry) => ({
-    userId: entry.userId,
-    runnerName: entry.runnerName,
-    photoUrl: entry.photoUrl ?? null,
-    country: entry.country ?? null,
-    score: entry.score,
-    updatedAtMs: entry.updatedAtMs,
-  }));
+  const merged = mergeLeaderboardEntries(
+    localEntries,
+    mirror.entries,
+    LEADERBOARD_TOP_LIMIT,
+    nowMs,
+  )
+    .filter((entry) => includeFixtures || !isSyntheticTestFixtureEntry(entry))
+    .map((entry) => ({
+      userId: entry.userId,
+      runnerName: entry.runnerName,
+      photoUrl: entry.photoUrl ?? null,
+      country: entry.country ?? null,
+      score: entry.score,
+      updatedAtMs: entry.updatedAtMs,
+    }));
+  return {
+    entries: merged,
+    syncMeta: {
+      source: 'server' as const,
+      authoritativeCount: merged.length,
+      mirrorDegraded: mirror.mirrorDegraded,
+      ...(mirror.mirrorErrorCode ? { mirrorErrorCode: mirror.mirrorErrorCode } : {}),
+      fetchedAtMs: nowMs,
+    },
+  };
 }
 
 app.get('/api/leaderboard', requireTelegramMiniApp, async (_req, res) => {
-  const entries = await getMergedPublicLeaderboardEntries(Date.now());
-  res.json({ entries });
+  res.setHeader('Cache-Control', 'no-store, no-cache, must-revalidate');
+  try {
+    const { entries, syncMeta } = await getMergedPublicLeaderboardEntriesWithMeta(Date.now());
+    res.status(200).json({ ok: true, entries, syncMeta });
+  } catch (err) {
+    console.error('[leaderboard:get] Authoritative read failed:', err);
+    res.status(503).json({
+      ok: false,
+      code: 'LEADERBOARD_READ_FAILED',
+      error: 'Unable to read global leaderboard right now.',
+    });
+  }
 });
 
 app.post('/api/leaderboard/sync-best', requireTelegramMiniApp, async (req, res) => {
@@ -1586,17 +1649,30 @@ app.post('/api/leaderboard/sync-best', requireTelegramMiniApp, async (req, res) 
     return;
   }
   const user = auth.user;
+  const body = (req.body ?? {}) as {
+    bestScore?: unknown;
+    bestDistance?: unknown;
+    updatedAtMs?: unknown;
+    resetAtMs?: unknown;
+  };
   try {
     const nowMs = Date.now();
-    // Derive score strictly from server-persisted profile.bestScore (never trust arbitrary client scores).
-    const syncRes = syncServerProfileBestToLeaderboard(user.uid, user.displayName, nowMs);
+    // Auto-reconcile using Math.max(serverBestScore, localBestScore), strictly blocked if server resetAtMs is newer.
+    const syncRes = syncServerProfileBestToLeaderboard(user.uid, user.displayName, nowMs, {
+      bestScore: body.bestScore,
+      bestDistance: body.bestDistance,
+      updatedAtMs: body.updatedAtMs,
+      resetAtMs: body.resetAtMs,
+    });
     if (syncRes.synced) {
       firestoreLeaderboardCache = null;
     }
-    const entries = await getMergedPublicLeaderboardEntries(nowMs);
+    const { entries, syncMeta } = await getMergedPublicLeaderboardEntriesWithMeta(nowMs);
+    res.setHeader('Cache-Control', 'no-store, no-cache, must-revalidate');
     res.status(200).json({
       ok: true,
       synced: syncRes.synced,
+      profileBestScore: syncRes.profileBestScore,
       entry: syncRes.entry
         ? {
             userId: syncRes.entry.userId,
@@ -1608,6 +1684,7 @@ app.post('/api/leaderboard/sync-best', requireTelegramMiniApp, async (req, res) 
           }
         : null,
       entries,
+      syncMeta,
       ...(auth.recovered ? { sessionToken: auth.sessionToken } : {}),
     });
   } catch (err) {
@@ -1664,8 +1741,9 @@ app.post('/api/leaderboard', requireTelegramMiniApp, async (req, res) => {
     if (result.submitted) {
       firestoreLeaderboardCache = null;
     }
-    const entries = await getMergedPublicLeaderboardEntries(nowMs);
-    res.status(200).json({ ok: true, ...result, entries });
+    const { entries, syncMeta } = await getMergedPublicLeaderboardEntriesWithMeta(nowMs);
+    res.setHeader('Cache-Control', 'no-store, no-cache, must-revalidate');
+    res.status(200).json({ ok: true, ...result, entries, syncMeta });
   } catch (err) {
     console.error('[leaderboard:post] Failed to persist run score:', err);
     res.status(500).json({

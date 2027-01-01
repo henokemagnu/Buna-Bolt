@@ -229,6 +229,10 @@ export function sanitizeProfilePayload(profile: PlayerProfile): PlayerProfile {
     powerUpLevels,
     upgrades,
     freeSurpriseBoxes: Math.max(0, Math.floor(profile.freeSurpriseBoxes ?? 0)),
+    language:
+      typeof profile.language === 'string' && profile.language.trim()
+        ? profile.language.trim().toLowerCase()
+        : undefined,
     updatedAtMs:
       typeof profile.updatedAtMs === 'number' && Number.isFinite(profile.updatedAtMs)
         ? Math.max(0, Math.floor(profile.updatedAtMs))
@@ -427,9 +431,60 @@ function isValidProductionLeaderboardEntry(entry: unknown): entry is Leaderboard
   return true;
 }
 
+export interface LeaderboardSyncMeta {
+  source: 'server';
+  authoritativeCount: number;
+  mirrorDegraded: boolean;
+  mirrorErrorCode?: string;
+  fetchedAtMs: number;
+}
+
+export interface LeaderboardBestReconcileCandidate {
+  bestScore?: number;
+  bestDistance?: number;
+  updatedAtMs?: number;
+  resetAtMs?: number;
+}
+
+export class LeaderboardRequestError extends Error {
+  status?: number;
+  code?: string;
+
+  constructor(message: string, status?: number, code?: string) {
+    super(message);
+    this.name = 'LeaderboardRequestError';
+    this.status = status;
+    this.code = code;
+  }
+}
+
+export function compareLeaderboardEntriesClient(
+  a: LeaderboardEntry,
+  b: LeaderboardEntry,
+): number {
+  if (b.score !== a.score) {
+    return b.score - a.score;
+  }
+  const aTs =
+    typeof a.updatedAtMs === 'number' && Number.isFinite(a.updatedAtMs) && a.updatedAtMs > 0
+      ? a.updatedAtMs
+      : Number.MAX_SAFE_INTEGER;
+  const bTs =
+    typeof b.updatedAtMs === 'number' && Number.isFinite(b.updatedAtMs) && b.updatedAtMs > 0
+      ? b.updatedAtMs
+      : Number.MAX_SAFE_INTEGER;
+  if (aTs !== bTs) {
+    return aTs - bTs;
+  }
+  return String(a.userId).localeCompare(String(b.userId));
+}
+
 function sanitizePublicLeaderboardEntries(entries: unknown): LeaderboardEntry[] {
   if (!Array.isArray(entries)) return [];
-  return entries.filter(isValidProductionLeaderboardEntry).slice(0, LEADERBOARD_TOP_LIMIT);
+  return entries
+    .filter(isValidProductionLeaderboardEntry)
+    .sort(compareLeaderboardEntriesClient)
+    .slice(0, LEADERBOARD_TOP_LIMIT);
 }
 
 export function loadCachedLeaderboard(_nowMs: number = Date.now()): LeaderboardEntry[] {
@@ -611,6 +666,7 @@ export function reconcileCloudAndLocalProfiles(
     upgrades,
     powerUpLevels,
     missionStats,
+    language: latestSource.language ?? serverProfile.language ?? localProfile.language,
     updatedAtMs,
     resetAtMs: Math.max(serverResetAt, localResetAt) || undefined,
   });
@@ -794,6 +850,7 @@ export async function resetProgressProfile(
       (await resp.json().catch(() => null)) as {
         ok?: unknown;
         profile?: unknown;
+        entries?: unknown;
         sessionToken?: unknown;
         code?: unknown;
         error?: unknown;
@@ -871,10 +928,17 @@ export async function resetProgressProfile(
           ? (payload.profile as Partial<PlayerProfile>).updatedAtMs
           : nowMs,
     });
+    if (Array.isArray(payload.entries)) {
+      const cleanEntries = sanitizePublicLeaderboardEntries(payload.entries);
+      saveCachedLeaderboard(cleanEntries);
+    } else {
+      safeRemoveKey(LEADERBOARD_CACHE_KEY);
+    }
   } else {
     const nowMs = Date.now();
     authoritativeProfile.resetAtMs = nowMs;
     authoritativeProfile.updatedAtMs = nowMs;
+    safeRemoveKey(LEADERBOARD_CACHE_KEY);
   }
 
   // Clear cached progress specifically for this user's cache and queues
@@ -900,7 +964,6 @@ export async function resetProgressProfile(
       safeWriteJson(PENDING_RUNS_SYNC_KEY, remaining);
     }
   }
-  safeRemoveKey(LEADERBOARD_CACHE_KEY);
 
   return authoritativeProfile;
 }
@@ -923,50 +986,148 @@ export function clearAllLocalProgressAndCaches(tgUserId?: string): PlayerProfile
   return fresh;
 }
 
-export async function fetchGlobalLeaderboard(): Promise<LeaderboardEntry[]> {
-  const resp = await fetchWithTimeout('/api/leaderboard', { credentials: 'include' }, 4500);
+export async function fetchGlobalLeaderboardDetailed(): Promise<{
+  entries: LeaderboardEntry[];
+  syncMeta?: LeaderboardSyncMeta;
+}> {
+  const resp = await fetchWithTimeout(
+    '/api/leaderboard',
+    {
+      credentials: 'include',
+      cache: 'no-store',
+    },
+    4500,
+  );
   if (!resp.ok) {
-    throw new Error('Unable to load global leaderboard.');
+    const errPayload = (await resp.json().catch(() => null)) as {
+      code?: string;
+      error?: string;
+      message?: string;
+    } | null;
+    const code =
+      typeof errPayload?.code === 'string' && errPayload.code.trim()
+        ? errPayload.code.trim()
+        : `HTTP_${resp.status}`;
+    const message =
+      (typeof errPayload?.error === 'string' && errPayload.error.trim()) ||
+      (typeof errPayload?.message === 'string' && errPayload.message.trim()) ||
+      `Unable to load global leaderboard (HTTP ${resp.status}).`;
+    console.warn('[leaderboard] Fetch failed:', { status: resp.status, code, message });
+    throw new LeaderboardRequestError(message, resp.status, code);
   }
-  const data = (await resp.json()) as { entries?: LeaderboardEntry[] };
+  const data = (await resp.json()) as {
+    entries?: LeaderboardEntry[];
+    syncMeta?: LeaderboardSyncMeta;
+  };
+  if (data.syncMeta?.mirrorDegraded) {
+    console.warn('[leaderboard] Mirror degraded:', data.syncMeta);
+  }
   const entries = sanitizePublicLeaderboardEntries(data.entries);
   saveCachedLeaderboard(entries);
+  return { entries, syncMeta: data.syncMeta };
+}
+
+export async function fetchGlobalLeaderboard(): Promise<LeaderboardEntry[]> {
+  const { entries } = await fetchGlobalLeaderboardDetailed();
   return entries;
 }
 
 export async function syncBestScoreToLeaderboard(
   uid?: string,
-): Promise<{ synced: boolean; entries?: LeaderboardEntry[] }> {
+  candidate?: LeaderboardBestReconcileCandidate,
+): Promise<{
+  synced: boolean;
+  profileBestScore?: number;
+  entries?: LeaderboardEntry[];
+  syncMeta?: LeaderboardSyncMeta;
+}> {
   if (!uid || !uid.startsWith('tg_') || isBrowserOffline()) {
     return { synced: false };
+  }
+  const bodyPayload: LeaderboardBestReconcileCandidate = {};
+  if (candidate) {
+    if (
+      typeof candidate.bestScore === 'number' &&
+      Number.isFinite(candidate.bestScore) &&
+      candidate.bestScore >= 0
+    ) {
+      bodyPayload.bestScore = Math.floor(candidate.bestScore);
+    }
+    if (
+      typeof candidate.bestDistance === 'number' &&
+      Number.isFinite(candidate.bestDistance) &&
+      candidate.bestDistance >= 0
+    ) {
+      bodyPayload.bestDistance = Math.floor(candidate.bestDistance);
+    }
+    if (
+      typeof candidate.updatedAtMs === 'number' &&
+      Number.isFinite(candidate.updatedAtMs) &&
+      candidate.updatedAtMs > 0
+    ) {
+      bodyPayload.updatedAtMs = Math.floor(candidate.updatedAtMs);
+    }
+    if (
+      typeof candidate.resetAtMs === 'number' &&
+      Number.isFinite(candidate.resetAtMs) &&
+      candidate.resetAtMs > 0
+    ) {
+      bodyPayload.resetAtMs = Math.floor(candidate.resetAtMs);
+    }
   }
   const resp = await fetchWithTimeout(
     '/api/leaderboard/sync-best',
     {
       method: 'POST',
       credentials: 'include',
+      cache: 'no-store',
       headers: {
         'Content-Type': 'application/json',
         'X-Requested-With': 'BunaBolt',
       },
-      body: JSON.stringify({}),
+      body: JSON.stringify(bodyPayload),
     },
     4500,
   );
   if (!resp.ok) {
-    throw new Error('Unable to sync best score to leaderboard.');
+    const errPayload = (await resp.json().catch(() => null)) as {
+      code?: string;
+      error?: string;
+    } | null;
+    const code =
+      typeof errPayload?.code === 'string' && errPayload.code.trim()
+        ? errPayload.code.trim()
+        : `HTTP_${resp.status}`;
+    const message =
+      (typeof errPayload?.error === 'string' && errPayload.error.trim()) ||
+      `Unable to sync best score to leaderboard (HTTP ${resp.status}).`;
+    console.warn('[leaderboard] sync-best failed:', { status: resp.status, code, message });
+    throw new LeaderboardRequestError(message, resp.status, code);
   }
   const data = (await resp.json()) as {
     synced?: boolean;
+    profileBestScore?: number;
     entries?: LeaderboardEntry[];
+    syncMeta?: LeaderboardSyncMeta;
   };
+  if (data.syncMeta?.mirrorDegraded) {
+    console.warn('[leaderboard] sync-best mirror degraded:', data.syncMeta);
+  }
   const entries = Array.isArray(data.entries)
     ? sanitizePublicLeaderboardEntries(data.entries)
     : undefined;
   if (entries) {
     saveCachedLeaderboard(entries);
   }
-  return { synced: Boolean(data.synced), entries };
+  return {
+    synced: Boolean(data.synced),
+    profileBestScore:
+      typeof data.profileBestScore === 'number' && Number.isFinite(data.profileBestScore)
+        ? data.profileBestScore
+        : undefined,
+    entries,
+    syncMeta: data.syncMeta,
+  };
 }
 
 function buildPendingRunPayload(
@@ -1009,12 +1170,19 @@ export function clearSubmittedRunIdsCache(): void {
 
 async function postLeaderboardPayload(
   payload: PendingLeaderboardRun,
-): Promise<{ submitted: boolean; isNewBest: boolean; duplicate?: boolean; entries?: LeaderboardEntry[] }> {
+): Promise<{
+  submitted: boolean;
+  isNewBest: boolean;
+  duplicate?: boolean;
+  entries?: LeaderboardEntry[];
+  syncMeta?: LeaderboardSyncMeta;
+}> {
   const resp = await fetchWithTimeout(
     '/api/leaderboard',
     {
       method: 'POST',
       credentials: 'include',
+      cache: 'no-store',
       headers: {
         'Content-Type': 'application/json',
         'X-Requested-With': 'BunaBolt',
@@ -1034,13 +1202,25 @@ async function postLeaderboardPayload(
     4500,
   );
   if (!resp.ok) {
-    throw new Error(`Failed to post run to Telegram leaderboard (HTTP ${resp.status})`);
+    const errPayload = (await resp.json().catch(() => null)) as {
+      code?: string;
+      error?: string;
+    } | null;
+    const code =
+      typeof errPayload?.code === 'string' && errPayload.code.trim()
+        ? errPayload.code.trim()
+        : `HTTP_${resp.status}`;
+    const message =
+      (typeof errPayload?.error === 'string' && errPayload.error.trim()) ||
+      `Failed to post run to Telegram leaderboard (HTTP ${resp.status})`;
+    throw new LeaderboardRequestError(message, resp.status, code);
   }
   const data = (await resp.json()) as {
     submitted: boolean;
     isNewBest: boolean;
     duplicate?: boolean;
     entries?: LeaderboardEntry[];
+    syncMeta?: LeaderboardSyncMeta;
   };
   if (Array.isArray(data.entries)) {
     const cleanEntries = sanitizePublicLeaderboardEntries(data.entries);
@@ -1056,12 +1236,27 @@ export async function submitLeaderboardRun(
   characterId: RunnerId,
   runStats: RunStats,
   runId?: string,
-): Promise<{ submitted: boolean; isNewBest: boolean; duplicate?: boolean; entries?: LeaderboardEntry[] }> {
+): Promise<{
+  submitted: boolean;
+  isNewBest: boolean;
+  duplicate?: boolean;
+  entries?: LeaderboardEntry[];
+  syncMeta?: LeaderboardSyncMeta;
+}> {
   const payload = buildPendingRunPayload(uid, runnerName, characterId, runStats, runId);
   if (!uid.startsWith('tg_')) {
     return { submitted: false, isNewBest: false };
   }
   return postLeaderboardPayload(payload);
+}
+
+const LEADERBOARD_RETRY_BACKOFF_MS = [250, 600] as const;
+
+function isNonRetryableLeaderboardError(err: unknown): boolean {
+  if (err instanceof LeaderboardRequestError && typeof err.status === 'number') {
+    return err.status >= 400 && err.status < 500;
+  }
+  return false;
 }
 
 export async function submitLeaderboardRunWithQueue(
@@ -1076,6 +1271,7 @@ export async function submitLeaderboardRunWithQueue(
   queued: boolean;
   duplicate?: boolean;
   entries?: LeaderboardEntry[];
+  syncMeta?: LeaderboardSyncMeta;
 }> {
   if (!uid.startsWith('tg_')) {
     return { submitted: false, isNewBest: false, queued: false };
@@ -1088,16 +1284,32 @@ export async function submitLeaderboardRunWithQueue(
     queuePendingRunSubmission(payload);
     return { submitted: false, isNewBest: false, queued: true };
   }
-  try {
-    const res = await postLeaderboardPayload(payload);
-    if (runId) {
-      rememberSubmittedRunId(`${uid}:${runId}`);
+  let lastErr: unknown;
+  for (let attempt = 0; attempt <= LEADERBOARD_RETRY_BACKOFF_MS.length; attempt++) {
+    try {
+      const res = await postLeaderboardPayload(payload);
+      if (runId) {
+        rememberSubmittedRunId(`${uid}:${runId}`);
+      }
+      return { ...res, queued: false };
+    } catch (err) {
+      lastErr = err;
+      if (isNonRetryableLeaderboardError(err) || attempt === LEADERBOARD_RETRY_BACKOFF_MS.length) {
+        break;
+      }
+      if (isBrowserOffline()) {
+        break;
+      }
+      await new Promise((resolve) => setTimeout(resolve, LEADERBOARD_RETRY_BACKOFF_MS[attempt]));
     }
-    return { ...res, queued: false };
-  } catch {
-    queuePendingRunSubmission(payload);
-    return { submitted: false, isNewBest: false, queued: true };
   }
+  console.warn('[leaderboard] Queued run after retry failure:', {
+    uid,
+    runId,
+    error: lastErr instanceof Error ? lastErr.message : String(lastErr),
+  });
+  queuePendingRunSubmission(payload);
+  return { submitted: false, isNewBest: false, queued: true };
 }
 
 export async function syncRunScore(params: {
@@ -1115,6 +1327,7 @@ export async function syncRunScore(params: {
     queued: boolean;
     duplicate?: boolean;
     entries?: LeaderboardEntry[];
+    syncMeta?: LeaderboardSyncMeta;
   };
   updatedProfile: PlayerProfile;
 }> {
@@ -1123,7 +1336,7 @@ export async function syncRunScore(params: {
     updatedAtMs: Math.max(params.updatedProfile.updatedAtMs ?? 0, Date.now()),
   };
 
-  const [profileSaveResult, scoreRes] = await Promise.all([
+  const [profileSaveResult, initialScoreRes] = await Promise.all([
     saveCloudProfileWithQueue(profileWithTimestamp),
     submitLeaderboardRunWithQueue(
       params.uid,
@@ -1134,10 +1347,52 @@ export async function syncRunScore(params: {
     ),
   ]);
 
+  let scoreRes = initialScoreRes;
+  const authoritativeProfile = profileSaveResult.profile;
+  if (
+    params.uid.startsWith('tg_') &&
+    !isBrowserOffline() &&
+    profileSaveResult.status === 'synced' &&
+    authoritativeProfile.bestScore > 0 &&
+    Array.isArray(scoreRes.entries)
+  ) {
+    const myRow = scoreRes.entries.find((e) => e.userId === params.uid);
+    const lowestTop =
+      scoreRes.entries.length >= LEADERBOARD_TOP_LIMIT
+        ? scoreRes.entries[scoreRes.entries.length - 1]?.score ?? 0
+        : 0;
+    const missingOrBehind = !myRow
+      ? scoreRes.entries.length < LEADERBOARD_TOP_LIMIT ||
+        authoritativeProfile.bestScore > lowestTop
+      : myRow.score < authoritativeProfile.bestScore;
+    if (missingOrBehind) {
+      try {
+        const reconciled = await syncBestScoreToLeaderboard(params.uid, {
+          bestScore: authoritativeProfile.bestScore,
+          bestDistance: authoritativeProfile.bestDistance,
+          updatedAtMs: authoritativeProfile.updatedAtMs,
+          resetAtMs: authoritativeProfile.resetAtMs,
+        });
+        if (Array.isArray(reconciled.entries)) {
+          scoreRes = {
+            ...scoreRes,
+            entries: reconciled.entries,
+            syncMeta: reconciled.syncMeta ?? scoreRes.syncMeta,
+          };
+        }
+      } catch (err) {
+        console.warn('[leaderboard] Post-run best-score reconciliation failed:', {
+          uid: params.uid,
+          error: err instanceof Error ? err.message : String(err),
+        });
+      }
+    }
+  }
+
   return {
     profileRes: profileSaveResult.status,
     scoreRes,
-    updatedProfile: profileSaveResult.profile,
+    updatedProfile: authoritativeProfile,
   };
 }
 

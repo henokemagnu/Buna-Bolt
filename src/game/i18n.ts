@@ -107,6 +107,10 @@ export interface Translations {
   // Leaderboard
   leaderboardTitle: string;
   leaderboardSub: string;
+  syncLive: string;
+  syncSyncing: string;
+  syncOffline: string;
+  syncRetrying: string;
   signInToSync: string;
   signIn: string;
   loadingRankings: string;
@@ -387,6 +391,10 @@ export const TRANSLATIONS: Record<LanguageCode, Translations> = {
     missionRewardAgelgel: '+{count} Agelgel',
     leaderboardTitle: 'GLOBAL LEADERBOARD',
     leaderboardSub: 'Live rankings',
+    syncLive: 'Live',
+    syncSyncing: 'Syncing…',
+    syncOffline: 'Offline',
+    syncRetrying: 'Retry',
     signInToSync: 'Sign in with Telegram to submit your runs and sync your progress.',
     signIn: 'Sign In',
     loadingRankings: 'Loading global rankings...',
@@ -648,6 +656,10 @@ export const TRANSLATIONS: Record<LanguageCode, Translations> = {
     missionRewardAgelgel: '+{count} አገልግል',
     leaderboardTitle: 'ዓለም አቀፍ መሪዎች',
     leaderboardSub: 'ቀጥታ ደረጃዎች',
+    syncLive: 'ቀጥታ',
+    syncSyncing: 'በማመሳሰል ላይ…',
+    syncOffline: 'ከመስመር ውጭ',
+    syncRetrying: 'እንደገና ሞክር',
     signInToSync: 'ሩጫዎችህን ለመላክ እና እድገትህን ለማመሳሰል በቴሌግራም ግባ።',
     signIn: 'ግባ',
     loadingRankings: 'ደረጃዎችን በመጫን ላይ...',
@@ -909,6 +921,10 @@ export const TRANSLATIONS: Record<LanguageCode, Translations> = {
     missionRewardAgelgel: '+{count} Agelgel',
     leaderboardTitle: 'CLASIFICACIÓN GLOBAL',
     leaderboardSub: 'Clasificación en vivo',
+    syncLive: 'En vivo',
+    syncSyncing: 'Sincronizando…',
+    syncOffline: 'Sin conexión',
+    syncRetrying: 'Reintentar',
     signInToSync: 'Inicia sesión con Telegram para enviar tus carreras y sincronizar tu progreso.',
     signIn: 'Entrar',
     loadingRankings: 'Cargando clasificación global...',
@@ -1170,6 +1186,10 @@ export const TRANSLATIONS: Record<LanguageCode, Translations> = {
     missionRewardAgelgel: '+{count} Agelgel',
     leaderboardTitle: 'CLASSEMENT MONDIAL',
     leaderboardSub: 'Classement en direct',
+    syncLive: 'En direct',
+    syncSyncing: 'Synchro…',
+    syncOffline: 'Hors ligne',
+    syncRetrying: 'Réessayer',
     signInToSync: 'Connectez-vous avec Telegram pour envoyer vos courses et synchroniser votre progression.',
     signIn: 'Se connecter',
     loadingRankings: 'Chargement du classement mondial...',
@@ -1431,6 +1451,10 @@ export const TRANSLATIONS: Record<LanguageCode, Translations> = {
     missionRewardAgelgel: '+{count} Agelgel',
     leaderboardTitle: 'WELTRANGLISTE',
     leaderboardSub: 'Live-Rangliste',
+    syncLive: 'Live',
+    syncSyncing: 'Sync…',
+    syncOffline: 'Offline',
+    syncRetrying: 'Erneut',
     signInToSync: 'Mit Telegram anmelden, um Läufe zu teilen und deinen Fortschritt zu synchronisieren.',
     signIn: 'Anmelden',
     loadingRankings: 'Rangliste wird geladen...',
@@ -1692,6 +1716,10 @@ export const TRANSLATIONS: Record<LanguageCode, Translations> = {
     missionRewardAgelgel: '+{count} Агелгель',
     leaderboardTitle: 'ТАБЛИЦА ЛИДЕРОВ',
     leaderboardSub: 'Рейтинг в реальном времени',
+    syncLive: 'В сети',
+    syncSyncing: 'Синхрон…',
+    syncOffline: 'Офлайн',
+    syncRetrying: 'Повтор',
     signInToSync: 'Войдите через Telegram, чтобы отправлять забеги и сохранять свой прогресс.',
     signIn: 'Войти',
     loadingRankings: 'Загрузка рейтинга...',
@@ -1953,6 +1981,10 @@ export const TRANSLATIONS: Record<LanguageCode, Translations> = {
     missionRewardAgelgel: '+{count} 阿格尔格尔',
     leaderboardTitle: '全球排行榜',
     leaderboardSub: '实时排行榜',
+    syncLive: '实时',
+    syncSyncing: '同步中…',
+    syncOffline: '离线',
+    syncRetrying: '重试',
     signInToSync: '登录 Telegram 以提交成绩并同步你的进度。',
     signIn: '登录',
     loadingRankings: '正在加载全球排行...',
@@ -2214,6 +2246,10 @@ export const TRANSLATIONS: Record<LanguageCode, Translations> = {
     missionRewardAgelgel: '+{count} أغلغل',
     leaderboardTitle: 'لوحة المتصدرين',
     leaderboardSub: 'التصنيف المباشر',
+    syncLive: 'مباشر',
+    syncSyncing: 'مزامنة…',
+    syncOffline: 'غير متصل',
+    syncRetrying: 'إعادة',
     signInToSync: 'سجّل الدخول عبر تيليجرام لإرسال جولاتك ومزامنة تقدمك.',
     signIn: 'دخول',
     loadingRankings: 'جارٍ تحميل الترتيب العالمي...',
@@ -2405,6 +2441,52 @@ export const TRANSLATIONS: Record<LanguageCode, Translations> = {
   },
 };
 
+export function detectTelegramLanguageCode(): LanguageCode | null {
+  if (typeof window === 'undefined') return null;
+  try {
+    const tg = (window as unknown as {
+      Telegram?: {
+        WebApp?: {
+          initDataUnsafe?: {
+            user?: {
+              language_code?: string;
+            };
+          };
+          initData?: string;
+        };
+      };
+    })?.Telegram?.WebApp;
+
+    let code = tg?.initDataUnsafe?.user?.language_code;
+    if (!code && tg?.initData && tg.initData.includes('user=')) {
+      const params = new URLSearchParams(tg.initData);
+      const userStr = params.get('user');
+      if (userStr) {
+        const u = JSON.parse(userStr) as { language_code?: string };
+        code = u.language_code;
+      }
+    }
+    if (typeof code === 'string' && code.trim()) {
+      const clean = code.trim().toLowerCase();
+      if (clean === 'am' || clean.startsWith('am-') || clean.startsWith('am_') || clean === 'amh') {
+        return 'am';
+      }
+      if (clean === 'es' || clean.startsWith('es-') || clean.startsWith('es_') || clean === 'esp' || clean === 'spa') {
+        return 'es';
+      }
+      if (clean === 'en' || clean.startsWith('en-') || clean.startsWith('en_') || clean === 'eng') {
+        return 'en';
+      }
+      if (clean in TRANSLATIONS) {
+        return clean as LanguageCode;
+      }
+    }
+  } catch {
+    // Ignore context access errors
+  }
+  return null;
+}
+
 export function loadSavedLanguage(): LanguageCode {
   if (typeof window === 'undefined') return 'en';
   try {
@@ -2416,8 +2498,19 @@ export function loadSavedLanguage(): LanguageCode {
     if (legacy && legacy in TRANSLATIONS) {
       return legacy as LanguageCode;
     }
+    const profileRaw = window.localStorage.getItem('buna_bolt_profile_v1');
+    if (profileRaw) {
+      const parsed = JSON.parse(profileRaw) as { language?: string };
+      if (parsed.language && parsed.language in TRANSLATIONS) {
+        return parsed.language as LanguageCode;
+      }
+    }
   } catch {
     // Ignore storage errors
+  }
+  const tgLang = detectTelegramLanguageCode();
+  if (tgLang) {
+    return tgLang;
   }
   return 'en';
 }

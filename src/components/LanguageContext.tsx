@@ -33,6 +33,19 @@ export function LanguageProvider({ children }: { children: React.ReactNode }) {
   const setLanguage = useCallback((lang: LanguageCode) => {
     setLanguageState(lang);
     saveLanguage(lang);
+    if (typeof window !== 'undefined') {
+      try {
+        const raw = window.localStorage.getItem('buna_bolt_profile_v1');
+        if (raw) {
+          const parsed = JSON.parse(raw) as Record<string, unknown>;
+          parsed.language = lang;
+          parsed.updatedAtMs = Date.now();
+          window.localStorage.setItem('buna_bolt_profile_v1', JSON.stringify(parsed));
+        }
+      } catch {
+        // Ignore storage sync errors
+      }
+    }
   }, []);
 
   const value = useMemo<LanguageContextValue>(

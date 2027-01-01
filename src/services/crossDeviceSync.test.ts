@@ -5,6 +5,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import {
   clearAllLocalProgressAndCaches,
+  compareLeaderboardEntriesClient,
   createDefaultProfile,
   getPendingProfileSync,
   getPerUserCacheKey,
@@ -20,10 +21,14 @@ import {
   saveLocalProfile,
 } from './progression';
 import {
+  compareLeaderboardEntries,
   createServerDefaultProfile,
+  createServerUserAccount,
+  deleteServerAccountCompletely,
   listServerLeaderboard,
   resetServerProfileAndScore,
   saveServerProfile,
+  syncServerProfileBestToLeaderboard,
 } from '../../server/store';
 
 const TEMP_STORE_PATH = path.join(os.tmpdir(), `buna-bolt-cross-device-test-${process.pid}.json`);
@@ -379,3 +384,102 @@ test('Pending offline queues are isolated per Telegram user ID and cleared selec
   clearAllLocalProgressAndCaches('tg_301');
   assert.equal(hasPendingSyncForUser('tg_301'), false);
 });
+
+test('syncServerProfileBestToLeaderboard backfills existing high score, respects resetAtMs, and never resurrects deleted accounts', () => {
+  const tgId = '994433221';
+  const uid = `tg_${tgId}`;
+  const t0 = Date.UTC(2026, 4, 1, 10, 0, 0);
+  deleteServerAccountCompletely(tgId, uid);
+
+  try {
+    createServerUserAccount(
+      {
+        telegramId: tgId,
+        displayName: 'Dawit Real',
+        username: 'dawit_real_pb',
+        photoUrl: null,
+        phoneNumber: '+251911443322',
+        country: 'ET',
+      },
+      t0,
+    );
+
+    // Backfill an existing local high score (437513) that had never been posted
+    const backfill = syncServerProfileBestToLeaderboard(uid, 'Dawit Real', t0 + 1000, {
+      bestScore: 437513,
+      bestDistance: 12000,
+      updatedAtMs: t0 + 500,
+    });
+    assert.equal(backfill.synced, true);
+    assert.equal(backfill.profileBestScore, 437513);
+    assert.equal(backfill.entry?.score, 437513);
+
+    const topAfterBackfill = listServerLeaderboard(10, t0 + 2000);
+    const dawitRow = topAfterBackfill.find((e) => e.userId === uid);
+    assert.ok(dawitRow);
+    assert.equal(dawitRow.score, 437513);
+
+    // Reset All Progress on server
+    const resetMs = t0 + 10_000;
+    const wiped = resetServerProfileAndScore(uid, 'Dawit Real', resetMs);
+    assert.equal(wiped.bestScore, 0);
+    assert.equal(listServerLeaderboard(10, resetMs + 100).some((e) => e.userId === uid), false);
+
+    // Stale pre-reset device candidate (437513) MUST be rejected by resetAtMs guard
+    const staleResurrect = syncServerProfileBestToLeaderboard(uid, 'Dawit Real', resetMs + 2000, {
+      bestScore: 437513,
+      bestDistance: 12000,
+      updatedAtMs: resetMs - 500,
+    });
+    assert.equal(staleResurrect.synced, false);
+    assert.equal(staleResurrect.profileBestScore, 0);
+    assert.equal(listServerLeaderboard(10, resetMs + 2000).some((e) => e.userId === uid), false);
+
+    // Post-reset legitimate run with newer timestamp succeeds
+    const postReset = syncServerProfileBestToLeaderboard(uid, 'Dawit Real', resetMs + 5000, {
+      bestScore: 9500,
+      bestDistance: 2100,
+      updatedAtMs: resetMs + 4000,
+      resetAtMs: resetMs,
+    });
+    assert.equal(postReset.synced, true);
+    assert.equal(postReset.profileBestScore, 9500);
+    assert.equal(listServerLeaderboard(10, resetMs + 5000).find((e) => e.userId === uid)?.score, 9500);
+
+    // Explicit Delete Account removes permanently and blocks future sync-best resurrection
+    deleteServerAccountCompletely(tgId, uid);
+    const afterDelete = syncServerProfileBestToLeaderboard(uid, 'Dawit Real', resetMs + 9000, {
+      bestScore: 500000,
+      bestDistance: 15000,
+      updatedAtMs: resetMs + 8500,
+    });
+    assert.equal(afterDelete.synced, false);
+    assert.equal(afterDelete.entry, null);
+    assert.equal(listServerLeaderboard(10, resetMs + 9000).some((e) => e.userId === uid), false);
+  } finally {
+    deleteServerAccountCompletely(tgId, uid);
+  }
+});
+
+test('Client and server leaderboard comparators agree on score DESC, updatedAtMs ASC, userId ASC tie-breaking', () => {
+  const base = {
+    runnerName: 'Runner',
+    distance: 1000,
+    multiplier: 1,
+    sini: 0,
+    powerups: 0,
+    rekebots: 0,
+    characterId: 'abebe' as const,
+  };
+  const entries = [
+    { ...base, userId: 'tg_902', score: 5000, updatedAtMs: 2000 },
+    { ...base, userId: 'tg_903', score: 7000, updatedAtMs: 3000 },
+    { ...base, userId: 'tg_901', score: 5000, updatedAtMs: 1000 },
+    { ...base, userId: 'tg_900', score: 5000, updatedAtMs: 1000 },
+  ];
+  const serverOrder = [...entries].sort(compareLeaderboardEntries).map((e) => e.userId);
+  const clientOrder = [...entries].sort(compareLeaderboardEntriesClient).map((e) => e.userId);
+  assert.deepEqual(serverOrder, ['tg_903', 'tg_900', 'tg_901', 'tg_902']);
+  assert.deepEqual(clientOrder, serverOrder);
+});
+

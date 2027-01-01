@@ -1602,29 +1602,101 @@ function applyProfileBestToLeaderboardEntry(
   return true;
 }
 
+export interface ProfileBestReconcileCandidate {
+  bestScore?: unknown;
+  bestDistance?: unknown;
+  updatedAtMs?: unknown;
+  resetAtMs?: unknown;
+}
+
 export function syncServerProfileBestToLeaderboard(
   uid: string,
   displayNameFallback: string,
   nowMs: number = Date.now(),
-): { synced: boolean; entry: LeaderboardEntry | null } {
+  clientCandidate?: ProfileBestReconcileCandidate,
+): { synced: boolean; entry: LeaderboardEntry | null; profileBestScore: number } {
   const store = getStore();
-  const profile = store.profiles[uid];
-  if (!profile || profile.bestScore <= 0) {
-    return { synced: false, entry: store.leaderboard[uid] ?? null };
-  }
+  const publicMeta = lookupPublicUserLeaderboardMeta(store, uid);
+  const hadProfile = Object.prototype.hasOwnProperty.call(store.profiles, uid);
+  const prevProfile = hadProfile ? store.profiles[uid] : undefined;
   const hadLeaderboard = Object.prototype.hasOwnProperty.call(store.leaderboard, uid);
   const prevLeaderboard = hadLeaderboard ? store.leaderboard[uid] : undefined;
-  const changed = applyProfileBestToLeaderboardEntry(
+
+  let activeProfile = prevProfile;
+  let profileMutated = false;
+
+  if (publicMeta.hasUser && clientCandidate) {
+    const serverResetAtMs = prevProfile?.resetAtMs ?? 0;
+    const candidateBest = toInt(clientCandidate.bestScore, 0);
+    const candidateDistance = toInt(clientCandidate.bestDistance, 0);
+    const candidateUpdatedAtMs =
+      typeof clientCandidate.updatedAtMs === 'number' &&
+      Number.isFinite(clientCandidate.updatedAtMs) &&
+      clientCandidate.updatedAtMs > 0
+        ? Math.floor(clientCandidate.updatedAtMs)
+        : 0;
+    const candidateResetAtMs =
+      typeof clientCandidate.resetAtMs === 'number' &&
+      Number.isFinite(clientCandidate.resetAtMs) &&
+      clientCandidate.resetAtMs > 0
+        ? Math.floor(clientCandidate.resetAtMs)
+        : 0;
+
+    // Reset guard: never let a stale pre-reset device resurrect wiped scores.
+    const isStalePreReset =
+      serverResetAtMs > 0 &&
+      candidateResetAtMs < serverResetAtMs &&
+      candidateUpdatedAtMs <= serverResetAtMs;
+
+    if (
+      !isStalePreReset &&
+      (candidateBest > (prevProfile?.bestScore ?? 0) ||
+        candidateDistance > (prevProfile?.bestDistance ?? 0))
+    ) {
+      const base = prevProfile ?? createServerDefaultProfile(uid, displayNameFallback);
+      const achievementTs =
+        candidateUpdatedAtMs > 0
+          ? candidateUpdatedAtMs
+          : typeof base.updatedAtMs === 'number' && base.updatedAtMs > 0
+            ? base.updatedAtMs
+            : nowMs;
+      activeProfile = sanitizeServerProfile(uid, displayNameFallback, {
+        ...base,
+        displayName: publicMeta.displayName ?? base.displayName,
+        bestScore: Math.max(base.bestScore, candidateBest),
+        bestDistance: Math.max(base.bestDistance, candidateDistance),
+        updatedAtMs: Math.max(base.updatedAtMs ?? 0, achievementTs),
+      });
+      store.profiles[uid] = activeProfile;
+      profileMutated = true;
+    }
+  }
+
+  if (!activeProfile || activeProfile.bestScore <= 0) {
+    return {
+      synced: false,
+      entry: store.leaderboard[uid] ?? null,
+      profileBestScore: activeProfile?.bestScore ?? 0,
+    };
+  }
+
+  const leaderboardChanged = applyProfileBestToLeaderboardEntry(
     store,
     uid,
-    profile,
+    activeProfile,
     displayNameFallback,
     nowMs,
   );
+  const changed = profileMutated || leaderboardChanged;
   if (changed) {
     try {
       persistStore(true);
     } catch (err) {
+      if (hadProfile && prevProfile) {
+        store.profiles[uid] = prevProfile;
+      } else {
+        delete store.profiles[uid];
+      }
       if (hadLeaderboard && prevLeaderboard) {
         store.leaderboard[uid] = prevLeaderboard;
       } else {
@@ -1633,7 +1705,11 @@ export function syncServerProfileBestToLeaderboard(
       throw err;
     }
   }
-  return { synced: changed, entry: store.leaderboard[uid] ?? null };
+  return {
+    synced: changed,
+    entry: store.leaderboard[uid] ?? null,
+    profileBestScore: activeProfile.bestScore,
+  };
 }
 
 export function getOrInitServerProfile(

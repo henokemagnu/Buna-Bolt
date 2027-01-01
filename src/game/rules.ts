@@ -10,7 +10,13 @@ import type {
   PowerUpType,
   SiniMultiplierValue,
   SurpriseBoxReward,
-} from './types';
+} from './types.ts';
+import {
+  clampLocomotionDt,
+  LOCOMOTION_FAST_FALL_BUFFER_SEC,
+  LOCOMOTION_INPUT_BUFFER_SEC,
+  type LocomotionColliderProfile,
+} from './locomotion.ts';
 
 export const LANE_POSITIONS: readonly [number, number, number] = [-2.55, 0, 2.55];
 export const BASE_SPEED = 14.0;
@@ -1193,6 +1199,7 @@ export interface RunnerPhysicsState {
   dodgeDir: -1 | 0 | 1;
   dodgeElapsed: number;
   dodgeSettleTimer: number;
+  reversingPriorCut: boolean;
   jumpElapsed: number;
   jumpAirDuration: number;
   landRecoveryTimer: number;
@@ -1217,6 +1224,7 @@ export function createInitialRunnerPhysics(): RunnerPhysicsState {
     dodgeDir: 0,
     dodgeElapsed: DODGE_DURATION,
     dodgeSettleTimer: 0,
+    reversingPriorCut: false,
     jumpElapsed: 0,
     jumpAirDuration: (2 * JUMP_VELOCITY) / GRAVITY,
     landRecoveryTimer: 0,
@@ -1229,6 +1237,10 @@ export function createInitialRunnerPhysics(): RunnerPhysicsState {
 export function shiftLane(state: RunnerPhysicsState, delta: -1 | 1): boolean {
   const next = clampLane(state.lane + delta);
   if (next === state.lane) return false;
+  state.reversingPriorCut =
+    state.dodgeDir !== 0 &&
+    state.dodgeDir !== delta &&
+    state.dodgeElapsed < DODGE_DURATION;
   state.lane = next;
   state.dodgeStartX = state.x;
   state.dodgeTargetX = LANE_POSITIONS[next];
@@ -1245,13 +1257,14 @@ export function triggerJump(state: RunnerPhysicsState): boolean {
     state.slideTimer = 0;
     state.vy = JUMP_VELOCITY;
     state.jumpBufferTimer = 0;
+    state.slideBufferTimer = 0;
     state.jumpElapsed = 0;
     state.jumpAirDuration = (2 * JUMP_VELOCITY) / GRAVITY;
     state.landRecoveryTimer = 0;
     state.fastDropping = false;
     return true;
   }
-  state.jumpBufferTimer = 0.13;
+  state.jumpBufferTimer = LOCOMOTION_INPUT_BUFFER_SEC;
   return false;
 }
 
@@ -1260,7 +1273,8 @@ export function triggerSlide(state: RunnerPhysicsState): boolean {
     // Immediate airborne cancel: aggressive downward slam & inward limb tuck
     state.vy = Math.min(state.vy, -24);
     state.fastDropping = true;
-    state.slideBufferTimer = 0.28;
+    state.slideBufferTimer = LOCOMOTION_FAST_FALL_BUFFER_SEC;
+    state.jumpBufferTimer = 0;
     return false;
   }
   if (!state.isSliding) {
@@ -1271,7 +1285,9 @@ export function triggerSlide(state: RunnerPhysicsState): boolean {
     state.fastDropping = false;
     return true;
   }
-  state.slideTimer = Math.max(state.slideTimer, SLIDE_DURATION * 0.75);
+  // Allow crisp rhythmic chaining by buffering / refreshing remaining ground window
+  state.slideTimer = Math.max(state.slideTimer, SLIDE_DURATION * 0.78);
+  state.slideBufferTimer = LOCOMOTION_INPUT_BUFFER_SEC;
   return false;
 }
 
@@ -1282,6 +1298,36 @@ export function triggerStumble(state: RunnerPhysicsState, side: -1 | 1): void {
 
 export function stepRunnerPhysics(
   state: RunnerPhysicsState,
+  rawDt: number,
+): { landed: boolean; jumpedFromBuffer: boolean; slidFromBuffer: boolean; rollEnded: boolean } {
+  let remaining = Number.isFinite(rawDt) && rawDt > 0 ? rawDt : 0;
+  let landed = false;
+  let jumpedFromBuffer = false;
+  let slidFromBuffer = false;
+  let rollEnded = false;
+
+  if (remaining === 0) {
+    return { landed, jumpedFromBuffer, slidFromBuffer, rollEnded };
+  }
+
+  let substeps = 0;
+  const maxSubsteps = 64;
+  while (remaining > 1e-9 && substeps < maxSubsteps) {
+    const dt = clampLocomotionDt(remaining);
+    remaining -= dt;
+    substeps += 1;
+    const step = stepRunnerPhysicsOnce(state, dt);
+    landed = landed || step.landed;
+    jumpedFromBuffer = jumpedFromBuffer || step.jumpedFromBuffer;
+    slidFromBuffer = slidFromBuffer || step.slidFromBuffer;
+    rollEnded = rollEnded || step.rollEnded;
+  }
+
+  return { landed, jumpedFromBuffer, slidFromBuffer, rollEnded };
+}
+
+function stepRunnerPhysicsOnce(
+  state: RunnerPhysicsState,
   dt: number,
 ): { landed: boolean; jumpedFromBuffer: boolean; slidFromBuffer: boolean; rollEnded: boolean } {
   let landed = false;
@@ -1291,13 +1337,20 @@ export function stepRunnerPhysics(
 
   // Deterministic 6-10 frame ease-out lateral lane dodge with landing overshoot settle
   if (state.dodgeDir !== 0 && state.dodgeElapsed < DODGE_DURATION) {
-    state.dodgeElapsed = Math.min(DODGE_DURATION, state.dodgeElapsed + dt);
-    const t = state.dodgeElapsed / DODGE_DURATION;
+    const activeDodgeDuration = state.reversingPriorCut
+      ? DODGE_DURATION * 0.88
+      : state.isJumping
+        ? DODGE_DURATION * 1.12
+        : DODGE_DURATION;
+    state.dodgeElapsed = Math.min(activeDodgeDuration, state.dodgeElapsed + dt);
+    const t = state.dodgeElapsed / activeDodgeDuration;
     const easeOut = 1 - Math.pow(1 - t, 3);
     state.x = state.dodgeStartX + (state.dodgeTargetX - state.dodgeStartX) * easeOut;
-    if (state.dodgeElapsed >= DODGE_DURATION) {
+    if (state.dodgeElapsed >= activeDodgeDuration) {
       state.x = state.dodgeTargetX;
+      state.dodgeElapsed = DODGE_DURATION;
       state.dodgeSettleTimer = DODGE_SETTLE_DURATION;
+      state.reversingPriorCut = false;
     }
   } else {
     state.x = LANE_POSITIONS[state.lane];
@@ -1305,6 +1358,7 @@ export function stepRunnerPhysics(
       state.dodgeSettleTimer = Math.max(0, state.dodgeSettleTimer - dt);
       if (state.dodgeSettleTimer === 0) {
         state.dodgeDir = 0;
+        state.reversingPriorCut = false;
       }
     }
   }
@@ -1682,35 +1736,42 @@ export function doesRunnerCollideWithObstacle(
   obstacleLane: LaneIndex,
   obstacleKind: ObstacleKind,
   dz: number,
+  collider?: LocomotionColliderProfile,
 ): boolean {
   const laneX = LANE_POSITIONS[obstacleLane];
   const dx = Math.abs(runnerX - laneX);
 
   const halfDepth = obstacleKind === 'bajaj_parked' ? 1.85 : 0.72;
-  const halfWidth = obstacleKind === 'bajaj_parked' ? 1.05 : 0.85;
+  const widthAdjust = collider ? collider.halfWidth - 0.42 : 0;
+  const halfWidth = Math.max(0.68, (obstacleKind === 'bajaj_parked' ? 1.05 : 0.85) + widthAdjust);
 
   if (Math.abs(dz) > halfDepth || dx > halfWidth) {
     return false;
   }
 
+  const effectiveBottomY = collider ? collider.bottomY : runnerY;
+
   if (obstacleKind === 'market_cart') {
-    // Low obstacle: jumping >= 0.95m clears it cleanly
-    return runnerY < 0.95;
+    // Low obstacle: jumping >= 0.95m (or tucked hurdle feet >= 0.95m) clears it cleanly
+    return effectiveBottomY < 0.95;
   }
 
   if (obstacleKind === 'woven_arch') {
-    // Overhead banner: sliding clears underneath; jumping/standing hits
+    // Overhead banner: active slide/roll/skid silhouette clears underneath; standing/jumping hits
+    if (collider) {
+      return !collider.canClearOverheadArch;
+    }
     if (isSliding && runnerY < 0.3) return false;
     return true;
   }
 
   if (obstacleKind === 'bajaj_parked') {
     // Tall full-size Bajaj: cannot be jumped over
-    return runnerY < 2.9;
+    return effectiveBottomY < 2.9;
   }
 
   // Tall obstacle (stacked_burlap): cannot jump over normally
-  return runnerY < 2.5;
+  return effectiveBottomY < 2.5;
 }
 
 export type BajajCrashScenario = 'frontal' | 'side' | 'airborne' | 'slide';

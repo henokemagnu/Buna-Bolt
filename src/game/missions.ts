@@ -2,7 +2,7 @@ import type {
   MissionDefinition,
   MissionStats,
   RunStats,
-} from './types';
+} from './types.ts';
 
 export const MISSION_BATCH_SIZE = 3;
 export const BASE_SET_COUNT = 6;
