@@ -547,41 +547,44 @@ function BunaBoltApp() {
       try {
         const uid = uidOverride ?? telegramUserRef.current?.uid ?? activeSessionRef.current?.uid;
         if (uid && uid.startsWith('tg_')) {
-          void flushPendingCloudSync(uid);
           const currentProfile = profileRef.current;
+          const hasCompletedRun = (currentProfile?.runsCompleted ?? 0) >= 1;
+          if (hasCompletedRun) {
+            void flushPendingCloudSync(uid);
+          }
           const liveBest = Math.max(
             currentProfile && currentProfile.uid === uid ? currentProfile.bestScore : 0,
             options?.forceLiveBest ?? 0,
             gameStateRef.current === 'playing' ? liveRunBestRef.current : 0,
           );
-          const candidate =
-            currentProfile && currentProfile.uid === uid
-              ? {
-                  bestScore: liveBest,
-                  bestDistance: currentProfile.bestDistance,
-                  updatedAtMs: currentProfile.updatedAtMs,
-                  resetAtMs: currentProfile.resetAtMs,
+          if (hasCompletedRun && liveBest > 0) {
+            const candidate =
+              currentProfile && currentProfile.uid === uid
+                ? {
+                    bestScore: liveBest,
+                    bestDistance: currentProfile.bestDistance,
+                    updatedAtMs: currentProfile.updatedAtMs,
+                    resetAtMs: currentProfile.resetAtMs,
+                  }
+                : { bestScore: liveBest, updatedAtMs: Date.now() };
+            try {
+              const syncRes = await syncBestScoreToLeaderboard(uid, candidate, {
+                keepalive: options?.keepalive,
+              });
+              if (Array.isArray(syncRes.entries)) {
+                if (syncRes.profileBestScore && syncRes.profileBestScore > lastPushedLiveBestRef.current) {
+                  lastPushedLiveBestRef.current = syncRes.profileBestScore;
                 }
-              : liveBest > 0
-                ? { bestScore: liveBest, updatedAtMs: Date.now() }
-                : undefined;
-          try {
-            const syncRes = await syncBestScoreToLeaderboard(uid, candidate, {
-              keepalive: options?.keepalive,
-            });
-            if (Array.isArray(syncRes.entries)) {
-              if (syncRes.profileBestScore && syncRes.profileBestScore > lastPushedLiveBestRef.current) {
-                lastPushedLiveBestRef.current = syncRes.profileBestScore;
+                applyIncomingLeaderboard(syncRes.entries, syncRes.syncMeta, phase);
+                setLeaderboardLoading(false);
+                return;
               }
-              applyIncomingLeaderboard(syncRes.entries, syncRes.syncMeta, phase);
-              setLeaderboardLoading(false);
-              return;
+            } catch (err) {
+              console.warn('[leaderboard] Best-score submit failed, falling back to GET /api/leaderboard:', {
+                uid,
+                error: err instanceof Error ? err.message : String(err),
+              });
             }
-          } catch (err) {
-            console.warn('[leaderboard] Best-score submit failed, falling back to GET /api/leaderboard:', {
-              uid,
-              error: err instanceof Error ? err.message : String(err),
-            });
           }
         }
         await refreshLeaderboard(phase);
@@ -592,9 +595,10 @@ function BunaBoltApp() {
     [applyIncomingLeaderboard, refreshLeaderboard],
   );
 
-  // Coalesced/throttled live high-score push during active gameplay (never microsecond loops)
+  // Coalesced/throttled live high-score push during active gameplay (never before first completed run)
   liveBestPushRef.current = (stats: RunStats) => {
     if (gameStateRef.current !== 'playing') return;
+    if ((profileRef.current?.runsCompleted ?? 0) < 1) return;
     const score = Math.max(0, Math.floor(stats.score));
     const currentBest = profileRef.current?.bestScore ?? 0;
     const liveBest = Math.max(currentBest, score);
@@ -855,6 +859,7 @@ function BunaBoltApp() {
         profileRef.current,
       );
       const merged = saveLocalProfile(cloudProfile);
+      profileRef.current = merged;
       setProfile(merged);
       worldRef.current?.setPowerUpLevels(merged.powerUpLevels);
       worldRef.current?.setUpgrades(merged.upgrades ?? DEFAULT_PLAYER_UPGRADES);
@@ -1830,7 +1835,7 @@ function BunaBoltApp() {
     leaderboardEntriesRef.current = [];
     setLeaderboardEntries([]);
     setLeaderboardLastSyncedAtMs(null);
-    setLeaderboardModalSyncStatus('syncing');
+    setLeaderboardModalSyncStatus('live');
     worldRef.current?.setPowerUpLevels(freshProfile.powerUpLevels);
     worldRef.current?.setUpgrades(freshProfile.upgrades ?? DEFAULT_PLAYER_UPGRADES);
     worldRef.current?.setRunnerCharacter(
@@ -1871,7 +1876,7 @@ function BunaBoltApp() {
     leaderboardEntriesRef.current = [];
     setLeaderboardEntries([]);
     setLeaderboardLastSyncedAtMs(null);
-    setLeaderboardModalSyncStatus('syncing');
+    setLeaderboardModalSyncStatus('live');
     worldRef.current?.setPowerUpLevels(freshProfile.powerUpLevels);
     worldRef.current?.setUpgrades(freshProfile.upgrades ?? DEFAULT_PLAYER_UPGRADES);
     worldRef.current?.setRunnerCharacter(
@@ -1908,6 +1913,7 @@ function BunaBoltApp() {
           ...hydratedProfile,
           ...(cleanName ? { displayName: cleanName } : {}),
         });
+        profileRef.current = synced;
         setProfile(synced);
         worldRef.current?.setPowerUpLevels(synced.powerUpLevels);
         worldRef.current?.setUpgrades(synced.upgrades ?? DEFAULT_PLAYER_UPGRADES);
@@ -2397,11 +2403,12 @@ function BunaBoltApp() {
     liveRunBestRef.current = 0;
     lastPushedLiveBestRef.current = 0;
     lastMilestonePushAtRef.current = 0;
-    leaderboardEntriesRef.current = [];
-    setLeaderboardEntries([]);
+    const resetSeedEntries = loadCachedLeaderboard();
+    leaderboardEntriesRef.current = resetSeedEntries;
+    setLeaderboardEntries(resetSeedEntries);
     setLeaderboardError(null);
-    setLeaderboardLastSyncedAtMs(null);
-    setLeaderboardModalSyncStatus('syncing');
+    setLeaderboardLastSyncedAtMs(Date.now());
+    setLeaderboardModalSyncStatus('live');
     setLeaderboardSyncStatus('idle');
     worldRef.current?.setRunnerCharacter('abebe', false, 'default');
     worldRef.current?.setBaseMultiplier(1);
@@ -2411,7 +2418,7 @@ function BunaBoltApp() {
     setResetSuccessFading(false);
     setResetSuccessToast(true);
     audioManager.playMenuClick();
-    void refreshLeaderboard();
+    void refreshLeaderboard('sync');
   }, [clearMilestoneToastState, clearMissionToastState, refreshLeaderboard]);
 
   // Unified Keyboard Input (Section 3.1 + Title/Pause controls)

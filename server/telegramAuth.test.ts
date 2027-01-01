@@ -1227,7 +1227,15 @@ test('always-synced leaderboard reconciles bestScore on save/reopen, blocks stal
       country: 'Ethiopia',
     });
 
-    // 1. Saving a profile with bestScore automatically syncs leaderboard even if /api/leaderboard dropped
+    // 1. Completing a validated run commits eligibility and enters leaderboard; cross-device saveServerProfile reconciles higher PB
+    const firstRun = submitServerLeaderboardRun(
+      uid,
+      'Original Name',
+      { runId: 'orig_sync_run_1', distance: 500, multiplier: 1, sini: 0, powerups: 0, rekebots: 0 },
+      baseMs - 1000,
+    );
+    assert.equal(firstRun.submitted, true);
+
     const savedHigh = saveServerProfile(
       uid,
       'Original Name',
@@ -1293,7 +1301,13 @@ test('always-synced leaderboard reconciles bestScore on save/reopen, blocks stal
     assert.equal(afterResetSync.synced, false);
     assert.equal(listServerLeaderboard(LEADERBOARD_TOP_LIMIT, nextWeekMs + 2000).some((e) => e.userId === uid), false);
 
-    // 6. getOrInitServerProfile also reconciles an existing positive bestScore automatically
+    // 6. Completing a post-reset run re-enables getOrInitServerProfile & leaderboard reconciliation
+    submitServerLeaderboardRun(
+      uid,
+      'Renamed Legend',
+      { runId: 'orig_sync_post_reset', distance: 900, multiplier: 1, sini: 0, powerups: 0, rekebots: 0 },
+      nextWeekMs + 2500,
+    );
     saveServerProfile(uid, 'Renamed Legend', { uid, bestScore: 3100, bestDistance: 800, updatedAtMs: nextWeekMs + 3000 }, nextWeekMs + 3000);
     const loaded = getOrInitServerProfile(uid, 'Renamed Legend', nextWeekMs + 10 * 24 * 60 * 60 * 1000);
     assert.equal(loaded.bestScore, 3100);

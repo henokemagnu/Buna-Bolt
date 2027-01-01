@@ -1437,6 +1437,15 @@ export function LeaderboardModal({
           </div>
         )}
 
+        {isSignedIn && (profile.runsCompleted ?? 0) < 1 && topEntries.length > 0 && (
+          <div
+            data-testid="leaderboard-unranked-notice"
+            className="mb-2.5 px-3 py-2 rounded-xl bg-[#1a0d05]/90 border border-[#78350f] text-[11px] text-[#fde68a]"
+          >
+            {t.finishRunToRank}
+          </div>
+        )}
+
         {hasSyncError && topEntries.length > 0 && (
           <div
             data-testid="leaderboard-inline-error"

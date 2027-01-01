@@ -542,7 +542,13 @@ function sanitizePublicLeaderboardEntries(entries: unknown): LeaderboardEntry[] 
  */
 export function buildReconciledLeaderboardSnapshot(
   cachedEntries: LeaderboardEntry[],
-  playerProfile: Pick<PlayerProfile, 'uid' | 'displayName' | 'bestScore' | 'bestDistance' | 'selectedRunner' | 'updatedAtMs'> | null | undefined,
+  playerProfile:
+    | (Pick<
+        PlayerProfile,
+        'uid' | 'displayName' | 'bestScore' | 'bestDistance' | 'selectedRunner' | 'updatedAtMs'
+      > & { runsCompleted?: number })
+    | null
+    | undefined,
   playerMeta?: {
     username?: string | null;
     profileImageMode?: ProfileImageMode;
@@ -559,12 +565,13 @@ export function buildReconciledLeaderboardSnapshot(
     byUser.set(entry.userId, entry);
   }
   const uid = playerProfile?.uid?.trim() ?? '';
+  const hasCompletedRun = (playerProfile?.runsCompleted ?? 0) >= 1;
   const candidateBest = Math.max(
     0,
     Math.floor(playerProfile?.bestScore ?? 0),
     Math.floor(liveBestScoreOverride ?? 0),
   );
-  if (uid && uid.startsWith('tg_') && candidateBest > 0) {
+  if (uid && uid.startsWith('tg_') && hasCompletedRun && candidateBest > 0) {
     const existing = byUser.get(uid);
     const existingScore = Math.max(0, Math.floor(existing?.bestScore ?? existing?.score ?? 0));
     const playerAvatar = resolveInGameAvatar(
@@ -1533,16 +1540,16 @@ export async function syncRunScore(params: {
     updatedAtMs: Math.max(params.updatedProfile.updatedAtMs ?? 0, Date.now()),
   };
 
-  const [profileSaveResult, initialScoreRes] = await Promise.all([
-    saveCloudProfileWithQueue(profileWithTimestamp),
-    submitLeaderboardRunWithQueue(
-      params.uid,
-      params.runnerName,
-      params.characterId,
-      params.runStats,
-      params.runId,
-    ),
-  ]);
+  // Commit the validated run first so server-enforced hasCompletedRun/runsCount flags
+  // are updated before profile sync broadcasts leaderboard updates.
+  const initialScoreRes = await submitLeaderboardRunWithQueue(
+    params.uid,
+    params.runnerName,
+    params.characterId,
+    params.runStats,
+    params.runId,
+  );
+  const profileSaveResult = await saveCloudProfileWithQueue(profileWithTimestamp);
 
   let scoreRes = initialScoreRes;
   const authoritativeProfile = profileSaveResult.profile;
@@ -1550,6 +1557,7 @@ export async function syncRunScore(params: {
     params.uid.startsWith('tg_') &&
     !isBrowserOffline() &&
     profileSaveResult.status === 'synced' &&
+    authoritativeProfile.runsCompleted >= 1 &&
     authoritativeProfile.bestScore > 0 &&
     Array.isArray(scoreRes.entries)
   ) {

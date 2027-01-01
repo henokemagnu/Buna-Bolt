@@ -97,6 +97,12 @@ export interface BunaBoltUserRecord {
   createdAt: string;
   lastPlayedAt?: string;
   lastPlayedAtMs?: number;
+  hasCompletedRun?: boolean;
+  runsCount?: number;
+  bestScore?: number;
+  leaderboardEligible?: boolean;
+  lastCommittedRunId?: string;
+  lastRunAtMs?: number;
   lastInactivityReminderSentAt?: string;
   lastInactivityReminderSentAtMs?: number;
   lastReminderBlockedAt?: string;
@@ -115,8 +121,16 @@ export function toPublicServerUserRecord(record: BunaBoltUserRecord): PublicServ
     photoUrl: rest.photoUrl,
   });
   const avatarUpdatedAt = sanitizeAvatarUpdatedAt(rest.avatarUpdatedAt);
+  const runsCount = Math.max(0, toInt(rest.runsCount, 0));
+  const bestScore = Math.max(0, toInt(rest.bestScore, 0));
+  const hasCompletedRun = rest.hasCompletedRun === true && runsCount >= 1;
+  const leaderboardEligible = rest.leaderboardEligible === true && hasCompletedRun && bestScore > 0;
   return {
     ...rest,
+    hasCompletedRun,
+    runsCount,
+    bestScore,
+    leaderboardEligible,
     profileImageMode: resolvedAvatar.profileImageMode,
     avatarId: resolvedAvatar.avatarId,
     customAvatarUrl: resolvedAvatar.customAvatarUrl,
@@ -1127,9 +1141,15 @@ export function createServerUserAccount(
     createdAt: new Date(nowMs).toISOString(),
     lastPlayedAt: new Date(nowMs).toISOString(),
     lastPlayedAtMs: nowMs,
+    hasCompletedRun: false,
+    runsCount: 0,
+    bestScore: 0,
+    leaderboardEligible: false,
   };
   const hadProfile = Object.prototype.hasOwnProperty.call(store.profiles, uid);
   const prevProfile = hadProfile ? store.profiles[uid] : undefined;
+  const hadLeaderboard = Object.prototype.hasOwnProperty.call(store.leaderboard, uid);
+  const prevLeaderboard = hadLeaderboard ? store.leaderboard[uid] : undefined;
   const hadOverride = Boolean(store.avatarOverrides && Object.prototype.hasOwnProperty.call(store.avatarOverrides, uid));
   const prevOverride = hadOverride ? store.avatarOverrides?.[uid] : undefined;
   store.users[cleanId] = record;
@@ -1139,6 +1159,9 @@ export function createServerUserAccount(
 
   if (!hadProfile) {
     store.profiles[uid] = createServerDefaultProfile(uid, trimmedName);
+    if (hadLeaderboard) {
+      delete store.leaderboard[uid];
+    }
   }
   try {
     persistStore(true);
@@ -1152,6 +1175,9 @@ export function createServerUserAccount(
       delete store.profiles[uid];
     } else if (prevProfile) {
       store.profiles[uid] = prevProfile;
+    }
+    if (hadLeaderboard && prevLeaderboard) {
+      store.leaderboard[uid] = prevLeaderboard;
     }
     throw err;
   }
@@ -1382,6 +1408,14 @@ export function updateServerUserAccount(
     ...(existing?.lastPlayedAt ? { lastPlayedAt: existing.lastPlayedAt } : {}),
     ...(typeof existing?.lastPlayedAtMs === 'number' && Number.isFinite(existing.lastPlayedAtMs)
       ? { lastPlayedAtMs: existing.lastPlayedAtMs }
+      : {}),
+    hasCompletedRun: existing?.hasCompletedRun ?? false,
+    runsCount: Math.max(0, toInt(existing?.runsCount, 0)),
+    bestScore: Math.max(0, toInt(existing?.bestScore, 0)),
+    leaderboardEligible: existing?.leaderboardEligible ?? false,
+    ...(existing?.lastCommittedRunId ? { lastCommittedRunId: existing.lastCommittedRunId } : {}),
+    ...(typeof existing?.lastRunAtMs === 'number' && Number.isFinite(existing.lastRunAtMs)
+      ? { lastRunAtMs: existing.lastRunAtMs }
       : {}),
     ...(existing?.lastInactivityReminderSentAt
       ? { lastInactivityReminderSentAt: existing.lastInactivityReminderSentAt }
@@ -1895,6 +1929,48 @@ function lookupPublicUserLeaderboardMeta(
   };
 }
 
+function hasUserCompletedRun(
+  user: BunaBoltUserRecord | undefined,
+  profile: PlayerProfile | undefined,
+  existingLeaderboardEntry?: LeaderboardEntry,
+): boolean {
+  if (!user) {
+    return false;
+  }
+  const hasExplicitEligibilityFlags =
+    user.hasCompletedRun !== undefined ||
+    user.leaderboardEligible !== undefined ||
+    user.runsCount !== undefined;
+  if (hasExplicitEligibilityFlags) {
+    return user.hasCompletedRun === true && Math.max(0, toInt(user.runsCount, 0)) >= 1;
+  }
+  // Legacy records created before explicit run-eligibility flags existed:
+  const profileRuns = Math.max(0, toInt(profile?.runsCompleted, 0));
+  const entryScore = Math.max(0, toInt(existingLeaderboardEntry?.bestScore ?? existingLeaderboardEntry?.score, 0));
+  return profileRuns >= 1 || entryScore > 0;
+}
+
+function isUserLeaderboardEligibleRecord(
+  user: BunaBoltUserRecord | undefined,
+  profile: PlayerProfile | undefined,
+  existingLeaderboardEntry?: LeaderboardEntry,
+): boolean {
+  if (!hasUserCompletedRun(user, profile, existingLeaderboardEntry)) {
+    return false;
+  }
+  const hasExplicitEligibilityFlags =
+    user?.hasCompletedRun !== undefined ||
+    user?.leaderboardEligible !== undefined ||
+    user?.runsCount !== undefined;
+  if (hasExplicitEligibilityFlags && user?.leaderboardEligible !== true) {
+    return false;
+  }
+  const userBest = Math.max(0, toInt(user?.bestScore, 0));
+  const profileBest = Math.max(0, toInt(profile?.bestScore, 0));
+  const entryBest = Math.max(0, toInt(existingLeaderboardEntry?.bestScore ?? existingLeaderboardEntry?.score, 0));
+  return Math.max(userBest, profileBest, entryBest) > 0;
+}
+
 function applyProfileBestToLeaderboardEntry(
   store: StoreData,
   uid: string,
@@ -1908,6 +1984,11 @@ function applyProfileBestToLeaderboardEntry(
   }
   const existing = store.leaderboard[uid];
   if (existing && existing.score >= bestScore) {
+    return false;
+  }
+
+  const userLookup = resolveUserByTelegramIdOrUid(store, uid);
+  if (!isUserLeaderboardEligibleRecord(userLookup?.record, profile, existing)) {
     return false;
   }
 
@@ -1967,15 +2048,28 @@ export function syncServerProfileBestToLeaderboard(
 ): { synced: boolean; entry: LeaderboardEntry | null; profileBestScore: number } {
   const store = getStore();
   const publicMeta = lookupPublicUserLeaderboardMeta(store, uid);
+  const userLookup = resolveUserByTelegramIdOrUid(store, uid);
+  const hadUser = Boolean(userLookup);
+  const prevUser = userLookup?.record;
   const hadProfile = Object.prototype.hasOwnProperty.call(store.profiles, uid);
   const prevProfile = hadProfile ? store.profiles[uid] : undefined;
   const hadLeaderboard = Object.prototype.hasOwnProperty.call(store.leaderboard, uid);
   const prevLeaderboard = hadLeaderboard ? store.leaderboard[uid] : undefined;
 
+  // Never allow an account with 0 completed runs (e.g. newly signed up or freshly reset)
+  // to backfill or elevate a score onto the leaderboard before a validated run finishes.
+  if (!publicMeta.hasUser || !hasUserCompletedRun(prevUser, prevProfile, prevLeaderboard)) {
+    return {
+      synced: false,
+      entry: null,
+      profileBestScore: prevProfile?.bestScore ?? 0,
+    };
+  }
+
   let activeProfile = prevProfile;
   let profileMutated = false;
 
-  if (publicMeta.hasUser && clientCandidate) {
+  if (clientCandidate) {
     const serverResetAtMs = prevProfile?.resetAtMs ?? 0;
     const candidateBest = toInt(clientCandidate.bestScore, 0);
     const candidateDistance = toInt(clientCandidate.bestDistance, 0);
@@ -2019,6 +2113,14 @@ export function syncServerProfileBestToLeaderboard(
         updatedAtMs: Math.max(base.updatedAtMs ?? 0, achievementTs),
       });
       store.profiles[uid] = activeProfile;
+      if (userLookup && prevUser) {
+        const nextBest = Math.max(toInt(prevUser.bestScore, 0), activeProfile.bestScore);
+        store.users![userLookup.key] = {
+          ...prevUser,
+          bestScore: nextBest,
+          leaderboardEligible: nextBest > 0 && (prevUser.hasCompletedRun ?? true),
+        };
+      }
       profileMutated = true;
     }
   }
@@ -2043,6 +2145,9 @@ export function syncServerProfileBestToLeaderboard(
     try {
       persistStore(true);
     } catch (err) {
+      if (hadUser && userLookup && prevUser) {
+        store.users![userLookup.key] = prevUser;
+      }
       if (hadProfile && prevProfile) {
         store.profiles[uid] = prevProfile;
       } else {
@@ -2248,11 +2353,23 @@ export function resetServerProfileAndScore(
   const hadLeaderboard = Object.prototype.hasOwnProperty.call(store.leaderboard, uid);
   const prevLeaderboard = store.leaderboard[uid];
 
-  // Reset only gameplay progress & leaderboard entry; preserve permanent store.users identity untouched.
+  // Reset gameplay progress, run eligibility, & leaderboard entry; preserve permanent store.users identity untouched.
   const userLookup = resolveUserByTelegramIdOrUid(store, uid);
   const prevUser = userLookup?.record;
-  if (userLookup && prevUser && !prevUser.permanent) {
-    store.users![userLookup.key] = { ...prevUser, permanent: true };
+  if (userLookup && prevUser) {
+    const {
+      lastCommittedRunId: _clearedRunId,
+      lastRunAtMs: _clearedRunAtMs,
+      ...restUser
+    } = prevUser;
+    store.users![userLookup.key] = {
+      ...restUser,
+      permanent: true,
+      hasCompletedRun: false,
+      runsCount: 0,
+      bestScore: 0,
+      leaderboardEligible: false,
+    };
   }
   const fresh = createServerDefaultProfile(uid, displayName);
   fresh.resetAtMs = nowMs;
@@ -2264,6 +2381,9 @@ export function resetServerProfileAndScore(
   try {
     persistStore(true);
   } catch (err) {
+    if (userLookup && prevUser) {
+      store.users![userLookup.key] = prevUser;
+    }
     if (hadProfile) {
       store.profiles[uid] = prevProfile;
     } else {
@@ -2314,72 +2434,91 @@ export function submitServerLeaderboardRun(
   const score = calculateFinalScore(distance, multiplier, sini, rekebots, powerUpScoreBonus);
   const cleanName = sanitizeDisplayName(runnerName, 32);
   const existing = store.leaderboard[uid];
-
-  if (existing && cleanRunId && existing.lastRunId === cleanRunId) {
-    return { submitted: false, isNewBest: false, duplicate: true, entry: existing };
-  }
-
   const userLookup = resolveUserByTelegramIdOrUid(store, uid);
   const prevUserRecord = userLookup?.record;
+  const publicMeta = lookupPublicUserLeaderboardMeta(store, uid);
+
+  const isDuplicateRun = Boolean(
+    cleanRunId &&
+      ((existing && existing.lastRunId === cleanRunId) ||
+        prevUserRecord?.lastCommittedRunId === cleanRunId),
+  );
+  if (isDuplicateRun) {
+    return {
+      submitted: false,
+      isNewBest: false,
+      duplicate: true,
+      entry: existing ?? {
+        userId: uid,
+        runnerName: publicMeta.displayName ?? cleanName,
+        profileImageMode: publicMeta.profileImageMode,
+        avatarId: publicMeta.avatarId,
+        customAvatarUrl: publicMeta.customAvatarUrl,
+        ...(publicMeta.avatarUpdatedAt ? { avatarUpdatedAt: publicMeta.avatarUpdatedAt } : {}),
+        photoUrl: publicMeta.photoUrl,
+        country: publicMeta.country,
+        score: 0,
+        bestScore: 0,
+        distance,
+        multiplier,
+        sini,
+        powerups,
+        rekebots,
+        characterId,
+        updatedAtMs: nowMs,
+      },
+    };
+  }
+
   const hadProfile = Object.prototype.hasOwnProperty.call(store.profiles, uid);
   const prevProfile = hadProfile ? store.profiles[uid] : undefined;
   const hadLeaderboard = Object.prototype.hasOwnProperty.call(store.leaderboard, uid);
   const prevLeaderboard = hadLeaderboard ? store.leaderboard[uid] : undefined;
   const existingProfileBest = prevProfile?.bestScore ?? 0;
   const existingProfileBestDistance = prevProfile?.bestDistance ?? 0;
-  const nextProfileBest = Math.max(existingProfileBest, score);
+
+  const hasPriorCommittedRun =
+    prevUserRecord?.hasCompletedRun === true ||
+    toInt(prevUserRecord?.runsCount, 0) >= 1 ||
+    (existing !== undefined && existing.score > 0);
+  const baselineBest = hasPriorCommittedRun
+    ? Math.max(toInt(prevUserRecord?.bestScore, 0), existingProfileBest)
+    : 0;
+  const nextProfileBest = Math.max(baselineBest, score);
   const nextProfileBestDistance = Math.max(existingProfileBestDistance, distance);
-  const profileNeedsBestUpdate =
-    nextProfileBest > existingProfileBest || nextProfileBestDistance > existingProfileBestDistance;
+  const nextUserRunsCount = Math.max(1, toInt(prevUserRecord?.runsCount, 0) + 1);
+  const nextProfileRunsCompleted = Math.max(1, toInt(prevProfile?.runsCompleted, 0) + 1);
+  const nextLeaderboardEligible = nextProfileBest > 0;
 
-  // Record player activity on run submission so 90-day inactivity reminder eligibility resets.
-  const activityUpdated = Boolean(applyUserActivityUpdate(store, uid, nowMs));
-
-  // Canonical all-time Top 10: only overwrite the leaderboard entry when no entry exists or the score is strictly higher.
-  // Ties preserve the existing entry so the earliest achievement timestamp wins deterministically.
-  const shouldUpdateLeaderboard = !existing || score > existing.score;
-  if (!shouldUpdateLeaderboard) {
-    let mutated = activityUpdated;
-    if (profileNeedsBestUpdate) {
-      const updatedProfile = sanitizeServerProfile(uid, cleanName, {
-        ...(prevProfile ?? createServerDefaultProfile(uid, cleanName)),
-        bestScore: nextProfileBest,
-        bestDistance: nextProfileBestDistance,
-        revision: (prevProfile?.revision ?? 0) + 1,
-        updatedAtMs: nowMs,
-      });
-      store.profiles[uid] = updatedProfile;
-      mutated = true;
-    }
-    // If the leaderboard row somehow lagged behind profile.bestScore, heal it automatically.
-    const activeProfile = store.profiles[uid];
-    if (activeProfile && applyProfileBestToLeaderboardEntry(store, uid, activeProfile, cleanName, nowMs)) {
-      mutated = true;
-    }
-    if (mutated) {
-      try {
-        persistStore(true);
-      } catch (err) {
-        if (userLookup && prevUserRecord) {
-          store.users![userLookup.key] = prevUserRecord;
-        }
-        if (hadProfile && prevProfile) {
-          store.profiles[uid] = prevProfile;
-        } else {
-          delete store.profiles[uid];
-        }
-        if (hadLeaderboard && prevLeaderboard) {
-          store.leaderboard[uid] = prevLeaderboard;
-        } else {
-          delete store.leaderboard[uid];
-        }
-        throw err;
-      }
-    }
-    return { submitted: false, isNewBest: false, entry: store.leaderboard[uid] ?? existing };
+  // Record player activity & commit run completion eligibility on store.users atomically.
+  const activeUserAfterActivity = applyUserActivityUpdate(store, uid, nowMs);
+  if (userLookup && (activeUserAfterActivity || prevUserRecord)) {
+    const baseUser = activeUserAfterActivity ?? prevUserRecord!;
+    store.users![userLookup.key] = {
+      ...baseUser,
+      hasCompletedRun: true,
+      runsCount: nextUserRunsCount,
+      bestScore: nextProfileBest,
+      leaderboardEligible: nextLeaderboardEligible,
+      ...(cleanRunId ? { lastCommittedRunId: cleanRunId } : {}),
+      lastRunAtMs: nowMs,
+    };
   }
 
-  const publicMeta = lookupPublicUserLeaderboardMeta(store, uid);
+  const nextProfile = sanitizeServerProfile(uid, cleanName, {
+    ...(prevProfile ?? createServerDefaultProfile(uid, cleanName)),
+    bestScore: nextProfileBest,
+    bestDistance: nextProfileBestDistance,
+    runsCompleted: nextProfileRunsCompleted,
+    revision: (prevProfile?.revision ?? 0) + 1,
+    updatedAtMs: nowMs,
+  });
+  store.profiles[uid] = nextProfile;
+
+  // Canonical all-time Top 10: only overwrite the leaderboard entry when no entry exists or the score is strictly higher
+  // and score > 0 (zero-score runs increment runsCount without creating a 0-score placeholder row).
+  // Ties preserve the existing entry so the earliest achievement timestamp wins deterministically.
+  const isNewBest = score > 0 && (!existing || score > existing.score);
   const avatarId = publicMeta.avatarId;
   const photoUrl = publicMeta.photoUrl;
   const country =
@@ -2387,7 +2526,7 @@ export function submitServerLeaderboardRun(
       ? validateOnboardingCountry(payload.country) ?? publicMeta.country
       : publicMeta.country;
 
-  const nextEntry: LeaderboardEntry & { updatedAtMs: number; lastRunId?: string } = {
+  const candidateEntry: LeaderboardEntry & { updatedAtMs: number; lastRunId?: string } = {
     userId: uid,
     runnerName: publicMeta.displayName ?? cleanName,
     profileImageMode: publicMeta.profileImageMode,
@@ -2397,6 +2536,7 @@ export function submitServerLeaderboardRun(
     photoUrl,
     country,
     score,
+    bestScore: score,
     distance,
     multiplier,
     sini,
@@ -2404,20 +2544,17 @@ export function submitServerLeaderboardRun(
     rekebots,
     characterId,
     updatedAtMs: nowMs,
+    achievedAtMs: nowMs,
     ...(cleanRunId ? { lastRunId: cleanRunId } : {}),
   };
 
-  if (publicMeta.hasUser) {
-    store.leaderboard[uid] = nextEntry;
-  }
-  if (profileNeedsBestUpdate || !hadProfile) {
-    store.profiles[uid] = sanitizeServerProfile(uid, cleanName, {
-      ...(prevProfile ?? createServerDefaultProfile(uid, cleanName)),
-      bestScore: nextProfileBest,
-      bestDistance: nextProfileBestDistance,
-      revision: (prevProfile?.revision ?? 0) + 1,
-      updatedAtMs: nowMs,
-    });
+  if (publicMeta.hasUser && isNewBest) {
+    store.leaderboard[uid] = candidateEntry;
+  } else if (publicMeta.hasUser && existing) {
+    // If leaderboard row somehow lagged behind profile.bestScore, heal it automatically.
+    applyProfileBestToLeaderboardEntry(store, uid, nextProfile, cleanName, nowMs);
+  } else if (publicMeta.hasUser && !existing && nextProfileBest > 0) {
+    applyProfileBestToLeaderboardEntry(store, uid, nextProfile, cleanName, nowMs);
   }
 
   try {
@@ -2440,9 +2577,9 @@ export function submitServerLeaderboardRun(
   }
 
   return {
-    submitted: true,
-    isNewBest: !existing || score > existing.score,
-    entry: nextEntry,
+    submitted: isNewBest,
+    isNewBest,
+    entry: store.leaderboard[uid] ?? (existing ?? candidateEntry),
   };
 }
 
@@ -2515,8 +2652,13 @@ export function listServerLeaderboard(
       continue;
     }
     const publicMeta = lookupPublicUserLeaderboardMeta(store, entry.userId);
-    // Guarantee only real registered accounts appear on the global leaderboard.
+    // Guarantee only real registered accounts with a completed run appear on the global leaderboard.
     if (!publicMeta.hasUser) {
+      continue;
+    }
+    const userLookup = resolveUserByTelegramIdOrUid(store, entry.userId);
+    const profile = store.profiles[entry.userId];
+    if (!isUserLeaderboardEligibleRecord(userLookup?.record, profile, entry)) {
       continue;
     }
     if (!includeFixtures && isSyntheticTestFixtureEntry(entry)) {
@@ -2535,7 +2677,7 @@ export function listServerLeaderboard(
   }
 
   // Reconcile every registered account's canonical profile.bestScore so qualifying Top 10
-  // players are never dropped even if a leaderboard row was missing or lagged behind.
+  // players with at least 1 completed run are never dropped even if a leaderboard row lagged behind.
   const users = store.users ?? {};
   for (const user of Object.values(users)) {
     if (!user?.uid) continue;
@@ -2543,6 +2685,9 @@ export function listServerLeaderboard(
     if (!profile) continue;
     const bestScore = Math.max(0, Math.floor(profile.bestScore));
     if (bestScore <= 0) continue;
+    if (!isUserLeaderboardEligibleRecord(user, profile, byUser.get(user.uid))) {
+      continue;
+    }
 
     const existing = byUser.get(user.uid);
     if (existing && existing.score >= bestScore) {
@@ -2574,6 +2719,7 @@ export function listServerLeaderboard(
         ? profile.selectedRunner
         : existing?.characterId ?? 'abebe',
       updatedAtMs: tsMs || undefined,
+      achievedAtMs: existing?.achievedAtMs ?? (tsMs || undefined),
     });
   }
 

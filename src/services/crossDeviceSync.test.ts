@@ -28,6 +28,7 @@ import {
   listServerLeaderboard,
   resetServerProfileAndScore,
   saveServerProfile,
+  submitServerLeaderboardRun,
   syncServerProfileBestToLeaderboard,
 } from '../../server/store';
 
@@ -385,14 +386,14 @@ test('Pending offline queues are isolated per Telegram user ID and cleared selec
   assert.equal(hasPendingSyncForUser('tg_301'), false);
 });
 
-test('syncServerProfileBestToLeaderboard backfills existing high score, respects resetAtMs, and never resurrects deleted accounts', () => {
+test('syncServerProfileBestToLeaderboard blocks 0-run accounts, syncs post-run bests, respects resetAtMs, and never resurrects deleted accounts', () => {
   const tgId = '994433221';
   const uid = `tg_${tgId}`;
   const t0 = Date.UTC(2026, 4, 1, 10, 0, 0);
   deleteServerAccountCompletely(tgId, uid);
 
   try {
-    createServerUserAccount(
+    const account = createServerUserAccount(
       {
         telegramId: tgId,
         displayName: 'Dawit Real',
@@ -403,12 +404,36 @@ test('syncServerProfileBestToLeaderboard backfills existing high score, respects
       },
       t0,
     );
+    assert.equal(account.hasCompletedRun, false);
+    assert.equal(account.runsCount, 0);
+    assert.equal(account.bestScore, 0);
+    assert.equal(account.leaderboardEligible, false);
 
-    // Backfill an existing local high score (437513) that had never been posted
-    const backfill = syncServerProfileBestToLeaderboard(uid, 'Dawit Real', t0 + 1000, {
+    // Before completing any run, syncServerProfileBestToLeaderboard MUST NOT promote 0-run account
+    const preRunSync = syncServerProfileBestToLeaderboard(uid, 'Dawit Real', t0 + 500, {
       bestScore: 437513,
       bestDistance: 12000,
-      updatedAtMs: t0 + 500,
+      updatedAtMs: t0 + 400,
+    });
+    assert.equal(preRunSync.synced, false);
+    assert.equal(preRunSync.entry, null);
+    assert.equal(listServerLeaderboard(10, t0 + 500).some((e) => e.userId === uid), false);
+
+    // Completing first validated run commits eligibility and ranks player
+    const firstRun = submitServerLeaderboardRun(
+      uid,
+      'Dawit Real',
+      { runId: 'dawit_run_1', distance: 5000, multiplier: 2, sini: 100, powerups: 0, rekebots: 10 },
+      t0 + 1000,
+    );
+    assert.equal(firstRun.submitted, true);
+    assert.equal(firstRun.entry.score, 10130);
+
+    // Cross-device high score backfill (437513) now reconciles cleanly once player has runsCount >= 1
+    const backfill = syncServerProfileBestToLeaderboard(uid, 'Dawit Real', t0 + 1500, {
+      bestScore: 437513,
+      bestDistance: 12000,
+      updatedAtMs: t0 + 1400,
     });
     assert.equal(backfill.synced, true);
     assert.equal(backfill.profileBestScore, 437513);
@@ -419,13 +444,14 @@ test('syncServerProfileBestToLeaderboard backfills existing high score, respects
     assert.ok(dawitRow);
     assert.equal(dawitRow.score, 437513);
 
-    // Reset All Progress on server
+    // Reset All Progress on server resets eligibility back to unranked (0 runs)
     const resetMs = t0 + 10_000;
     const wiped = resetServerProfileAndScore(uid, 'Dawit Real', resetMs);
     assert.equal(wiped.bestScore, 0);
+    assert.equal(wiped.runsCompleted, 0);
     assert.equal(listServerLeaderboard(10, resetMs + 100).some((e) => e.userId === uid), false);
 
-    // Stale pre-reset device candidate (437513) MUST be rejected by resetAtMs guard
+    // Stale pre-reset device candidate (437513) MUST be rejected by resetAtMs + run-eligibility guards
     const staleResurrect = syncServerProfileBestToLeaderboard(uid, 'Dawit Real', resetMs + 2000, {
       bestScore: 437513,
       bestDistance: 12000,
@@ -435,15 +461,14 @@ test('syncServerProfileBestToLeaderboard backfills existing high score, respects
     assert.equal(staleResurrect.profileBestScore, 0);
     assert.equal(listServerLeaderboard(10, resetMs + 2000).some((e) => e.userId === uid), false);
 
-    // Post-reset legitimate run with newer timestamp succeeds
-    const postReset = syncServerProfileBestToLeaderboard(uid, 'Dawit Real', resetMs + 5000, {
-      bestScore: 9500,
-      bestDistance: 2100,
-      updatedAtMs: resetMs + 4000,
-      resetAtMs: resetMs,
-    });
-    assert.equal(postReset.synced, true);
-    assert.equal(postReset.profileBestScore, 9500);
+    // Post-reset legitimate run commits eligibility again and enters leaderboard
+    const postResetRun = submitServerLeaderboardRun(
+      uid,
+      'Dawit Real',
+      { runId: 'dawit_run_post_reset', distance: 9500, multiplier: 1, sini: 0, powerups: 0, rekebots: 0 },
+      resetMs + 5000,
+    );
+    assert.equal(postResetRun.submitted, true);
     assert.equal(listServerLeaderboard(10, resetMs + 5000).find((e) => e.userId === uid)?.score, 9500);
 
     // Explicit Delete Account removes permanently and blocks future sync-best resurrection

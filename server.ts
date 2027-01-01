@@ -1988,14 +1988,17 @@ app.get('/api/leaderboard', requireTelegramMiniApp, (req, res) => {
   res.setHeader('Cache-Control', 'no-store, no-cache, must-revalidate');
   try {
     const nowMs = Date.now();
-    // Auto-reconcile the authenticated player's profile best score if qualifying & missing/lagging.
+    // Auto-reconcile only if the authenticated account has already completed at least one run.
     const auth = resolveAuthenticatedSession(req, res, { allowVerifiedInitDataSession: true });
     if (auth.ok) {
-      const syncRes = syncServerProfileBestToLeaderboard(auth.user.uid, auth.user.displayName, nowMs);
-      if (syncRes.synced) {
-        const { entries, syncMeta } = broadcastLeaderboardUpdate('get_reconcile', nowMs);
-        res.status(200).json({ ok: true, entries, syncMeta });
-        return;
+      const account = findServerUserByTelegramId(auth.user.telegramId);
+      if (account && (account.hasCompletedRun || (account.runsCount ?? 0) >= 1)) {
+        const syncRes = syncServerProfileBestToLeaderboard(auth.user.uid, auth.user.displayName, nowMs);
+        if (syncRes.synced) {
+          const { entries, syncMeta } = broadcastLeaderboardUpdate('get_reconcile', nowMs);
+          res.status(200).json({ ok: true, entries, syncMeta });
+          return;
+        }
       }
     }
     const { entries, syncMeta } = getPublicLeaderboardEntriesWithMeta(nowMs);

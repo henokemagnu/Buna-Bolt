@@ -115,6 +115,7 @@ export interface Translations {
   signIn: string;
   loadingRankings: string;
   noOnlineRuns: string;
+  finishRunToRank: string;
 
   // Settings
   settingsTitle: string;
@@ -399,6 +400,7 @@ export const TRANSLATIONS: Record<LanguageCode, Translations> = {
     signIn: 'Sign In',
     loadingRankings: 'Loading global rankings...',
     noOnlineRuns: 'No online runs posted yet. Finish a run to set the board on Addis streets!',
+    finishRunToRank: 'Finish your first run to claim a spot on the Global Leaderboard.',
     settingsTitle: 'SETTINGS',
     languageLabel: 'Language',
     masterAudio: 'Master Audio',
@@ -664,6 +666,7 @@ export const TRANSLATIONS: Record<LanguageCode, Translations> = {
     signIn: 'ግባ',
     loadingRankings: 'ደረጃዎችን በመጫን ላይ...',
     noOnlineRuns: 'እስካሁን ምንም ውጤት የለም። በአዲስ አበባ ጎዳናዎች ላይ የመጀመሪያውን ሪከርድ ለመያዝ ሩጫ አጠናቅቅ!',
+    finishRunToRank: 'በዓለም አቀፍ የደረጃ ሰንጠረዥ ላይ ለመግባት የመጀመሪያውን ሩጫ ያጠናቅቁ።',
     settingsTitle: 'ቅንብሮች',
     languageLabel: 'ቋንቋ',
     masterAudio: 'ዋና ድምጽ',
@@ -929,6 +932,7 @@ export const TRANSLATIONS: Record<LanguageCode, Translations> = {
     signIn: 'Entrar',
     loadingRankings: 'Cargando clasificación global...',
     noOnlineRuns: 'Aún no hay carreras en línea. ¡Termina una carrera para abrir el tablero en las calles de Adís!',
+    finishRunToRank: 'Termina tu primera carrera para entrar en la clasificación global.',
     settingsTitle: 'AJUSTES',
     languageLabel: 'Idioma',
     masterAudio: 'Audio principal',
@@ -1194,6 +1198,7 @@ export const TRANSLATIONS: Record<LanguageCode, Translations> = {
     signIn: 'Se connecter',
     loadingRankings: 'Chargement du classement mondial...',
     noOnlineRuns: 'Aucune course en ligne pour le moment. Terminez une course pour ouvrir le classement dans les rues d’Addis !',
+    finishRunToRank: 'Terminez votre première course pour entrer dans le classement mondial.',
     settingsTitle: 'PARAMÈTRES',
     languageLabel: 'Langue',
     masterAudio: 'Audio principal',
@@ -1459,6 +1464,7 @@ export const TRANSLATIONS: Record<LanguageCode, Translations> = {
     signIn: 'Anmelden',
     loadingRankings: 'Rangliste wird geladen...',
     noOnlineRuns: 'Noch keine Online-Läufe. Beende einen Lauf und setze den ersten Rekord auf den Straßen von Addis!',
+    finishRunToRank: 'Beende deinen ersten Lauf, um in der globalen Rangliste zu erscheinen.',
     settingsTitle: 'EINSTELLUNGEN',
     languageLabel: 'Sprache',
     masterAudio: 'Gesamtton',
@@ -1724,6 +1730,7 @@ export const TRANSLATIONS: Record<LanguageCode, Translations> = {
     signIn: 'Войти',
     loadingRankings: 'Загрузка рейтинга...',
     noOnlineRuns: 'Онлайн-результатов пока нет. Завершите забег и установите первый рекорд на улицах Аддиса!',
+    finishRunToRank: 'Завершите первый забег, чтобы попасть в мировой рейтинг.',
     settingsTitle: 'НАСТРОЙКИ',
     languageLabel: 'Язык',
     masterAudio: 'Общий звук',
@@ -1989,6 +1996,7 @@ export const TRANSLATIONS: Record<LanguageCode, Translations> = {
     signIn: '登录',
     loadingRankings: '正在加载全球排行...',
     noOnlineRuns: '暂无在线记录。完成一局奔跑，在亚的斯街头创下第一个纪录！',
+    finishRunToRank: '完成你的首局奔跑即可登上全球排行榜。',
     settingsTitle: '设置',
     languageLabel: '语言',
     masterAudio: '主音量',
@@ -2254,6 +2262,7 @@ export const TRANSLATIONS: Record<LanguageCode, Translations> = {
     signIn: 'دخول',
     loadingRankings: 'جارٍ تحميل الترتيب العالمي...',
     noOnlineRuns: 'لا توجد جولات مسجلة بعد. أنهِ جولة وسجّل أول رقم قياسي في شوارع أديس!',
+    finishRunToRank: 'أنهِ جولتك الأولى لتظهر في لوحة الصدارة العالمية.',
     settingsTitle: 'الإعدادات',
     languageLabel: 'اللغة',
     masterAudio: 'الصوت الرئيسي',

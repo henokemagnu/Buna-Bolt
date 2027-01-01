@@ -36,6 +36,10 @@ export interface BunaBoltUserRecord {
   lastNameChangedAt?: string;
   authMethod?: 'telegram';
   createdAt: string;
+  hasCompletedRun?: boolean;
+  runsCount?: number;
+  bestScore?: number;
+  leaderboardEligible?: boolean;
 }
 
 export interface BunaBoltSessionRecord {

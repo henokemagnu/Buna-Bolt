@@ -48,6 +48,8 @@ import {
   resetServerProfileAndScore,
   saveServerProfile,
   submitServerLeaderboardRun,
+  syncServerProfileBestToLeaderboard,
+  toPublicServerUserRecord,
   updateServerUserAccount,
   updateServerUserAvatar,
 } from './store.ts';
@@ -314,9 +316,15 @@ test('leaderboard achievedAtMs tie-breaking, snapshot seeding, SSE stream, and c
   guestProfile.bestScore = 9999;
   assert.equal(buildReconciledLeaderboardSnapshot([], guestProfile).length, 0);
 
+  const zeroRunButScoreProfile = createServerDefaultProfile('tg_555', 'New Runner');
+  zeroRunButScoreProfile.bestScore = 3200;
+  zeroRunButScoreProfile.runsCompleted = 0;
+  assert.equal(buildReconciledLeaderboardSnapshot([], zeroRunButScoreProfile).length, 0);
+
   const activeProfile = createServerDefaultProfile('tg_555', 'Real Runner');
   activeProfile.bestScore = 3200;
   activeProfile.bestDistance = 410;
+  activeProfile.runsCompleted = 1;
   const seeded = buildReconciledLeaderboardSnapshot([], activeProfile, {
     username: 'real_runner',
     avatarId: 'jebena_pour',
@@ -655,5 +663,153 @@ test('server mounts dedicated /api/profile/avatar and crop UI decouples from use
   assert.ok(cropModalSource.includes('flex-1 min-h-0 overflow-y-auto'));
   assert.ok(cropModalSource.includes('setApplyError(null)'));
 });
+
+test('new sign-ups read live Top 10 immediately while excluded until finishing their first run, and Reset re-excludes until new run', () => {
+  const veteranTg = '995500111';
+  const veteranUid = `tg_${veteranTg}`;
+  const newbieTg = '995500222';
+  const newbieUid = `tg_${newbieTg}`;
+  const t0 = Date.UTC(2026, 4, 20, 12, 0, 0);
+
+  deleteServerAccountCompletely(veteranTg, veteranUid);
+  deleteServerAccountCompletely(newbieTg, newbieUid);
+
+  try {
+    // Seed an existing ranked veteran player on the Global Leaderboard
+    createServerUserAccount(
+      {
+        telegramId: veteranTg,
+        displayName: 'Veteran Runner',
+        username: 'veteran_addis',
+        phoneNumber: '+251911550111',
+        photoUrl: null,
+      },
+      t0,
+    );
+    const vetRun = submitServerLeaderboardRun(
+      veteranUid,
+      'Veteran Runner',
+      { runId: 'vet_run_001', distance: 2500, multiplier: 2, sini: 50, powerups: 1, rekebots: 5 },
+      t0 + 500,
+    );
+    assert.equal(vetRun.submitted, true);
+    assert.equal(vetRun.entry.score, 5065);
+
+    // Register a brand-new player on /api/auth/signup equivalent: explicit 0-run flags, no leaderboard entry
+    const newbie = createServerUserAccount(
+      {
+        telegramId: newbieTg,
+        displayName: 'Newcomer Addis',
+        username: 'newcomer_addis',
+        phoneNumber: '+251911550222',
+        photoUrl: null,
+      },
+      t0 + 1000,
+    );
+    assert.equal(newbie.hasCompletedRun, false);
+    assert.equal(newbie.runsCount, 0);
+    assert.equal(newbie.bestScore, 0);
+    assert.equal(newbie.leaderboardEligible, false);
+
+    const newbiePublic = toPublicServerUserRecord(newbie);
+    assert.equal(newbiePublic.hasCompletedRun, false);
+    assert.equal(newbiePublic.runsCount, 0);
+    assert.equal(newbiePublic.bestScore, 0);
+    assert.equal(newbiePublic.leaderboardEligible, false);
+
+    // Forged/premature profile save or sync-best MUST NOT insert 0-run player onto leaderboard
+    saveServerProfile(
+      newbieUid,
+      'Newcomer Addis',
+      { uid: newbieUid, bestScore: 99999, runsCompleted: 0, updatedAtMs: t0 + 1500 },
+      t0 + 1500,
+    );
+    const forcedSync = syncServerProfileBestToLeaderboard(newbieUid, 'Newcomer Addis', t0 + 1600, {
+      bestScore: 99999,
+      bestDistance: 4000,
+      updatedAtMs: t0 + 1600,
+    });
+    assert.equal(forcedSync.synced, false);
+
+    // Newcomer can immediately read live leaderboard of existing eligible players while excluded
+    const initialBoard = listServerLeaderboard(10, t0 + 1700);
+    assert.ok(initialBoard.some((e) => e.userId === veteranUid && e.score === 5065));
+    assert.equal(initialBoard.some((e) => e.userId === newbieUid), false);
+
+    // Completing a 0-score run increments runsCount to 1 without inserting a 0-score placeholder row
+    const zeroRun = submitServerLeaderboardRun(
+      newbieUid,
+      'Newcomer Addis',
+      { runId: 'newbie_zero_001', distance: 0, multiplier: 1, sini: 0, powerups: 0, rekebots: 0 },
+      t0 + 1800,
+    );
+    assert.equal(zeroRun.submitted, false);
+    const afterZeroUser = findServerUserByTelegramId(newbieTg);
+    assert.equal(afterZeroUser?.hasCompletedRun, true);
+    assert.equal(afterZeroUser?.runsCount, 1);
+    assert.equal(listServerLeaderboard(10, t0 + 1900).some((e) => e.userId === newbieUid), false);
+
+    // Completing a positive-score run enters Newcomer onto the leaderboard
+    const firstScoringRun = submitServerLeaderboardRun(
+      newbieUid,
+      'Newcomer Addis',
+      { runId: 'newbie_run_002', distance: 3000, multiplier: 2, sini: 20, powerups: 0, rekebots: 0 },
+      t0 + 2500,
+    );
+    assert.equal(firstScoringRun.submitted, true);
+    assert.equal(firstScoringRun.entry.score, 6020);
+
+    const rankedUser = findServerUserByTelegramId(newbieTg);
+    assert.equal(rankedUser?.hasCompletedRun, true);
+    assert.equal(rankedUser?.runsCount, 2);
+    assert.equal(rankedUser?.bestScore, 6020);
+    assert.equal(rankedUser?.leaderboardEligible, true);
+
+    const liveBoard = listServerLeaderboard(10, t0 + 2600);
+    assert.equal(liveBoard[0]?.userId, newbieUid);
+    assert.equal(liveBoard[1]?.userId, veteranUid);
+
+    // Reset All Progress preserves account identity while resetting eligibility to 0 runs
+    const resetMs = t0 + 10_000;
+    const resetProfile = resetServerProfileAndScore(newbieUid, 'Newcomer Addis', resetMs);
+    assert.equal(resetProfile.runsCompleted, 0);
+    assert.equal(resetProfile.bestScore, 0);
+
+    const afterResetUser = findServerUserByTelegramId(newbieTg);
+    assert.ok(afterResetUser);
+    assert.equal(afterResetUser.username, 'newcomer_addis');
+    assert.equal(afterResetUser.hasCompletedRun, false);
+    assert.equal(afterResetUser.runsCount, 0);
+    assert.equal(afterResetUser.bestScore, 0);
+    assert.equal(afterResetUser.leaderboardEligible, false);
+
+    // Veteran remains visible on leaderboard while Reset player is excluded again
+    const boardAfterReset = listServerLeaderboard(10, resetMs + 100);
+    assert.ok(boardAfterReset.some((e) => e.userId === veteranUid));
+    assert.equal(boardAfterReset.some((e) => e.userId === newbieUid), false);
+
+    // Finishing a post-reset run re-ranks Newcomer cleanly
+    const postResetRun = submitServerLeaderboardRun(
+      newbieUid,
+      'Newcomer Addis',
+      { runId: 'newbie_run_post_reset', distance: 1200, multiplier: 1, sini: 0, powerups: 0, rekebots: 0 },
+      resetMs + 2000,
+    );
+    assert.equal(postResetRun.submitted, true);
+    assert.equal(listServerLeaderboard(10, resetMs + 2000).some((e) => e.userId === newbieUid && e.score === 1200), true);
+
+    // Server & client structural guards
+    const serverSrc = fs.readFileSync(path.resolve('server.ts'), 'utf8');
+    assert.ok(serverSrc.includes('account.hasCompletedRun || (account.runsCount ?? 0) >= 1'));
+    const appSrc = fs.readFileSync(path.resolve('src/App.tsx'), 'utf8');
+    assert.ok(appSrc.includes('if ((profileRef.current?.runsCompleted ?? 0) < 1) return;'));
+    const modalsSrc = fs.readFileSync(path.resolve('src/components/Modals.tsx'), 'utf8');
+    assert.ok(modalsSrc.includes('leaderboard-unranked-notice'));
+  } finally {
+    deleteServerAccountCompletely(veteranTg, veteranUid);
+    deleteServerAccountCompletely(newbieTg, newbieUid);
+  }
+});
+
 
 
